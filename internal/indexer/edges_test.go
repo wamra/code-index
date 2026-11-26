@@ -72,10 +72,10 @@ func TestLSPReferencesBecomeCallsEdges(t *testing.T) {
 	}
 	// the declaration is skipped; a reference at the top level has the file as caller
 	wantLines(t, edgeLines(t, st),
-		"a.ps1:2 Alpha -> Beta [lsp exact]",
-		"b.ps1:4 Gamma -> Beta [lsp exact]",
-		"b.ps1:5 Gamma -> Beta [lsp exact]",
-		"b.ps1:7 (file) -> Beta [lsp exact]")
+		"a.ps1:2 Alpha -> Beta [lsp candidate]",
+		"b.ps1:4 Gamma -> Beta [lsp candidate]",
+		"b.ps1:5 Gamma -> Beta [lsp candidate]",
+		"b.ps1:7 (file) -> Beta [lsp candidate]")
 	if got := scalar(t, st, `SELECT count(*) FROM edges WHERE src_symbol_id IS NULL AND file_id=(SELECT id FROM files WHERE path='b.ps1')`); got != "1" {
 		t.Errorf("top-level edges in b.ps1 = %s", got)
 	}
@@ -119,9 +119,9 @@ func TestLSPReferencesBecomeCallsEdges(t *testing.T) {
 		t.Fatalf("edit: %+v opens=%d", res, opens)
 	}
 	wantLines(t, edgeLines(t, st),
-		"b.ps1:4 Gamma -> Beta [lsp exact]",
-		"b.ps1:5 Gamma -> Beta [lsp exact]",
-		"b.ps1:7 (file) -> Beta [lsp exact]")
+		"b.ps1:4 Gamma -> Beta [lsp candidate]",
+		"b.ps1:5 Gamma -> Beta [lsp candidate]",
+		"b.ps1:7 (file) -> Beta [lsp candidate]")
 	pending := func(name string) string {
 		return scalar(t, st, `SELECT c.embedded_at IS NULL FROM chunks c JOIN symbols s ON c.target_kind='symbol' AND c.target_id=s.id WHERE s.name=?`, name)
 	}
@@ -177,14 +177,14 @@ func TestMutualRecursionEdges(t *testing.T) {
 	root := tree(t, map[string]string{"c.ps1": "function A {\n  B\n}\nfunction B {\n  A\n}\n"})
 	st := openStore(t)
 	runOpts(t, st, fakeCfg("refs", ".ps1"), indexer.Options{Root: root})
-	wantLines(t, edgeLines(t, st), "c.ps1:2 A -> B [lsp exact]", "c.ps1:5 B -> A [lsp exact]")
+	wantLines(t, edgeLines(t, st), "c.ps1:2 A -> B [lsp candidate]", "c.ps1:5 B -> A [lsp candidate]")
 }
 
 // astSample serves the recorded extractor output for the fixture, with the
 // file names made absolute under the root of the workspace being indexed.
 func astSample(t *testing.T, root string) indexer.ExtractFunc {
 	return func(_ context.Context, name string, files []string) ([]byte, error) {
-		if name != indexer.ExtractorPowerShellAST {
+		if name != config.BuiltinPowerShellAST {
 			t.Errorf("extractor name = %q", name)
 		}
 		for _, f := range files {
@@ -214,7 +214,7 @@ func astSample(t *testing.T, root string) indexer.ExtractFunc {
 func astCfg(opts string) config.Config {
 	cfg := fakeCfg(opts, psExts...)
 	l := cfg.Languages["fake"]
-	l.Extractor = indexer.ExtractorPowerShellAST
+	l.Extractor = config.BuiltinPowerShellAST
 	cfg.Languages["fake"] = l
 	return cfg
 }
@@ -291,10 +291,10 @@ func TestASTExtractorMissingIsSkippedWithOneNote(t *testing.T) {
 	root := copyTree(t, fixturePS)
 	st := openStore(t)
 	missing := func(context.Context, string, []string) ([]byte, error) {
-		return nil, fmt.Errorf("%w: pwsh is not on PATH", indexer.ErrExtractorUnavailable)
+		return nil, fmt.Errorf("%w: neither pwsh nor powershell is on PATH", indexer.ErrExtractorUnavailable)
 	}
 	res := runOpts(t, st, astCfg("refs"), indexer.Options{Root: root, Extract: missing})
-	if len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "pwsh is not on PATH") || !strings.Contains(res.Notes[0], "skipping the AST extractor") {
+	if len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "neither pwsh nor powershell is on PATH") || !strings.Contains(res.Notes[0], "skipping the AST extractor") {
 		t.Fatalf("notes = %v", res.Notes)
 	}
 	if res.Aliases != 0 || res.Edges == 0 || res.Failed != 0 {
@@ -317,5 +317,58 @@ func TestASTExtractorFailureKeepsIndexAndRetries(t *testing.T) {
 	res = runOpts(t, st, astCfg("refs"), indexer.Options{Root: root, Extract: astSample(t, root)})
 	if res.Indexed != 0 || res.Aliases != 1 || res.Edges == 0 {
 		t.Fatalf("retry: %+v", res)
+	}
+}
+
+// edgeReasons lists "file:line confidence reason" of the calls edges.
+func edgeReasons(t *testing.T, st *store.Store) string {
+	t.Helper()
+	rows, err := st.DB().Query(`SELECT f.path, e.line+1, e.confidence, COALESCE(e.reason,'') FROM edges e JOIN files f ON f.id=e.file_id WHERE e.kind='calls' ORDER BY f.path, e.line, e.col`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p, c, r string
+		var l int
+		if err := rows.Scan(&p, &l, &c, &r); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, fmt.Sprintf("%s:%d %s %s", p, l, c, r))
+	}
+	return strings.Join(out, "\n")
+}
+
+// A server with call hierarchy gives exact edges (reason call-hierarchy); one
+// with only references gives candidates (reason references).
+func TestCallHierarchyEdgesAreExactReferencesAreCandidates(t *testing.T) {
+	files := map[string]string{"a.ps1": srcA, "b.ps1": srcB}
+	root := tree(t, files)
+	hier := "a.ps1:2 exact call-hierarchy\nb.ps1:4 exact call-hierarchy\nb.ps1:5 exact call-hierarchy\nb.ps1:7 exact call-hierarchy"
+	st := openStore(t)
+	runOpts(t, st, fakeCfg("callhier", ".ps1"), indexer.Options{Root: root})
+	if got := edgeReasons(t, st); got != hier {
+		t.Errorf("call hierarchy:\n%s\nwant:\n%s", got, hier)
+	}
+	st2 := openStore(t)
+	runOpts(t, st2, fakeCfg("refs", ".ps1"), indexer.Options{Root: root})
+	if got := edgeReasons(t, st2); got != strings.ReplaceAll(strings.ReplaceAll(hier, "exact", "candidate"), "call-hierarchy", "references") {
+		t.Errorf("references:\n%s", got)
+	}
+}
+
+// A name-only exact edge from an exec extractor merges with the lsp candidate
+// at the same site into one lsp+ast exact row (the stronger confidence wins).
+func TestLSPCandidateAndNameOnlyASTMergeToExact(t *testing.T) {
+	root := copyTree(t, fixturePS)
+	st := openStore(t)
+	runOpts(t, st, astCfg("refs"), indexer.Options{Root: root, Extract: astSample(t, root)})
+	if got := scalar(t, st, `SELECT e.source || ' ' || e.confidence || ' [' || COALESCE(e.reason,'') || ']' FROM edges e JOIN files f ON f.id=e.file_id WHERE e.kind='calls' AND f.path='main.ps1' AND e.line=2`); got != "lsp+ast exact []" {
+		t.Errorf("merged row = %q", got)
+	}
+	// seen by the language server only: candidate with its reason
+	if got := scalar(t, st, `SELECT count(*) FROM edges WHERE source='lsp' AND confidence='candidate' AND reason='references'`); got == "0" {
+		t.Error("expected lsp-only candidate/references edges next to the merged ones")
 	}
 }

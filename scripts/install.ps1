@@ -23,14 +23,10 @@ if (-not $config) { $config = Join-Path $env:USERPROFILE '.config\code-index\con
 if (-not (Test-Path $config)) { & $exe config init }
 if (-not $NoSkill) { & $exe install-skill }
 if (-not $NoMod) {
-  if (Get-Command claude -ErrorAction SilentlyContinue) {
-    claude plugin marketplace add $root
-    if ($LASTEXITCODE -ne 0) { claude plugin marketplace update code-index }
-    claude plugin install code-index-search@code-index --config "binary=$exe"
-    Write-Host 'Restart Claude Code to load the search and show tools and /code.'
-  } else {
-    Write-Host 'NOTE: claude is not on PATH; skipped the code-index-search mod.'
-  }
+  # Writes the marketplace, registers it with claude and installs the plugin with this binary;
+  # repeatable. Exits non-zero when claude is not on PATH (files are still written, commands printed).
+  & $exe install-mod --binary $exe
+  if ($LASTEXITCODE -ne 0) { Write-Host 'NOTE: the code-index-search mod is not installed; fix the cause above and run: code-index install-mod' }
 }
 & $exe doctor
 Write-Host 'Next: cd <repo>; code-index index'

@@ -27,6 +27,7 @@ type symRow struct {
 	EndLine     int      `json:"end_line"`
 	Signature   string   `json:"signature,omitempty"`
 	Doc         string   `json:"doc,omitempty"`
+	Summary     string   `json:"summary,omitempty"`
 	Parent      string   `json:"parent,omitempty"`
 	Children    []string `json:"children,omitempty"`
 	Stale       string   `json:"stale,omitempty"`
@@ -143,6 +144,7 @@ func cmdShow(args []string, out, errw io.Writer) int {
 		}
 		rows.Close()
 	}
+	r.Summary = store.SymbolSummary(ctx, st.DB(), r.ID)
 	r.Stale = search.Staleness(root, r.Path, r.mtime, r.size, r.sha)
 	var src string
 	if *source {
@@ -169,6 +171,9 @@ func cmdShow(args []string, out, errw io.Writer) int {
 	}
 	if r.Doc != "" {
 		fmt.Fprintf(out, "  doc:       %s\n", oneLine(r.Doc, 600))
+	}
+	if r.Summary != "" {
+		fmt.Fprintf(out, "  summary:   %s\n", oneLine(r.Summary, 600))
 	}
 	if r.Parent != "" {
 		fmt.Fprintf(out, "  parent:    %s\n", r.Parent)

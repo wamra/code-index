@@ -54,12 +54,45 @@ func FindIndexed(dir string) string {
 	}
 }
 
-// DBPath is the database for root: $CODE_INDEX_DB, else <root>/.Wammy/code.sqlite.
-func DBPath(root string, getenv func(string) string) string {
+// DBPath is the database for root: $CODE_INDEX_DB, else the configured paths.db,
+// else <root>/.Wammy/code.sqlite. Either value may start with "~" (home) and
+// contain "{root}". A configured relative path is relative to root; the
+// environment value is used as given, so a relative one is relative to the
+// working directory.
+func DBPath(root, home, configured string, getenv func(string) string) string {
 	if p := getenv("CODE_INDEX_DB"); p != "" {
-		return p
+		return expand(p, root, home)
 	}
-	return filepath.Join(root, DirName, "code.sqlite")
+	if configured == "" {
+		return filepath.Join(root, DirName, "code.sqlite")
+	}
+	p := expand(configured, root, home)
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(root, p)
+	}
+	return p
+}
+
+// expand replaces a leading "~" with home and every "{root}" with root. A value
+// with neither is returned as written.
+func expand(p, root, home string) string {
+	switch {
+	case p == "~":
+		return home
+	case strings.HasPrefix(p, "~/"), strings.HasPrefix(p, `~\`):
+		p = filepath.Join(home, p[2:])
+	}
+	if strings.Contains(p, "{root}") {
+		p = filepath.Clean(strings.ReplaceAll(p, "{root}", root))
+	}
+	return p
+}
+
+// InWorkspaceDir reports whether db lies under <root>/.Wammy/, the directory
+// `index` keeps out of git. A database elsewhere needs no exclusion.
+func InWorkspaceDir(root, db string) bool {
+	rel, err := filepath.Rel(filepath.Join(root, DirName), db)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 func isGitRepo(root string) bool {

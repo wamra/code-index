@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS symbols (
   file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   qualified_name TEXT NOT NULL,
-  kind TEXT NOT NULL,             -- lowercase LSP SymbolKind name; 'alias' is reserved for milestone 2
+  kind TEXT NOT NULL,             -- lowercase LSP SymbolKind name, or 'alias'
   parent_id INTEGER REFERENCES symbols(id) ON DELETE CASCADE,
   start_line INTEGER, start_col INTEGER,
   end_line INTEGER, end_col INTEGER,
@@ -28,38 +28,45 @@ CREATE TABLE IF NOT EXISTS symbols (
   signature TEXT,
   doc TEXT,
   body_sha256 TEXT,
-  source TEXT NOT NULL DEFAULT 'lsp'
+  source TEXT NOT NULL DEFAULT 'lsp',  -- lsp | ast (alias symbols, rebuilt with the edges) | extract (symbol records of an extractor)
+  summary_key TEXT                -- content key of the symbol's summary (store.SymbolKey); NULL until computed
 );
 CREATE INDEX IF NOT EXISTS symbols_file ON symbols(file_id);
 CREATE INDEX IF NOT EXISTS symbols_name ON symbols(name);
 CREATE INDEX IF NOT EXISTS symbols_qname ON symbols(qualified_name);
 
--- Milestone 2 fills edges; the table exists now so later milestones need no migration.
+-- Call-graph edges. A column added after the first release needs a migration in store.Open.
 CREATE TABLE IF NOT EXISTS edges (
   id INTEGER PRIMARY KEY,
   src_symbol_id INTEGER REFERENCES symbols(id) ON DELETE CASCADE,
   dst_symbol_id INTEGER REFERENCES symbols(id) ON DELETE SET NULL,
   dst_name TEXT,
-  kind TEXT NOT NULL,             -- calls | references | alias_of | imports | dot_sources
+  kind TEXT NOT NULL,             -- calls | alias_of | imports | dot_sources | invokes
   file_id INTEGER REFERENCES files(id) ON DELETE CASCADE,
   line INTEGER, col INTEGER,
   source TEXT NOT NULL,           -- lsp | ast | lsp+ast
-  confidence TEXT NOT NULL        -- exact | alias | dynamic | unresolved
+  confidence TEXT NOT NULL,       -- exact | alias | candidate | dynamic | unresolved
+  reason TEXT                     -- why the extractor chose this edge (direct, alias, call-hierarchy, ...); NULL when it said nothing
 );
 CREATE INDEX IF NOT EXISTS edges_src ON edges(src_symbol_id);
 CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst_symbol_id);
 
--- Milestone 3 fills summaries.
+-- LLM summaries, keyed by the content they describe (symbols.summary_key and
+-- chunks.summary_key hold the same key), so rewriting a file's rows keeps the
+-- summaries of code that did not change. Rows nothing refers to any more are
+-- pruned (store.PruneSummaries). A database made before this layout has an unused
+-- summaries table of another shape; store.Open replaces it.
 CREATE TABLE IF NOT EXISTS summaries (
   id INTEGER PRIMARY KEY,
-  target_kind TEXT NOT NULL,      -- symbol | file | module
-  target_id INTEGER NOT NULL,
-  body_sha256 TEXT,
-  model TEXT,
-  text TEXT,
-  status TEXT NOT NULL DEFAULT 'ok',
+  content_key TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,             -- function | chunk
+  fingerprint TEXT NOT NULL,      -- provider|model|prompt version of the summarizer that made it
+  text TEXT,                      -- one line; NULL when failed
+  status TEXT NOT NULL DEFAULT 'ok',  -- ok | failed
   fail_reason TEXT,
-  UNIQUE(target_kind, target_id)
+  attempts INTEGER NOT NULL DEFAULT 0,  -- failed attempts in a row
+  run INTEGER NOT NULL DEFAULT 0,       -- summarize run that last tried it (a run tries an item once)
+  updated_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS chunks (
@@ -70,7 +77,8 @@ CREATE TABLE IF NOT EXISTS chunks (
   text TEXT NOT NULL,
   text_sha256 TEXT NOT NULL,
   embed_fingerprint TEXT,
-  embedded_at TEXT                -- NULL = pending, 'failed' = parked
+  embedded_at TEXT,               -- NULL = pending, 'failed' = parked
+  summary_key TEXT                -- content key of the summary that describes this chunk; NULL until computed
 );
 CREATE INDEX IF NOT EXISTS chunks_target ON chunks(target_kind, target_id);
 CREATE INDEX IF NOT EXISTS chunks_file ON chunks(file_id);
@@ -80,6 +88,12 @@ CREATE INDEX IF NOT EXISTS chunks_pending ON chunks(id) WHERE embedded_at IS NUL
 
 -- Both FTS tables use the chunk / symbol id as rowid.
 CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
+  text,
+  tokenize='unicode61'
+);
+
+-- Summary text, rowid = summaries.id. Independent of chunk_fts and chunk_vec.
+CREATE VIRTUAL TABLE IF NOT EXISTS summary_fts USING fts5(
   text,
   tokenize='unicode61'
 );

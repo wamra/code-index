@@ -265,3 +265,48 @@ func TestEmptyAndUnknownMode(t *testing.T) {
 		t.Error("unknown mode must fail")
 	}
 }
+
+func TestSummariesAreSearchableAndShownOnHits(t *testing.T) {
+	w := setup(t)
+	ctx := context.Background()
+	db := w.st.DB()
+	const q = "reticulates splines"
+	before, _ := run(t, w, q, search.Opts{Mode: "fts"})
+	for _, h := range before {
+		if h.Summary != "" {
+			t.Fatalf("a hit has a summary before any was made: %+v", h)
+		}
+	}
+
+	var symKey, fileKey string
+	db.QueryRow(`SELECT summary_key FROM symbols WHERE name='deploy_release'`).Scan(&symKey)
+	db.QueryRow(`SELECT summary_key FROM chunks WHERE target_kind='file' AND file_id=(SELECT id FROM files WHERE path='deploy.sh')`).Scan(&fileKey)
+	if symKey == "" || fileKey == "" {
+		t.Fatalf("keys: %q %q", symKey, fileKey)
+	}
+	if err := store.SummaryOK(ctx, db, symKey, store.SummaryFunction, "fp", "Reticulates splines before it ships the build."); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SummaryOK(ctx, db, fileKey, store.SummaryChunk, "fp", "Release script."); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"fts", "auto", "hybrid"} {
+		hits, _ := run(t, w, q, search.Opts{Mode: mode})
+		if len(hits) == 0 || hits[0].Qualified != "deploy_release" || hits[0].Summary != "Reticulates splines before it ships the build." {
+			t.Errorf("mode %s: hits %v %+v", mode, names(hits), hits)
+		}
+	}
+	// the file hit carries the file's summary
+	hits, _ := run(t, w, "deploy.sh", search.Opts{Kind: "file"})
+	if len(hits) == 0 || hits[0].Kind != "file" || hits[0].Summary != "Release script." {
+		t.Errorf("file hit: %+v", hits)
+	}
+	// a failed summary is neither shown nor searched
+	db.Exec(`UPDATE summaries SET status='failed', text=NULL WHERE content_key=?`, symKey)
+	hits, _ = run(t, w, "Reticulates", search.Opts{Mode: "fts"})
+	for _, h := range hits {
+		if h.Summary != "" {
+			t.Errorf("a failed summary is shown: %+v", h)
+		}
+	}
+}

@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"strings"
 
+	"github.com/wamra/code-index/internal/config"
 	"github.com/wamra/code-index/internal/provider"
 	"github.com/wamra/code-index/internal/search"
 )
@@ -15,7 +17,7 @@ import (
 func cmdSearch(args []string, out, errw io.Writer) int {
 	fs := newFlags("search", errw)
 	mode := fs.String("mode", "auto", "auto|vector|fts|hybrid")
-	k := fs.Int("k", 10, "max hits")
+	k := fs.Int("k", config.DefaultSearchK, "max hits (default: search.default_k, 10)")
 	kind := fs.String("kind", "", "symbol kind (function, class, method, ...) or file")
 	lang := fs.String("lang", "", "language name from the config")
 	pathSub := fs.String("path", "", "only files whose path contains this text")
@@ -24,6 +26,8 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 	if err != nil {
 		return 2
 	}
+	kSet := false
+	fs.Visit(func(f *flag.Flag) { kSet = kSet || f.Name == "k" })
 	if len(pos) == 0 {
 		fmt.Fprintln(errw, "search: QUERY is required")
 		return 2
@@ -33,7 +37,7 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 		return fail(errw, "search: %v", err)
 	}
 	defer st.Close()
-	cfg, _, err := loadConfig(root)
+	cfg, _, _, err := loadConfig(root)
 	if err != nil {
 		return fail(errw, "search: %v", err)
 	}
@@ -41,8 +45,12 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 	if err != nil {
 		return fail(errw, "search: %v", err)
 	}
+	limit := *k
+	if !kSet || limit <= 0 {
+		limit = cfg.Search.DefaultK
+	}
 	hits, route, err := search.Run(context.Background(), st, strings.Join(pos, " "), search.Opts{
-		Mode: *mode, K: *k, Kind: *kind, Lang: *lang, Path: *pathSub,
+		Mode: *mode, K: limit, Tuning: cfg.Search, Kind: *kind, Lang: *lang, Path: *pathSub,
 		Embedder: emb, Root: root,
 		Warn: func(m string) { fmt.Fprintf(errw, "search: warning: %s\n", m) },
 	})

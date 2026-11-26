@@ -34,17 +34,26 @@ func cwdRoot() string {
 }
 
 // loadConfig returns the effective (resolved, validated) configuration for the
-// repo at root: the global file with <root>/.Wammy/config.json merged over it.
-func loadConfig(root string) (config.Config, config.Sources, error) {
-	c, src, err := config.LoadLayered(configPath(), config.RepoPath(root), os.Getenv)
+// repo at root: the central file, its repos entry for root and
+// <root>/.Wammy/config.json merged (config.LoadLayered). The notes say what the
+// trust rule ignored; callers that print them use printNotes.
+func loadConfig(root string) (config.Config, config.Sources, []string, error) {
+	c, src, notes, err := config.LoadLayered(configPath(), root, os.Getenv)
 	if err != nil {
-		return config.Config{}, nil, err
+		return config.Config{}, nil, nil, err
 	}
 	c = c.Resolved()
 	if err := c.Validate(); err != nil {
-		return config.Config{}, nil, fmt.Errorf("config: %w", err)
+		return config.Config{}, nil, notes, fmt.Errorf("config: %w", err)
 	}
-	return c, src, nil
+	return c, src, notes, nil
+}
+
+// printNotes writes the config notes to w, one per line.
+func printNotes(w io.Writer, notes []string) {
+	for _, n := range notes {
+		fmt.Fprintf(w, "note: %s\n", n)
+	}
 }
 
 // newEmbedder builds the configured embedder, or nil when embeddings are not
@@ -63,12 +72,28 @@ func newEmbedder(cfg config.Config, st *store.Store) (provider.Embedder, error) 
 	return provider.NewEmbedder(ec)
 }
 
+// dbFor is the index database of the repo at root: CODE_INDEX_DB, else paths.db
+// of the layered config (so a repo file's paths count only when the repo is
+// trusted), else <root>/.Wammy/code.sqlite. Only the files are read, not
+// validated, so a mistake elsewhere in the config cannot move the database; a
+// file that is not valid JSON is an error.
+func dbFor(root string) (string, error) {
+	c, _, _, err := config.LoadLayered(configPath(), root, os.Getenv)
+	if err != nil {
+		return "", err
+	}
+	return workspace.DBPath(root, homeDir(), c.Paths.DB, os.Getenv), nil
+}
+
 // openExisting opens the index of the repo that contains the working
-// directory (found by walking up to the nearest .git, or CODE_INDEX_DB) and
+// directory (found by walking up to the nearest .git; its database is dbFor) and
 // returns the repo root.
 func openExisting() (*store.Store, string, error) {
 	root := cwdRoot()
-	p := workspace.DBPath(root, os.Getenv)
+	p, err := dbFor(root)
+	if err != nil {
+		return nil, "", err
+	}
 	if _, err := os.Stat(p); err != nil {
 		return nil, "", fmt.Errorf("no index for %s (looked for %s); run `code-index index`", root, p)
 	}

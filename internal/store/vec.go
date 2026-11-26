@@ -99,7 +99,9 @@ func MetaText(s string) string {
 }
 
 // DeleteFileData removes a file's symbols, edges, chunks and their FTS and
-// vector rows inside tx (the files row itself stays). hasVec says whether
+// vector rows inside tx (the files row itself stays). Summaries are keyed by
+// content, not by row, so they stay; PruneSummaries removes the ones whose code
+// is gone. hasVec says whether
 // chunk_vec exists.
 func DeleteFileData(ctx context.Context, tx *sql.Tx, fileID int64, hasVec bool) error {
 	stmts := []string{
@@ -110,8 +112,6 @@ func DeleteFileData(ctx context.Context, tx *sql.Tx, fileID int64, hasVec bool) 
 		stmts = append(stmts, `DELETE FROM chunk_vec WHERE rowid IN (SELECT id FROM chunks WHERE file_id=?1)`)
 	}
 	stmts = append(stmts,
-		`DELETE FROM summaries WHERE target_kind='symbol' AND target_id IN (SELECT id FROM symbols WHERE file_id=?1)`,
-		`DELETE FROM summaries WHERE target_kind='file' AND target_id=?1`,
 		`DELETE FROM edges WHERE file_id=?1`,
 		`DELETE FROM chunks WHERE file_id=?1`,
 		`DELETE FROM symbols WHERE file_id=?1`,

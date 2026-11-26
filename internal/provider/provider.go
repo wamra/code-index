@@ -31,7 +31,7 @@ type Embedder interface {
 // Summarizer produces a short text from a system and a user message.
 type Summarizer interface {
 	Summarize(ctx context.Context, system, user string, maxTokens int) (string, error)
-	// Fingerprint is "<provider>:<model>" (recorded in summaries.model).
+	// Fingerprint is "<provider>:<model>".
 	Fingerprint() string
 	Health(ctx context.Context) error
 }
@@ -103,8 +103,7 @@ type classError struct {
 func (e *classError) Error() string        { return e.msg }
 func (e *classError) Is(target error) bool { return target == e.class }
 
-// ItemError is an ErrItem failure with a reason (stored as "failed:<reason>"
-// for summaries).
+// ItemError is an ErrItem failure with a reason (stored in summaries.fail_reason).
 type ItemError struct{ Reason string }
 
 func (e *ItemError) Error() string        { return "item: " + e.Reason }

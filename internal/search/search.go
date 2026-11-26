@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/wamra/code-index/internal/config"
 	"github.com/wamra/code-index/internal/embed"
 	"github.com/wamra/code-index/internal/provider"
 	"github.com/wamra/code-index/internal/store"
@@ -38,7 +39,10 @@ type Opts struct {
 	Embedder provider.Embedder
 	// Root is the workspace root, used for the stale marker ("" disables it).
 	Root string
-	Warn func(string)
+	// Tuning is the "search" config section; zero fields mean the defaults.
+	// K, when positive, wins over Tuning.DefaultK.
+	Tuning config.SearchConfig
+	Warn   func(string)
 }
 
 // Hit is one search result: a symbol or a file.
@@ -72,6 +76,20 @@ func warn(o Opts, format string, a ...any) {
 	}
 }
 
+// candidates is how many candidates each leg fetches to fill k hits (t is resolved).
+func candidates(t config.SearchConfig, k int) int {
+	return max(t.CandidateMultiplier*k, t.MinCandidates)
+}
+
+// knnCandidates is the KNN size for n candidates; a --path filter runs after
+// the KNN, so it is widened (t is resolved).
+func knnCandidates(t config.SearchConfig, n int, pathFilter bool) int {
+	if pathFilter {
+		return min(n*t.PathFilterMultiplier, t.PathFilterMax)
+	}
+	return n
+}
+
 // ErrNoVectors means vector search was requested but is not available; the
 // message says why.
 var ErrNoVectors = errors.New("vector search unavailable")
@@ -82,11 +100,12 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 	if q == "" {
 		return nil, "", errors.New("empty query")
 	}
+	o.Tuning = o.Tuning.Resolved()
 	k := o.K
 	if k <= 0 {
-		k = 10
+		k = o.Tuning.DefaultK
 	}
-	n := max(3*k, 30)
+	n := candidates(o.Tuning, k)
 	mode := o.Mode
 	if mode == "" {
 		mode = ModeAuto
@@ -130,7 +149,7 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 			warn(o, "skipping the vector leg: %s", vecWhy)
 		}
 		route += ")"
-		ranked = rrf(legs...)
+		ranked = rrf(o.Tuning.RRFK, legs...)
 	case ModeAuto:
 		if LooksLikeIdentifier(q) {
 			ranked, err = nameLeg(ctx, db, q, n, o)
@@ -194,12 +213,12 @@ func vectorReady(ctx context.Context, st *store.Store, e provider.Embedder) (boo
 	return true, ""
 }
 
-func rrf(legs ...[]cand) []cand {
+func rrf(rrfK int, legs ...[]cand) []cand {
 	score := map[string]float64{}
 	first := map[string]cand{}
 	for _, leg := range legs {
 		for i, c := range leg {
-			score[c.key()] += 1.0 / float64(60+i+1)
+			score[c.key()] += 1.0 / float64(rrfK+i+1)
 			if _, ok := first[c.key()]; !ok {
 				first[c.key()] = c
 			}
@@ -230,7 +249,7 @@ func lexical(ctx context.Context, db *sql.DB, q string, n int, o Opts) ([]cand, 
 	if err != nil {
 		return nil, err
 	}
-	return rrf(a, b), nil
+	return rrf(o.Tuning.RRFK, a, b), nil
 }
 
 func likeEscape(s string) string {
@@ -358,7 +377,43 @@ ORDER BY bm25(chunk_fts), c.id LIMIT ?`, args...)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// Summary text is searched too. With no summary matching, the chunk ranking
+	// is returned untouched.
+	sums, err := summaryFTSLeg(ctx, db, strings.Join(toks, " OR "), n, o)
+	if err != nil {
+		return nil, err
+	}
+	if len(sums) > 0 {
+		chunks = rrf(o.Tuning.RRFK, chunks, sums)
+	}
 	return chunksToTargets(ctx, db, chunks)
+}
+
+// summaryFTSLeg is BM25 over summary_fts, mapped to the chunks the summaries
+// describe (a summary and its chunks share a content key).
+func summaryFTSLeg(ctx context.Context, db *sql.DB, match string, n int, o Opts) ([]cand, error) {
+	args := []any{match}
+	where := filters(o, "COALESCE(s.kind, c.target_kind)", &args)
+	args = append(args, n)
+	rows, err := db.QueryContext(ctx, `SELECT c.id, -bm25(summary_fts)
+FROM summary_fts JOIN summaries m ON m.id = summary_fts.rowid AND m.status = 'ok'
+JOIN chunks c ON c.summary_key = m.content_key JOIN files f ON f.id = c.file_id
+LEFT JOIN symbols s ON c.target_kind = 'symbol' AND s.id = c.target_id
+WHERE summary_fts MATCH ?`+where+`
+ORDER BY bm25(summary_fts), c.id LIMIT ?`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("summary search: %w", err)
+	}
+	defer rows.Close()
+	var out []cand
+	for rows.Next() {
+		var c cand
+		if err := rows.Scan(&c.id, &c.score); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 // chunksToTargets maps chunk ids to (symbol|file, id) candidates keeping order.
@@ -394,10 +449,7 @@ func vectorLeg(ctx context.Context, db *sql.DB, e provider.Embedder, q string, n
 	if err != nil {
 		return nil, err
 	}
-	knn := n
-	if o.Path != "" {
-		knn = min(knn*5, 1000)
-	}
+	knn := knnCandidates(o.Tuning, n, o.Path != "")
 	sqlText := `SELECT rowid, distance FROM chunk_vec WHERE embedding MATCH ? AND k = ?`
 	args := []any{embed.VecBytes(v), knn}
 	if o.Kind != "" {
@@ -476,10 +528,10 @@ func hydrate(ctx context.Context, db *sql.DB, ranked []cand, o Opts, k int) ([]H
 		}
 		h.Signature = sig.String
 		h.Score = c.score
-		var sum sql.NullString
-		_ = db.QueryRowContext(ctx, `SELECT text FROM summaries WHERE target_kind=? AND target_id=? AND status='ok'`, h.TargetKind, c.id).Scan(&sum)
-		if sum.Valid {
-			h.Summary = firstLine(sum.String)
+		if c.kind == "symbol" {
+			h.Summary = firstLine(store.SymbolSummary(ctx, db, c.id))
+		} else {
+			h.Summary = firstLine(store.FileSummary(ctx, db, c.id))
 		}
 		if o.Root != "" {
 			h.Stale = Staleness(o.Root, h.Path, mtime, size, sha)

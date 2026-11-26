@@ -78,13 +78,12 @@ type SummarizeConfig struct {
 	// MaxInputChars clips each summarizer input (default 8000: first 3/4 and
 	// last 1/4 are kept).
 	MaxInputChars int `json:"max_input_chars,omitempty"`
-	// Kinds restricts what is summarized: tool_output, file_change, asset
-	// (default all).
+	// Kinds restricts what is summarized: function, chunk (default both).
 	Kinds []string `json:"kinds,omitempty"`
 }
 
 // SummaryKindNames are the accepted values of summarize.kinds.
-var SummaryKindNames = []string{"tool_output", "file_change", "asset"}
+var SummaryKindNames = []string{"function", "chunk"}
 
 // Hosted reports whether a provider sends data off the machine: anthropic and
 // bedrock always, openai unless base_url points at this machine or a private

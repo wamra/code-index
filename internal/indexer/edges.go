@@ -1,19 +1,17 @@
 package indexer
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/wamra/code-index/internal/config"
+	"github.com/wamra/code-index/internal/extract"
 	"github.com/wamra/code-index/internal/lsp"
 	"github.com/wamra/code-index/internal/store"
 )
@@ -24,11 +22,13 @@ const (
 	EdgeAliasOf    = "alias_of"
 	EdgeImports    = "imports"
 	EdgeDotSources = "dot_sources"
+	EdgeInvokes    = "invokes" // a workspace file executed as a child process
 
-	ConfExact      = "exact"
-	ConfAlias      = "alias"
-	ConfDynamic    = "dynamic"
-	ConfUnresolved = "unresolved"
+	ConfExact      = extract.ResExact
+	ConfAlias      = extract.ResAlias
+	ConfCandidate  = extract.ResCandidate
+	ConfDynamic    = extract.ResDynamic
+	ConfUnresolved = extract.ResUnresolved
 )
 
 // edgeRow is an edge before it is written. src and dst are symbol ids; src 0
@@ -42,6 +42,8 @@ type edgeRow struct {
 	line, col int // zero-based, like the symbols table
 	lsp, ast  bool
 	conf      string
+	reason    string // why the extractor chose the edge; empty when it said nothing
+	hasTo     bool   // the record named the target file ("to"): authoritative for its call site
 }
 
 func (e *edgeRow) key() string {
@@ -85,6 +87,7 @@ type symIndex struct {
 	byFile    map[int64][]*symLoc
 	funcs     map[string][]*symLoc // lower-case name -> function-like symbols
 	fileByID  map[int64]*fileInfo
+	exts      []string // the language's extensions, in config order (resolveFile)
 }
 
 // callable kinds get a references request; container kinds can be the source
@@ -193,6 +196,19 @@ func pickFunc(c []*symLoc, fromFile int64) *symLoc {
 }
 
 // edgeSet merges edges found by more than one source into one row.
+//
+// Rows with the same key (kind, caller, callee, call site) merge: the source
+// becomes lsp+ast when both found it. Confidence and reason of the merged row:
+//   - when exactly one of the two edges carried "to" (hasTo), that edge decides
+//     both: it is the extractor's statement about the exact destination;
+//   - otherwise the stronger confidence wins (exact > alias > candidate), with
+//     the reason of the edge that supplied it; on a tie the record's (ast)
+//     reason is kept when it has one, else the first non-empty reason.
+//
+// An edge with hasTo is also authoritative for its call site (file, line,
+// col): sorted drops every LSP-only calls edge at that site whose destination
+// is not one of the destinations the records named there. The result does not
+// depend on the order of add calls.
 type edgeSet struct{ m map[string]*edgeRow }
 
 func (s *edgeSet) add(e edgeRow) {
@@ -200,23 +216,56 @@ func (s *edgeSet) add(e edgeRow) {
 		s.m = map[string]*edgeRow{}
 	}
 	k := e.key()
-	if old, ok := s.m[k]; ok {
-		old.lsp = old.lsp || e.lsp
-		old.ast = old.ast || e.ast
-		if e.ast && e.dstName != "" {
-			old.dstName = e.dstName
-		}
-		if old.lsp {
-			old.conf = ConfExact
-		}
+	old, ok := s.m[k]
+	if !ok {
+		s.m[k] = &e
 		return
 	}
-	s.m[k] = &e
+	old.lsp = old.lsp || e.lsp
+	old.ast = old.ast || e.ast
+	if e.ast && e.dstName != "" {
+		old.dstName = e.dstName
+	}
+	switch {
+	case e.hasTo && !old.hasTo:
+		old.conf, old.reason, old.hasTo = e.conf, e.reason, true
+	case old.hasTo && !e.hasTo:
+		// the earlier record edge keeps its confidence and reason
+	default:
+		oc, ec := extract.Strength(old.conf), extract.Strength(e.conf)
+		switch {
+		case ec > oc:
+			old.conf, old.reason = e.conf, e.reason
+		case ec == oc && e.ast && e.reason != "":
+			old.reason = e.reason
+		case ec == oc && old.reason == "":
+			old.reason = e.reason
+		}
+	}
+}
+
+// siteKey identifies a call site.
+type siteKey struct {
+	file      int64
+	line, col int
 }
 
 func (s *edgeSet) sorted() []*edgeRow {
+	named := map[siteKey]map[int64]bool{} // call sites that records gave a target file for -> destinations
+	for _, e := range s.m {
+		if e.hasTo && e.kind == EdgeCalls {
+			k := siteKey{e.file, e.line, e.col}
+			if named[k] == nil {
+				named[k] = map[int64]bool{}
+			}
+			named[k][e.dst] = true
+		}
+	}
 	out := make([]*edgeRow, 0, len(s.m))
 	for _, e := range s.m {
+		if dsts := named[siteKey{e.file, e.line, e.col}]; dsts != nil && e.kind == EdgeCalls && e.lsp && !e.ast && !dsts[e.dst] {
+			continue
+		}
 		out = append(out, e)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -240,66 +289,73 @@ type edgeStats struct {
 	Notes          []string
 }
 
-// computeEdges rebuilds every edge whose call site is in a file of lang: LSP
-// references (cl, when the server advertises them) merged with the AST
-// extractor's output (when the language configures one). The rebuild covers
-// all files of the language, not only the changed ones: a change in one file
-// moves symbol ids and changes who references whom in the others.
-func computeEdges(ctx context.Context, st *store.Store, o Options, root, lang string, lc config.Language, cl *lsp.Client) (edgeStats, error) {
+// sourced is a record together with the kind of extractor that wrote it: edges
+// from an lsp extractor are stored with source lsp, edges from an exec
+// extractor with source ast (so lsp+ast means both agree).
+type sourced struct {
+	extract.Record
+	lsp bool
+}
+
+// computeEdges rebuilds every edge whose call site is in a file of lang: the
+// records of the language's sessions (live, in run order; each one that
+// provides edges is asked for all the language's files its extensions select)
+// merged by edgeSet. The rebuild covers all files of the language, not only the
+// changed ones: a change in one file moves symbol ids and changes who calls
+// whom in the others. exts are the language's extensions (resolveFile).
+func computeEdges(ctx context.Context, st *store.Store, o Options, root, lang string, live []*liveSession, exts []string) (edgeStats, error) {
 	var es edgeStats
 	idx, err := loadIndex(ctx, st.DB(), root, lang)
 	if err != nil {
 		return es, err
 	}
+	idx.exts = exts
 	set := &edgeSet{}
-	if cl != nil {
-		if cl.Capabilities().References {
-			reqs, failed, first, err := lspEdges(ctx, cl, lc, idx, set)
-			if err != nil {
+	var recs []sourced
+	var ran []string
+	var known []extract.Record
+	haveKnown := false
+	for _, ls := range live {
+		if !ls.prov.Edges {
+			if ls.ne.Type == config.ExtractorLSP {
+				es.Notes = append(es.Notes, fmt.Sprintf("%s: extractor %s does not advertise references or call hierarchy; no LSP edges", lang, ls.ne.Name))
+			}
+			continue
+		}
+		files := filesWithExtensions(idx.files, ls.ne.Extensions)
+		if len(files) == 0 {
+			continue
+		}
+		if !haveKnown {
+			if known, err = knownSymbols(ctx, st.DB(), root, lang); err != nil {
 				return es, err
 			}
-			o.logf("  %s: %d references request(s)", lang, reqs)
-			if failed > 0 {
-				es.Notes = append(es.Notes, fmt.Sprintf("%s: %d of %d references request(s) failed (first: %v)", lang, failed, reqs, first))
-			}
-		} else {
-			es.Notes = append(es.Notes, fmt.Sprintf("%s: the server does not advertise references; no LSP edges", lang))
+			haveKnown = true
 		}
-	}
-	var recs []astRec
-	if lc.Extractor != "" {
-		var files []string
-		for _, f := range idx.files {
-			if ext := strings.ToLower(filepath.Ext(f.path)); ext == ".ps1" || ext == ".psm1" {
-				files = append(files, f.abs)
+		var got []extract.Record
+		err := ls.sess.Edges(ctx, files, known, func(_ string, rs []extract.Record) error {
+			got = append(got, rs...)
+			return nil
+		})
+		if n, ok := ls.sess.(extract.Noter); ok {
+			for _, line := range n.Notes() {
+				es.Notes = append(es.Notes, lang+": "+line)
 			}
 		}
-		if len(files) > 0 {
-			extract := o.Extract
-			if extract == nil {
-				extract = defaultExtract
+		switch {
+		case errors.Is(err, ErrExtractorUnavailable):
+			es.Notes = append(es.Notes, fmt.Sprintf("%s: %v; skipping the AST extractor %s", lang, err, ls.ne.Name))
+			continue
+		case err != nil:
+			return es, fmt.Errorf("extractor %s: %w", ls.ne.Name, err)
+		}
+		ran = append(ran, ls.ne.Name)
+		for _, r := range got {
+			if r.T == extract.TypeError {
+				es.Notes = append(es.Notes, fmt.Sprintf("%s: extractor failed on %s: %s", lang, r.File, r.Message))
+				continue
 			}
-			out, err := extract(ctx, lc.Extractor, files)
-			switch {
-			case errors.Is(err, ErrExtractorUnavailable):
-				es.Notes = append(es.Notes, fmt.Sprintf("%s: %v; skipping the AST extractor", lang, err))
-			case err != nil:
-				return es, fmt.Errorf("extractor %s: %w", lc.Extractor, err)
-			default:
-				var skipped int
-				recs, skipped, err = parseASTLines(bytes.NewReader(out))
-				if err != nil {
-					return es, err
-				}
-				if skipped > 0 {
-					es.Notes = append(es.Notes, fmt.Sprintf("%s: ignored %d non-JSON line(s) of extractor output", lang, skipped))
-				}
-				for _, r := range recs {
-					if r.T == "error" {
-						es.Notes = append(es.Notes, fmt.Sprintf("%s: extractor failed on %s: %s", lang, r.File, r.Message))
-					}
-				}
-			}
+			recs = append(recs, sourced{r, ls.ne.Type == config.ExtractorLSP})
 		}
 	}
 
@@ -315,11 +371,17 @@ func computeEdges(ctx context.Context, st *store.Store, o Options, root, lang st
 	if err := deleteLangEdges(ctx, tx, lang, hasVec); err != nil {
 		return es, err
 	}
-	n, err := astEdges(ctx, tx, idx, recs, set)
+	ar, err := astEdges(ctx, tx, idx, recs, set)
 	if err != nil {
 		return es, err
 	}
-	es.Aliases = n
+	es.Aliases = ar.aliases
+	if ar.noResolution > 0 {
+		es.Notes = append(es.Notes, fmt.Sprintf("%s: ignored %d call record(s) without a resolution (extractor %s writes schema v1)", lang, ar.noResolution, strings.Join(ran, ",")))
+	}
+	if ar.notIndexed > 0 {
+		es.Notes = append(es.Notes, fmt.Sprintf("%s: %d call record(s) point to a definition that is not indexed", lang, ar.notIndexed))
+	}
 	for _, e := range set.sorted() {
 		var src, dst any
 		if e.src != 0 {
@@ -328,8 +390,8 @@ func computeEdges(ctx context.Context, st *store.Store, o Options, root, lang st
 		if e.dst != 0 {
 			dst = e.dst
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO edges(src_symbol_id, dst_symbol_id, dst_name, kind, file_id, line, col, source, confidence)
-			VALUES (?,?,?,?,?,?,?,?,?)`, src, dst, nullIf(e.dstName), e.kind, e.file, e.line, e.col, e.sourceName(), e.conf); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO edges(src_symbol_id, dst_symbol_id, dst_name, kind, file_id, line, col, source, confidence, reason)
+			VALUES (?,?,?,?,?,?,?,?,?,?)`, src, dst, nullIf(e.dstName), e.kind, e.file, e.line, e.col, e.sourceName(), e.conf, nullIf(e.reason)); err != nil {
 			return es, err
 		}
 		es.Edges++
@@ -361,74 +423,20 @@ func deleteLangEdges(ctx context.Context, tx *sql.Tx, lang string, hasVec bool) 
 	return nil
 }
 
-// lspEdges asks the server for the references of every function-like symbol
-// and records each as a calls edge from the innermost container at the
-// reference. A failing request is counted and skipped; a dead server is fatal.
-func lspEdges(ctx context.Context, cl *lsp.Client, lc config.Language, idx *symIndex, set *edgeSet) (reqs, failed int, first error, fatal error) {
-	for _, f := range idx.files {
-		var targets []*symLoc
-		for _, s := range idx.byFile[f.id] {
-			if callableKinds[s.kind] {
-				targets = append(targets, s)
-			}
-		}
-		if len(targets) == 0 {
-			continue
-		}
-		data, err := os.ReadFile(f.abs)
-		if err != nil {
-			continue
-		}
-		text := strings.TrimPrefix(strings.ToValidUTF8(string(data), "\ufffd"), "\ufeff")
-		uri := lsp.PathToURI(f.abs)
-		if err := cl.DidOpen(uri, lc.LanguageID, 1, text); err != nil {
-			return reqs, failed, first, err
-		}
-		for _, t := range targets {
-			if err := ctx.Err(); err != nil {
-				cl.DidClose(uri)
-				return reqs, failed, first, err
-			}
-			reqs++
-			locs, err := cl.References(ctx, uri, lsp.Position{Line: t.selLine, Character: t.selCol})
-			if err != nil {
-				if errors.Is(err, lsp.ErrClosed) {
-					return reqs, failed, first, err
-				}
-				failed++
-				if first == nil {
-					first = err
-				}
-				continue
-			}
-			selEnd := t.selCol + len(utf16.Encode([]rune(t.name)))
-			for _, l := range locs {
-				rf := idx.fileForURI(l.URI)
-				if rf == nil {
-					continue
-				}
-				p := l.Range.Start
-				if rf.id == f.id && p.Line == t.selLine && p.Character >= t.selCol && p.Character < selEnd {
-					continue // the declaration itself
-				}
-				e := edgeRow{dst: t.id, kind: EdgeCalls, file: rf.id, line: p.Line, col: p.Character, lsp: true, conf: ConfExact}
-				if c := idx.container(rf.id, p.Line, p.Character); c != nil {
-					e.src = c.id
-				}
-				set.add(e)
-			}
-		}
-		cl.DidClose(uri)
-	}
-	return reqs, failed, first, nil
+// astResult is what astEdges counted besides the edges it added.
+type astResult struct {
+	aliases      int // alias symbols created
+	noResolution int // call records rejected for lacking a valid resolution
+	notIndexed   int // call records whose "to" file or symbol is not indexed
 }
 
 // astEdges turns the extractor records into alias symbols (inserted in tx)
-// and edges (added to set). It returns the number of alias symbols created.
-func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []astRec, set *edgeSet) (int, error) {
+// and edges (added to set); extractors/README.md says how each record type is
+// read.
+func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []sourced, set *edgeSet) (astResult, error) {
+	var res astResult
 	aliasTarget := map[string]string{} // lower alias -> target text
 	aliasID := map[string]int64{}
-	aliases := 0
 	for _, r := range recs {
 		if r.T != "alias" || r.Alias == "" || r.Target == "" {
 			continue
@@ -440,21 +448,22 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []astRec, set
 		line, col := max(r.Line-1, 0), max(r.Col-1, 0)
 		endLine, endCol := max(r.EndLine-1, line), max(r.EndCol-1, col)
 		sig := r.Alias + " -> " + r.Target
-		res, err := tx.ExecContext(ctx, `INSERT INTO symbols(file_id, name, qualified_name, kind, parent_id,
-			start_line, start_col, end_line, end_col, sel_line, sel_col, signature, doc, body_sha256, source)
-			VALUES (?,?,?,?,NULL,?,?,?,?,?,?,?,NULL,?, 'ast')`,
-			f.id, r.Alias, r.Alias, "alias", line, col, endLine, endCol, line, col, sig, sha256Hex([]byte(sig)))
+		aliasKey := store.SymbolKey("alias", r.Alias, sig, "", sha256Hex([]byte(sig)))
+		ins, err := tx.ExecContext(ctx, `INSERT INTO symbols(file_id, name, qualified_name, kind, parent_id,
+			start_line, start_col, end_line, end_col, sel_line, sel_col, signature, doc, body_sha256, source, summary_key)
+			VALUES (?,?,?,?,NULL,?,?,?,?,?,?,?,NULL,?, 'ast', ?)`,
+			f.id, r.Alias, r.Alias, "alias", line, col, endLine, endCol, line, col, sig, sha256Hex([]byte(sig)), aliasKey)
 		if err != nil {
-			return 0, err
+			return res, err
 		}
-		id, _ := res.LastInsertId()
+		id, _ := ins.LastInsertId()
 		if _, err := tx.ExecContext(ctx, `INSERT INTO name_fts(rowid, name, qualified_name, path) VALUES (?,?,?,?)`, id, r.Alias, r.Alias, f.path); err != nil {
-			return 0, err
+			return res, err
 		}
-		if err := addChunk(ctx, tx, "symbol", id, f.id, SymbolChunk("alias", r.Alias, f.path, sig, "")); err != nil {
-			return 0, err
+		if err := addChunk(ctx, tx, "symbol", id, f.id, SymbolChunk("alias", r.Alias, f.path, sig, ""), store.ChunkKey("symbol", "alias", aliasKey, "", "")); err != nil {
+			return res, err
 		}
-		aliases++
+		res.aliases++
 		k := strings.ToLower(r.Alias)
 		if _, dup := aliasTarget[k]; !dup {
 			aliasTarget[k] = r.Target
@@ -474,7 +483,7 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []astRec, set
 		}
 		return pickFunc(idx.funcs[strings.ToLower(name)], from)
 	}
-	srcOf := func(r astRec, f *fileInfo) int64 {
+	srcOf := func(r extract.Record, f *fileInfo) int64 {
 		if c := idx.container(f.id, r.Line-1, r.Col-1); c != nil {
 			return c.id
 		}
@@ -493,9 +502,10 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []astRec, set
 		if f == nil {
 			continue
 		}
-		e := edgeRow{file: f.id, line: max(r.Line-1, 0), col: max(r.Col-1, 0), ast: true}
+		e := edgeRow{file: f.id, line: max(r.Line-1, 0), col: max(r.Col-1, 0), lsp: r.lsp, ast: !r.lsp, reason: r.Reason}
+		rres, valid := extract.NormalizeResolution(r.T, r.Resolution, r.Reason)
 		switch r.T {
-		case "alias":
+		case extract.TypeAlias:
 			id, ok := aliasID[strings.ToLower(r.Alias)]
 			if !ok {
 				continue
@@ -504,11 +514,31 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []astRec, set
 			if t := resolve(r.Target, f.id); t != nil {
 				e.dst, e.conf = t.id, ConfExact
 			}
-		case "call":
+		case extract.TypeCall:
 			if r.Name == "" {
 				continue
 			}
-			e.kind, e.src, e.dstName = EdgeCalls, srcOf(r, f), r.Name
+			if !valid {
+				res.noResolution++
+				continue
+			}
+			e.kind, e.src, e.dstName = EdgeCalls, srcOf(r.Record, f), r.Name
+			if r.To != "" {
+				// The record names the file that holds the definition: look there, never by name alone.
+				tf := idx.fileForAbs(r.To)
+				var t *symLoc
+				if tf != nil {
+					t = idx.symbolIn(tf.id, r.Name, r.ToLine, r.ToCol)
+				}
+				if t == nil {
+					res.notIndexed++
+					continue
+				}
+				e.dst, e.conf, e.hasTo = t.id, rres, !r.lsp // an lsp edge is evidence, not the authority on its site
+				break
+			}
+			// Name only. The alias table and pickFunc decide as they always did;
+			// an extractor that is not sure marks the edge candidate.
 			if _, isAlias := aliasTarget[strings.ToLower(r.Name)]; isAlias {
 				if t := resolve(r.Name, f.id); t != nil {
 					e.dst, e.conf = t.id, ConfAlias
@@ -520,11 +550,17 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []astRec, set
 			} else {
 				continue // a built-in or external command: not part of the workspace graph
 			}
-		case "dynamic":
-			e.kind, e.src, e.dstName, e.conf = EdgeCalls, srcOf(r, f), r.Expr, ConfDynamic
-		case "dotsource", "import":
+			if rres == ConfCandidate && (e.conf == ConfExact || e.conf == ConfAlias) {
+				e.conf = ConfCandidate
+			}
+		case extract.TypeDynamic:
+			e.kind, e.src, e.dstName, e.conf = EdgeCalls, srcOf(r.Record, f), r.Expr, ConfDynamic
+		case extract.TypeDotSource, extract.TypeImport:
+			if rres == ConfUnresolved {
+				continue
+			}
 			var target *fileInfo
-			if r.T == "dotsource" {
+			if r.T == extract.TypeDotSource {
 				e.kind = EdgeDotSources
 				target = idx.resolveFile(f, r.Path, false)
 			} else {
@@ -534,30 +570,69 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []astRec, set
 			if target == nil {
 				continue
 			}
-			e.src, e.dstName, e.conf = srcOf(r, f), target.path, ConfExact
+			e.src, e.dstName, e.conf = srcOf(r.Record, f), target.path, ConfExact
+		case extract.TypeInvoke:
+			if rres == ConfUnresolved {
+				continue
+			}
+			target := idx.fileForAbs(r.Path)
+			if r.Path == "" || target == nil {
+				continue
+			}
+			e.kind, e.src, e.dstName, e.conf = EdgeInvokes, srcOf(r.Record, f), target.path, rres
 		default:
 			continue
 		}
 		set.add(e)
 	}
-	return aliases, nil
+	return res, nil
+}
+
+// symbolIn returns the callable symbol called name in the file: with a 1-based
+// position (line > 0), the one whose name is at that position; else, or when
+// none is there, the exact-case match, then the case-insensitive match, the
+// first by position. nil when the file has no such symbol.
+func (x *symIndex) symbolIn(fileID int64, name string, line, col int) *symLoc {
+	var exact, folded *symLoc
+	for _, s := range x.byFile[fileID] {
+		if !callableKinds[s.kind] || !strings.EqualFold(s.name, name) {
+			continue
+		}
+		if line > 0 && s.selLine == line-1 && s.selCol == max(col-1, 0) {
+			return s
+		}
+		if folded == nil {
+			folded = s
+		}
+		if exact == nil && s.name == name {
+			exact = s
+		}
+	}
+	if exact != nil {
+		return exact
+	}
+	return folded
 }
 
 // resolveFile finds the indexed file a dot-sourced or imported path names. The
-// literal is relative to the importing file, else to the repo root; an
-// Import-Module argument that is a bare name matches a module file by name
-// (.psd1 before .psm1).
+// literal is relative to the importing file, else to the repo root. A literal
+// that ends in one of the language's extensions is a file path. An import
+// argument that is a bare name matches an indexed file by base name plus one of
+// the language's extensions, the later-listed extension first (a manifest
+// extension listed last wins over a script extension listed first).
 func (x *symIndex) resolveFile(from *fileInfo, lit string, module bool) *fileInfo {
 	lit = strings.Trim(strings.ReplaceAll(strings.TrimSpace(lit), `\`, "/"), `"'`)
 	if lit == "" {
 		return nil
 	}
-	switch strings.ToLower(path.Ext(lit)) {
-	case ".ps1", ".psm1", ".psd1":
-		module = false
+	for _, e := range x.exts {
+		if strings.EqualFold(path.Ext(lit), e) {
+			module = false
+		}
 	}
 	if module && !strings.Contains(lit, "/") {
-		for _, ext := range []string{".psd1", ".psm1", ".ps1"} {
+		for i := len(x.exts) - 1; i >= 0; i-- {
+			ext := x.exts[i]
 			for _, f := range x.files {
 				if strings.EqualFold(path.Base(f.path), lit+ext) {
 					return f
@@ -703,4 +778,20 @@ func refreshLinks(ctx context.Context, st *store.Store) (int, error) {
 		changed++
 	}
 	return changed, tx.Commit()
+}
+
+// filesWithExtensions returns the absolute paths of the files whose extension
+// (case-insensitive) is in exts.
+func filesWithExtensions(files []*fileInfo, exts []string) []string {
+	want := make(map[string]bool, len(exts))
+	for _, e := range exts {
+		want[strings.ToLower(e)] = true
+	}
+	var out []string
+	for _, f := range files {
+		if want[strings.ToLower(filepath.Ext(f.path))] {
+			out = append(out, f.abs)
+		}
+	}
+	return out
 }

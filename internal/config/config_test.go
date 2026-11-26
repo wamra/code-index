@@ -120,7 +120,7 @@ func TestLanguageValidation(t *testing.T) {
 
 func TestInitRoundTrips(t *testing.T) {
 	langs := map[string]Language{"bash": KnownServers[0].Lang}
-	p := write(t, string(Init(langs)))
+	p := write(t, string(Init(langs, nil)))
 	c, found, err := Load(p, env(nil))
 	if err != nil || !found {
 		t.Fatalf("init output does not load: %v", err)
@@ -151,7 +151,7 @@ func TestDiscover(t *testing.T) {
 		}
 		return "", errors.New("not found")
 	}
-	got := Discover(home, look)
+	got, _ := Discover(home, look)
 	if len(got) != 2 || got["bash"].Command != "bash-language-server" {
 		t.Fatalf("discovered %v", got)
 	}
@@ -162,11 +162,21 @@ func TestDiscover(t *testing.T) {
 	if ps.Extractor != "powershell-ast" || got["bash"].Extractor != "" {
 		t.Errorf("extractors: powershell %q, bash %q", ps.Extractor, got["bash"].Extractor)
 	}
-	if b := Init(map[string]Language{"powershell": ps}); !strings.Contains(string(b), `"extractor": "powershell-ast"`) {
-		t.Errorf("config init must write the extractor:\n%s", b)
+	// config init writes the new shape: the language server is an lsp extractor and
+	// powershell-ast is listed (and defined) explicitly
+	b := Init(map[string]Language{"powershell": ps}, nil)
+	ic, _, err := Load(write(t, string(b)), env(nil))
+	if err != nil {
+		t.Fatalf("init output does not load: %v\n%s", err, b)
+	}
+	if got := ic.Languages["powershell"].Extractor.Names(); strings.Join(got, ",") != "powershell-lsp,powershell-ast" {
+		t.Errorf("config init must name the extractors, got %q\n%s", got, b)
+	}
+	if ic.Languages["powershell"].Command != "" || ic.Extractors["powershell-lsp"].Type != ExtractorLSP || ic.Extractors["powershell-ast"].Type != ExtractorExec {
+		t.Errorf("config init must write the new shape:\n%s", b)
 	}
 	// no pwsh script installed -> no powershell entry
-	if _, ok := Discover(t.TempDir(), look)["powershell"]; ok {
+	if ls, _ := Discover(t.TempDir(), look); func() bool { _, ok := ls["powershell"]; return ok }() {
 		t.Error("powershell must need the start script")
 	}
 }
@@ -174,7 +184,7 @@ func TestDiscover(t *testing.T) {
 func TestEffectiveNeverPrintsKeys(t *testing.T) {
 	t.Setenv("MY_KEY", "sk-secret-value")
 	c, _, _ := Load(write(t, `{"embed":{"provider":"openai","base_url":"http://x","model":"m","api_key_env":"MY_KEY"}}`), os.Getenv)
-	out := string(Effective(c, Sources{"embed": "x"}, os.Getenv))
+	out := string(Effective(c, Sources{"embed": "x"}, os.Getenv, ""))
 	if strings.Contains(out, "sk-secret-value") {
 		t.Fatal("the key value leaked into the effective config")
 	}
@@ -184,16 +194,16 @@ func TestEffectiveNeverPrintsKeys(t *testing.T) {
 }
 
 func TestLayeredMerge(t *testing.T) {
-	dir := t.TempDir()
-	g := filepath.Join(dir, "g.json")
-	r := filepath.Join(dir, "r.json")
-	os.WriteFile(g, []byte(`{"embed":{"provider":"ollama","model":"gm"},"index":{"max_file_size":10},
-		"languages":{"a":{"command":"ga","extensions":[".a"]},"b":{"command":"gb","extensions":[".b"]}}}`), 0o644)
-	os.WriteFile(r, []byte(`{"embed":{"provider":"openai","model":"rm","base_url":"http://r"},
-		"languages":{"b":{"command":"rb","extensions":[".b"]},"c":{"command":"rc","extensions":[".c"]}}}`), 0o644)
-	c, src, err := LoadLayered(g, r, env(nil))
-	if err != nil {
-		t.Fatal(err)
+	// a trusted repo: the in-repo file keeps the full pre-trust-gate behaviour
+	g, root := layeredSetup(t, `{"embed":{"provider":"ollama","model":"gm"},"index":{"max_file_size":10},
+		"languages":{"a":{"command":"ga","extensions":[".a"]},"b":{"command":"gb","extensions":[".b"]}},
+		"repos":{"@ROOT@":{"trust_repo_config":true}}}`,
+		`{"embed":{"provider":"openai","model":"rm","base_url":"http://r"},
+		"languages":{"b":{"command":"rb","extensions":[".b"]},"c":{"command":"rc","extensions":[".c"]}}}`)
+	r := RepoPath(root)
+	c, src, notes, err := LoadLayered(g, root, env(nil))
+	if err != nil || len(notes) != 0 {
+		t.Fatalf("err=%v notes=%v", err, notes)
 	}
 	res := c.Resolved()
 	if res.Embed.Provider != "openai" || res.Embed.Model != "rm" {
@@ -211,14 +221,14 @@ func TestLayeredMerge(t *testing.T) {
 			t.Errorf("source[%s] = %q, want %q", k, src[k], v)
 		}
 	}
-	// a repo file without sections changes nothing; missing files are fine
-	c2, src2, err := LoadLayered(g, filepath.Join(dir, "none.json"), env(nil))
+	// a repo without a file changes nothing; missing files are fine
+	c2, src2, _, err := LoadLayered(g, t.TempDir(), env(nil))
 	if err != nil || src2["embed"] != g || c2.Resolved().Embed.Model != "gm" {
 		t.Errorf("missing repo file: %v %v", err, src2)
 	}
 	// a bad repo file is reported with its path
 	os.WriteFile(r, []byte(`{"nope":1}`), 0o644)
-	if _, _, err := LoadLayered(g, r, env(nil)); err == nil || !strings.Contains(err.Error(), r) {
+	if _, _, _, err := LoadLayered(g, root, env(nil)); err == nil || !strings.Contains(err.Error(), r) {
 		t.Errorf("bad repo file: %v", err)
 	}
 }
@@ -231,5 +241,56 @@ func TestUnknownExtractorIsRejected(t *testing.T) {
 	c.Languages["x"] = Language{Command: "c", Extensions: []string{".x"}, Extractor: "powershell-ast"}
 	if err := c.Resolved().Validate(); err != nil {
 		t.Errorf("Validate = %v", err)
+	}
+}
+
+func TestDiscoverWammybashBash(t *testing.T) {
+	onPath := func(names ...string) func(string) (string, error) {
+		return func(n string) (string, error) {
+			for _, x := range names {
+				if x == n {
+					return "/bin/" + n, nil
+				}
+			}
+			return "", errors.New("not found")
+		}
+	}
+	// wammybash alone, and next to bash-language-server: the bash language uses wammybash only
+	for _, look := range []func(string) (string, error){onPath("wammybash"), onPath("wammybash", "bash-language-server")} {
+		langs, exs := Discover(t.TempDir(), look)
+		b, ok := langs["bash"]
+		if !ok || b.Extractor.Names()[0] != "wammybash" || len(b.Extractor.Names()) != 1 || b.Command != "" {
+			t.Fatalf("bash entry: %+v", b)
+		}
+		if strings.Join(b.Extensions, ",") != ".sh,.bash" {
+			t.Errorf("extensions must leave .zsh out: %v", b.Extensions)
+		}
+		w := exs["wammybash"]
+		if w.Type != ExtractorExec || strings.Join(w.Argv, " ") != "wammybash extract --root {root} --list-file {listFile}" ||
+			strings.Join(w.VersionArgv, " ") != "wammybash version" || w.Symbols == nil || !*w.Symbols {
+			t.Errorf("wammybash extractor: %+v", w)
+		}
+		// the written file loads, validates and resolves to the exec extractor
+		raw := Init(langs, exs)
+		c, _, err := Load(write(t, string(raw)), env(nil))
+		if err != nil {
+			t.Fatalf("init output does not load: %v\n%s", err, raw)
+		}
+		if err := c.Resolved().Validate(); err != nil {
+			t.Fatalf("init output does not validate: %v\n%s", err, raw)
+		}
+		ne := c.ExtractorsFor("bash")
+		if len(ne) != 1 || ne[0].Name != "wammybash" || ne[0].Type != ExtractorExec || ne[0].Symbols == nil || !*ne[0].Symbols {
+			t.Errorf("ExtractorsFor(bash) = %+v", ne)
+		}
+	}
+	// bash-language-server alone stays the lsp entry, and no extractor is defined
+	langs, exs := Discover(t.TempDir(), onPath("bash-language-server"))
+	if langs["bash"].Command != "bash-language-server" || len(exs) != 0 {
+		t.Errorf("without wammybash: %+v %v", langs["bash"], exs)
+	}
+	// neither: no bash
+	if langs, _ := Discover(t.TempDir(), onPath()); len(langs) != 0 {
+		t.Errorf("nothing on PATH: %v", langs)
 	}
 }

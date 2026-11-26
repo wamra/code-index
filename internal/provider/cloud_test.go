@@ -247,7 +247,7 @@ func TestAnthropicSummarizeDefaults(t *testing.T) {
 	if err := (SummarizeConfig{Provider: Bedrock}.Resolved()).Validate(); err == nil {
 		t.Fatal("bedrock without a model must be rejected")
 	}
-	bad := SummarizeConfig{Provider: Ollama, Kinds: []string{"tool_output", "bogus"}}.Resolved()
+	bad := SummarizeConfig{Provider: Ollama, Kinds: []string{"function", "bogus"}}.Resolved()
 	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "bogus") {
 		t.Fatalf("kinds: %v", err)
 	}

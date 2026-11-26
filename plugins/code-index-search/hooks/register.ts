@@ -7,6 +7,8 @@ const SHOW = 'mcp__code-index-search__show'
 const CALLERS = 'mcp__code-index-search__callers'
 const CALLEES = 'mcp__code-index-search__callees'
 const IMPACT = 'mcp__code-index-search__impact'
+const CHUNKS = 'mcp__code-index-search__chunks'
+const SUMMARIZE = 'mcp__code-index-search__summarize'
 const MAX_TEXT = 12000
 
 type Hit = {
@@ -19,6 +21,7 @@ type Hit = {
   line?: number
   signature?: string
   doc?: string
+  summary?: string
   score?: number
   stale?: boolean
 }
@@ -36,6 +39,10 @@ type SearchInput = {
 type ShowInput = { symbol: string; source?: boolean; repo?: string }
 
 type GraphInput = { symbol: string; depth?: number; repo?: string }
+
+type ChunksInput = { target: string; limit?: number; repo?: string }
+
+type SummarizeInput = { target: string; repo?: string }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[cut: ${s.length - n} more characters]` : s)
 
@@ -68,6 +75,7 @@ function formatHits(stdout: string): string {
     const rows = [`${n + 1}. ${what}  ${where}  score: ${(h.score ?? 0).toFixed(3)}${h.stale ? '  [file changed since indexing]' : ''}`]
     if (h.signature) rows.push(`   ${one(h.signature, 200)}`)
     if (h.doc) rows.push(`   ${one(h.doc, 200)}`)
+    if (h.summary) rows.push(`   summary: ${one(h.summary, 300)}`)
     return rows.join('\n')
   })
   const route = parsed.route ? `route: ${parsed.route}\n` : ''
@@ -75,7 +83,7 @@ function formatHits(stdout: string): string {
 }
 
 // "callers", "callees" and "impact" print one line per call edge:
-// path:line  name  [source confidence]. The symbol goes after "--" like the search query.
+// path:line  name  [source confidence reason]. The symbol goes after "--" like the search query.
 function graphArgv(cmd: 'callers' | 'callees' | 'impact', i: GraphInput): string[] {
   const argv: string[] = [cmd]
   if (cmd === 'impact') argv.push('--depth', String(Math.min(Math.max(Math.trunc(i.depth ?? 3) || 3, 1), 10)))
@@ -83,16 +91,37 @@ function graphArgv(cmd: 'callers' | 'callees' | 'impact', i: GraphInput): string
   return argv
 }
 
+// "chunks" takes a symbol, a file path or path:line after "--" like the other tools; the number of chunks is bounded here
+// (the binary caps it at 200 and prints a note when it cut the list).
+function chunksArgv(i: ChunksInput): string[] {
+  const limit = Math.min(Math.max(Math.trunc(i.limit ?? 10) || 10, 1), 50)
+  return ['chunks', '--limit', String(limit), '--', i.target]
+}
+
+// "summarize" is bounded to a handful of items per call: it names one symbol or file, and a file has more items than
+// the limit allows, so a second call continues with the next ones.
+const SUMMARIZE_LIMIT = 5
+
+function summarizeArgv(i: SummarizeInput): string[] {
+  return ['summarize', '--limit', String(SUMMARIZE_LIMIT), '--quiet', '--', i.target]
+}
+
 const LAUNCH = 'if [ -f "$0" ]; then exec sh "$0" "$@"; fi; exit 127'
 
 // Without a "binary" option the plugin runs its bundled launcher (bin/ next to plugin.json) and
-// falls back to code-index on PATH when the launcher is absent (sh exits 127).
+// falls back to code-index on PATH when the launcher is absent (sh exits 127) or cannot start at
+// all (for example there is no sh).
 async function run($: EngineInterface, bin: string, argv: string[], repo?: string, timeoutMs = 90_000) {
   try {
     const opts = { timeoutMs, ...(repo ? { cwd: repo } : {}) }
-    // The existence test is explicit: a missing script makes bash exit 127 but dash exit 2.
-    let r = await $.process.run(bin === DEFAULT_BIN ? ['sh', '-c', LAUNCH, `${$.plugin.root}/bin/code-index`, ...argv] : [bin, ...argv], opts)
-    if (bin === DEFAULT_BIN && r.exitCode === 127) r = await $.process.run([bin, ...argv], opts)
+    let r
+    if (bin === DEFAULT_BIN) {
+      // The existence test is explicit: a missing script makes bash exit 127 but dash exit 2.
+      r = await $.process.run(['sh', '-c', LAUNCH, `${$.plugin.root}/bin/code-index`, ...argv], opts).catch(() => undefined)
+      if (!r || r.exitCode === 127) r = await $.process.run([bin, ...argv], opts)
+    } else {
+      r = await $.process.run([bin, ...argv], opts)
+    }
     if (r.exitCode !== 0) return { ok: false as const, text: clip(`code-index exited ${r.exitCode}: ${r.stderr.trim() || r.stdout.trim()}`, MAX_TEXT) }
     return { ok: true as const, text: r.stdout }
   } catch (err) {
@@ -110,6 +139,9 @@ async function graph($: EngineInterface, bin: string, cmd: 'callers' | 'callees'
   return { result: clip(r.ok ? r.text.trim() || empty : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
 }
 
+// Summarizing calls a model, one request per item, so it gets a longer timeout than the read-only tools.
+const SUMMARIZE_TIMEOUT_MS = 300_000
+
 const REPO = { type: 'string', description: 'Absolute path inside the repo to search. Default: the session directory.' } as const
 
 export const register: Register = (on, options) => {
@@ -119,7 +151,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'search',
       description:
-        "Search the code index of the current repo (<repo>/.Wammy/code.sqlite): functions, classes, methods and files with their signatures and doc comments. Use it to find where something is defined or which code does a thing, before grepping. Default mode routes identifiers and paths to name search and plain-language questions to semantic search. If the repo has no index, the result says so: run 'code-index index' in the repo with Bash, then search again.",
+        "Search the code index of the current repo (<repo>/.Wammy/code.sqlite): functions, classes, methods and files with their signatures, doc comments and, where they have been made, one-line summaries (summary text is searched too). Use it to find where something is defined or which code does a thing, before grepping. Default mode routes identifiers and paths to name search and plain-language questions to semantic search. If the repo has no index, the result says so: run 'code-index index' in the repo with Bash, then search again.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -138,7 +170,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'show',
       description:
-        "Show one indexed symbol found by the search tool: kind, file and line range, signature, doc comment and children. Pass a qualified name, a name, or path:line. Set source to also get the symbol's source lines.",
+        "Show one indexed symbol found by the search tool: kind, file and line range, signature, doc comment, the one-line summary when one has been made, and children. Pass a qualified name, a name, or path:line. Set source to also get the symbol's source lines.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -150,18 +182,47 @@ export const register: Register = (on, options) => {
       },
       isDeferred: false,
     })
+    await $.tool.register({
+      name: 'chunks',
+      description:
+        "List the indexed chunks of a symbol or a file: the text that is embedded and searched (kind, name, file, signature, doc, the symbols a file contains), with line range and the summary when there is one. Pass a qualified name, a name, path:line, or a file path (the file's own chunk first, then one per symbol). Read-only; the list is bounded (default 10, at most 50, a note says when it was cut).",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: 'Qualified name, name, path:line, or a file path relative to the repo root.' },
+          limit: { type: 'number', description: 'Chunks to return, 1 to 50 (default 10).' },
+          repo: REPO,
+        },
+        required: ['target'],
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: 'summarize',
+      description:
+        "Write the one-line summary of ONE named symbol or file into the code index, so later search and show results carry it. This CALLS THE CONFIGURED MODEL (the summarize section of the code-index config: local Ollama by default; a hosted provider such as anthropic, openai or bedrock sends the code of what it summarizes off the machine) and takes a few seconds per item. It is bounded to " + SUMMARIZE_LIMIT + " items per call, only items without a current summary are sent, and the config's per-run and per-day caps apply; a file has several items, so call again to continue. Fails with a message when summarize.enabled is false. Run it only when a summary is wanted; search, show and chunks never call a model.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: 'Qualified name, name, path:line, or a file path relative to the repo root.' },
+          repo: REPO,
+        },
+        required: ['target'],
+      },
+      isDeferred: false,
+    })
     const SYMBOL = { type: 'string', description: 'Qualified name, name, or path:line. A file path means the top-level code of that file.' } as const
     await $.tool.register({
       name: 'callers',
       description:
-        "List who calls a symbol, from the call graph in the code index (language server references plus, for PowerShell, the AST extractor). One line per call site: path:line, the calling function (or the file for top-level code), and [source confidence]: exact is a resolved call, alias went through an alias, dynamic cannot be resolved statically. Use it before changing a function, instead of grepping for its name.",
+        "List who calls a symbol, from the call graph in the code index (the language's extractors: a language server's call hierarchy or references, and exec extractors such as the PowerShell parser or wammybash). One line per call site: path:line, the calling function (or the file for top-level code), and [source confidence reason]: exact is a resolved call, alias went through an alias, candidate may be the call (check it), dynamic cannot be resolved statically; the reason says why. Use it before changing a function, instead of grepping for its name.",
       inputSchema: { type: 'object', properties: { symbol: SYMBOL, repo: REPO }, required: ['symbol'] },
       isDeferred: false,
     })
     await $.tool.register({
       name: 'callees',
       description:
-        "List what a function calls, from the call graph in the code index: one line per call site with path:line, the callee and [source confidence]. Pass a file path to list the calls made at the top level of that file; dynamic calls (& $var, Invoke-Expression) show their expression with confidence dynamic.",
+        "List what a function calls, from the call graph in the code index: one line per call site with path:line, the callee and [source confidence reason]. Pass a file path to list the calls made at the top level of that file; dynamic calls (& $var, Invoke-Expression) show their expression with confidence dynamic.",
       inputSchema: { type: 'object', properties: { symbol: SYMBOL, repo: REPO }, required: ['symbol'] },
       isDeferred: false,
     })
@@ -197,6 +258,20 @@ export const register: Register = (on, options) => {
     if (typeof i.symbol !== 'string' || i.symbol.trim() === '') return { deny: 'symbol is required.' }
     const r = await run($, bin, ['show', ...(i.source ? ['--source'] : []), '--', i.symbol], i.repo)
     return { result: clip(r.text.trim() || 'No such symbol.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+  }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+
+  on('tool.call', { tool: CHUNKS }, async ($, e) => {
+    const i = e as unknown as ChunksInput
+    if (typeof i.target !== 'string' || i.target.trim() === '') return { deny: 'target is required.' }
+    const r = await run($, bin, chunksArgv(i), i.repo)
+    return { result: clip(r.text.trim() || 'No chunks.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+  }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+
+  on('tool.call', { tool: SUMMARIZE }, async ($, e) => {
+    const i = e as unknown as SummarizeInput
+    if (typeof i.target !== 'string' || i.target.trim() === '') return { deny: 'target is required.' }
+    const r = await run($, bin, summarizeArgv(i), i.repo, SUMMARIZE_TIMEOUT_MS)
+    return { result: clip(r.text.trim() || 'No output.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
   }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: CALLERS }, async ($, e) => graph($, bin, 'callers', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))

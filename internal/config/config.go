@@ -33,7 +33,7 @@ type Embed struct {
 // Language is one language server entry; same shape as a Claude Code plugin's
 // .lsp.json entry plus the fields below.
 type Language struct {
-	Command string   `json:"command"`
+	Command string   `json:"command,omitempty"`
 	Args    []string `json:"args,omitempty"`
 	// Env adds environment variables for the server process (like .lsp.json "env").
 	Env             map[string]string `json:"env,omitempty"`
@@ -41,9 +41,73 @@ type Language struct {
 	LanguageID      string            `json:"language_id,omitempty"`
 	StartupTimeoutS int               `json:"startup_timeout_s,omitempty"`
 	RequestTimeoutS int               `json:"request_timeout_s,omitempty"`
-	// Extractor names an optional AST extractor run next to the language server
-	// ("powershell-ast": call graph, aliases and dynamic calls from the PowerShell parser).
-	Extractor string `json:"extractor,omitempty"`
+	// Extractor names the extractor(s) of the language: one name or an array
+	// of names, defined in Config.Extractors or built in ("powershell-ast": call
+	// graph, aliases and dynamic calls from the PowerShell parser). With the
+	// legacy Command field set, the language server is an implicit lsp
+	// extractor that runs first (extractors/README.md).
+	Extractor ExtractorNames `json:"extractor,omitempty"`
+}
+
+// DefaultDB is paths.db when unset: the index database of a repo.
+const DefaultDB = "{root}/.Wammy/code.sqlite"
+
+// Paths is the "paths" section. An empty value means the default; a leading "~"
+// is the home directory, "{root}" the repo root and a relative value is
+// relative to the repo root. CODE_INDEX_DB overrides db.
+type Paths struct {
+	DB string `json:"db,omitempty"` // the index database of the repo
+}
+
+// Defaults of the search section.
+const (
+	DefaultSearchK              = 10
+	DefaultRRFK                 = 60
+	DefaultCandidateMultiplier  = 3
+	DefaultMinCandidates        = 30
+	DefaultPathFilterMultiplier = 5
+	DefaultPathFilterMax        = 1000
+)
+
+// SearchConfig is the "search" section: the knobs that change no stored data.
+// Zero means the default. The --k flag of `search` wins over default_k.
+type SearchConfig struct {
+	DefaultK             int `json:"default_k,omitempty"`              // hits when --k is not given
+	RRFK                 int `json:"rrf_k,omitempty"`                  // reciprocal-rank-fusion constant
+	CandidateMultiplier  int `json:"candidate_multiplier,omitempty"`   // candidates per leg: this times k ...
+	MinCandidates        int `json:"min_candidates,omitempty"`         // ... but at least this many
+	PathFilterMultiplier int `json:"path_filter_multiplier,omitempty"` // vector candidates are multiplied by this when --path filters afterwards ...
+	PathFilterMax        int `json:"path_filter_max,omitempty"`        // ... up to this many
+}
+
+// Resolved returns s with the defaults filled in.
+func (s SearchConfig) Resolved() SearchConfig {
+	def := func(v *int, d int) {
+		if *v == 0 {
+			*v = d
+		}
+	}
+	def(&s.DefaultK, DefaultSearchK)
+	def(&s.RRFK, DefaultRRFK)
+	def(&s.CandidateMultiplier, DefaultCandidateMultiplier)
+	def(&s.MinCandidates, DefaultMinCandidates)
+	def(&s.PathFilterMultiplier, DefaultPathFilterMultiplier)
+	def(&s.PathFilterMax, DefaultPathFilterMax)
+	return s
+}
+
+// validate rejects negative values; prefix names the enclosing entry.
+func (s SearchConfig) validate(prefix string) error {
+	for _, n := range []struct {
+		key string
+		v   int
+	}{{"default_k", s.DefaultK}, {"rrf_k", s.RRFK}, {"candidate_multiplier", s.CandidateMultiplier},
+		{"min_candidates", s.MinCandidates}, {"path_filter_multiplier", s.PathFilterMultiplier}, {"path_filter_max", s.PathFilterMax}} {
+		if n.v < 0 {
+			return fmt.Errorf("%ssearch.%s must not be negative, got %d", prefix, n.key, n.v)
+		}
+	}
+	return nil
 }
 
 // Index is the "index" section.
@@ -54,11 +118,27 @@ type Index struct {
 
 // Config is the contents of config.json.
 type Config struct {
-	Comment   string                   `json:"_comment,omitempty"`
-	Embed     Embed                    `json:"embed"`
-	Summarize provider.SummarizeConfig `json:"summarize"`
-	Languages map[string]Language      `json:"languages,omitempty"`
-	Index     Index                    `json:"index"`
+	Comment    string                   `json:"_comment,omitempty"`
+	Paths      Paths                    `json:"paths"`
+	Embed      Embed                    `json:"embed"`
+	Summarize  provider.SummarizeConfig `json:"summarize"`
+	Search     SearchConfig             `json:"search"`
+	Languages  map[string]Language      `json:"languages,omitempty"`
+	Extractors map[string]Extractor     `json:"extractors,omitempty"`
+	Index      Index                    `json:"index"`
+	// Repos holds per-repo settings in the central file, keyed by repo root
+	// path (a leading "~/" is the home directory). An entry has the shape of the
+	// file itself except that it cannot nest "repos"; it is trusted, so it may
+	// define commands. See LoadLayered.
+	Repos map[string]Config `json:"repos,omitempty"`
+	// TrustRepoConfig, in a repos entry, lets <repo>/.Wammy/config.json define
+	// commands. In a loaded (merged) Config it is the effective trust of the repo.
+	TrustRepoConfig bool `json:"trust_repo_config,omitempty"`
+
+	// gate maps "extractors.<name>" and "languages.<name>.command" to the note
+	// about a repo-file key LoadLayered dropped, so Validate can say why a name
+	// is undefined.
+	gate map[string]string
 }
 
 // Path returns the config file path: $CODE_INDEX_CONFIG, else
@@ -71,20 +151,21 @@ func Path(home string, getenv func(string) string) string {
 }
 
 // readFile decodes one config file. sections names the top-level sections the
-// file contains. A missing file is not an error (found is false).
-func readFile(path string) (c Config, sections map[string]bool, found bool, err error) {
+// file contains and entrySections the keys of each repos entry. A missing file
+// is not an error (found is false).
+func readFile(path string) (c Config, sections map[string]bool, entrySections map[string]map[string]bool, found bool, err error) {
 	b, err := os.ReadFile(path)
 	switch {
 	case err == nil:
 	case errors.Is(err, fs.ErrNotExist):
-		return Config{}, nil, false, nil
+		return Config{}, nil, nil, false, nil
 	default:
-		return Config{}, nil, false, fmt.Errorf("config %s: %w", path, err)
+		return Config{}, nil, nil, false, fmt.Errorf("config %s: %w", path, err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
-		return Config{}, nil, true, fmt.Errorf("config %s: %w", path, err)
+		return Config{}, nil, nil, true, fmt.Errorf("config %s: %w", path, err)
 	}
 	var raw map[string]json.RawMessage
 	_ = json.Unmarshal(b, &raw)
@@ -92,7 +173,16 @@ func readFile(path string) (c Config, sections map[string]bool, found bool, err 
 	for k := range raw {
 		sections[k] = true
 	}
-	return c, sections, true, nil
+	var repos map[string]map[string]json.RawMessage
+	_ = json.Unmarshal(raw["repos"], &repos)
+	entrySections = map[string]map[string]bool{}
+	for key, e := range repos {
+		entrySections[key] = map[string]bool{}
+		for k := range e {
+			entrySections[key][k] = true
+		}
+	}
+	return c, sections, entrySections, true, nil
 }
 
 // Load reads the file at path (a missing file means defaults) and applies the
@@ -102,7 +192,7 @@ func readFile(path string) (c Config, sections map[string]bool, found bool, err 
 // Environment, applied over the file: CODE_INDEX_EMBED_{PROVIDER,MODEL,BASE_URL}
 // and CODE_INDEX_SUMMARIZE_{PROVIDER,MODEL,BASE_URL}.
 func Load(path string, getenv func(string) string) (c Config, found bool, err error) {
-	c, _, found, err = readFile(path)
+	c, _, _, found, err = readFile(path)
 	if err != nil {
 		return Config{}, found, err
 	}
@@ -111,60 +201,12 @@ func Load(path string, getenv func(string) string) (c Config, found bool, err er
 }
 
 // Sources says which file each section of a layered config came from:
-// keys "embed", "summarize", "index" and "languages.<name>"; the value is a
-// file path, or "default" when no file set it.
+// keys "paths", "embed", "summarize", "search", "index","languages.<name>" and
+// "extractors.<name>"; the value is a file path (<file>#repos.<key> for an entry
+// of the central file's repos section), or "default" when no file set it
+// ("built-in" for a built-in extractor in the effective config). The key
+// "repos" is present when a repos entry matched the repo.
 type Sources map[string]string
-
-// RepoPath is the per-repo override file: <root>/.Wammy/config.json.
-func RepoPath(root string) string { return filepath.Join(root, ".Wammy", "config.json") }
-
-// LoadLayered reads the global file and the optional per-repo override and
-// merges them section by section: "languages" per language key, "embed",
-// "summarize" and "index" replaced as whole sections when the repo file has
-// them. Environment overrides apply last.
-func LoadLayered(globalPath, repoPath string, getenv func(string) string) (Config, Sources, error) {
-	src := Sources{"embed": "default", "summarize": "default", "index": "default"}
-	g, gsec, gfound, err := readFile(globalPath)
-	if err != nil {
-		return Config{}, nil, err
-	}
-	c := Config{Languages: map[string]Language{}}
-	if gfound {
-		for _, sec := range []string{"embed", "summarize", "index"} {
-			if gsec[sec] {
-				src[sec] = globalPath
-			}
-		}
-		c.Embed, c.Summarize, c.Index = g.Embed, g.Summarize, g.Index
-		for n, l := range g.Languages {
-			c.Languages[n] = l
-			src["languages."+n] = globalPath
-		}
-	}
-	if repoPath != "" {
-		r, rsec, rfound, err := readFile(repoPath)
-		if err != nil {
-			return Config{}, nil, err
-		}
-		if rfound {
-			if rsec["embed"] {
-				c.Embed, src["embed"] = r.Embed, repoPath
-			}
-			if rsec["summarize"] {
-				c.Summarize, src["summarize"] = r.Summarize, repoPath
-			}
-			if rsec["index"] {
-				c.Index, src["index"] = r.Index, repoPath
-			}
-			for n, l := range r.Languages {
-				c.Languages[n] = l
-				src["languages."+n] = repoPath
-			}
-		}
-	}
-	finish(&c, getenv)
-	return c, src, nil
-}
 
 func finish(c *Config, getenv func(string) string) {
 	applyEnv(c, getenv)
@@ -191,10 +233,19 @@ func applyEnv(c *Config, getenv func(string) string) {
 // EmbedEnabled reports whether an embedder is configured and switched on.
 func (c Config) EmbedEnabled() bool { return c.Embed.Enabled != nil && *c.Embed.Enabled }
 
-// Resolved returns c with every default filled in.
+// Resolved returns c with every default filled in and the extractors
+// normalised (see resolveExtractors): a legacy language becomes an implicit lsp
+// extractor, defaults are filled per extractor type, and a new-style language
+// gets the legacy fields (Command, Args, ...) of its first lsp extractor so that
+// code that still reads them keeps working. Built-in extractors are not copied
+// into Extractors; they are found by name. Resolved is idempotent.
 func (c Config) Resolved() Config {
 	c.Embed.EmbedConfig = c.Embed.EmbedConfig.Resolved()
 	c.Summarize = c.Summarize.Resolved()
+	if c.Paths.DB == "" {
+		c.Paths.DB = DefaultDB
+	}
+	c.Search = c.Search.Resolved()
 	if len(c.Index.Ignore) == 0 {
 		c.Index.Ignore = append([]string(nil), DefaultIgnore...)
 	}
@@ -215,7 +266,7 @@ func (c Config) Resolved() Config {
 		langs[name] = l
 	}
 	c.Languages = langs
-	return c
+	return c.resolveExtractors()
 }
 
 // Validate checks a resolved config.
@@ -228,17 +279,23 @@ func (c Config) Validate() error {
 	if err := c.Summarize.Validate(); err != nil {
 		return err
 	}
+	if err := c.Search.validate(""); err != nil {
+		return err
+	}
+	if err := c.validateExtractors(); err != nil {
+		return err
+	}
+	if err := c.validateRepos(); err != nil {
+		return err
+	}
 	seen := map[string]string{}
 	for _, name := range c.LanguageNames() {
 		l := c.Languages[name]
-		if l.Command == "" {
-			return fmt.Errorf("languages.%s.command is required", name)
-		}
-		if l.Extractor != "" && l.Extractor != "powershell-ast" {
-			return fmt.Errorf("languages.%s.extractor: unknown extractor %q (known: powershell-ast)", name, l.Extractor)
-		}
 		if len(l.Extensions) == 0 {
 			return fmt.Errorf("languages.%s.extensions is required", name)
+		}
+		if err := c.validateLanguageExtractors(name, l); err != nil {
+			return err
 		}
 		for _, e := range l.Extensions {
 			if !strings.HasPrefix(e, ".") {
@@ -306,32 +363,49 @@ type summarizeOut struct {
 	Profile        string  `json:"profile,omitempty"`
 	MaxItemsPerDay int     `json:"max_items_per_day,omitempty"`
 	MaxInputChars  int     `json:"max_input_chars"`
+	// Kinds is what is summarized: function, chunk (both unless set).
+	Kinds []string `json:"kinds"`
+}
+
+// languageOut is a language as `config` and `config init` print it: the new
+// shape, with the extractors named and none of the legacy server fields.
+type languageOut struct {
+	Extensions []string       `json:"extensions"`
+	Extractor  ExtractorNames `json:"extractor"`
 }
 
 type out struct {
-	Comment   string              `json:"_comment,omitempty"`
-	Embed     embedOut            `json:"embed"`
-	Summarize summarizeOut        `json:"summarize"`
-	Languages map[string]Language `json:"languages"`
-	Index     Index               `json:"index"`
+	Comment    string                 `json:"_comment,omitempty"`
+	Paths      Paths                  `json:"paths"`
+	Embed      embedOut               `json:"embed"`
+	Summarize  summarizeOut           `json:"summarize"`
+	Search     SearchConfig           `json:"search"`
+	Languages  map[string]languageOut `json:"languages"`
+	Extractors map[string]Extractor   `json:"extractors"`
+	Index      Index                  `json:"index"`
 }
 
 func (c Config) out(comment string) out {
 	e, s := c.Embed, c.Summarize
-	o := out{Comment: comment, Languages: c.Languages, Index: c.Index}
-	if o.Languages == nil {
-		o.Languages = map[string]Language{}
+	o := out{Comment: comment, Paths: c.Paths, Search: c.Search, Index: c.Index, Languages: map[string]languageOut{}, Extractors: c.usedExtractors()}
+	for n, l := range c.Languages {
+		o.Languages[n] = languageOut{Extensions: l.Extensions, Extractor: l.Extractor}
 	}
 	o.Embed = embedOut{c.EmbedEnabled(), e.Provider, e.BaseURL, e.Model, e.Dims, e.DocPrefix, e.QueryPrefix, e.APIKeyEnv, e.Region, e.Profile, e.MaxItemsPerDay}
+	kinds := s.Kinds
+	if len(kinds) == 0 {
+		kinds = append([]string(nil), provider.SummaryKindNames...)
+	}
 	o.Summarize = summarizeOut{s.Provider, s.BaseURL, s.Model, s.APIKeyEnv, s.MaxTokens, *s.Temperature, *s.Enabled, s.MaxItemsPerRun,
-		s.Region, s.Profile, s.MaxItemsPerDay, s.MaxInputChars}
+		s.Region, s.Profile, s.MaxItemsPerDay, s.MaxInputChars, kinds}
 	return o
 }
 
 // Effective renders the resolved config as JSON. API keys are never read:
 // only the NAME of the key variable is shown, with whether it is set. src
-// says which file each section came from.
-func Effective(c Config, src Sources, getenv func(string) string) []byte {
+// says which file each section came from. db is the resolved index database of
+// the current repo (shown as "_db"; paths.db shows the setting itself).
+func Effective(c Config, src Sources, getenv func(string) string, db string) []byte {
 	r := c.Resolved()
 	state := func(name string) string {
 		switch {
@@ -342,14 +416,31 @@ func Effective(c Config, src Sources, getenv func(string) string) []byte {
 		}
 		return "unset"
 	}
+	o := r.out("")
+	src = effectiveSources(r, src, o.Extractors)
 	b, _ := json.MarshalIndent(struct {
 		Sources Sources `json:"_sources"`
 		out
 		EmbedKey     string `json:"_embed_api_key"`
 		SummarizeKey string `json:"_summarize_api_key"`
 		EmbedCap     string `json:"_embed_daily_cap"`
-	}{src, r.out(""), state(r.Embed.APIKeyEnv), state(r.Summarize.APIKeyEnv), capText(r.Embed.DailyCap)}, "", "  ")
+		SummarizeCap string `json:"_summarize_daily_cap"`
+		RepoConfig   string `json:"_repo_config"`
+		DB           string `json:"_db"`
+	}{src, o, state(r.Embed.APIKeyEnv), state(r.Summarize.APIKeyEnv), capText(r.Embed.DailyCap), capText(r.Summarize.DailyCap), repoTrust(r, src), db}, "", "  ")
 	return append(b, '\n')
+}
+
+// repoTrust says how the repo's own .Wammy/config.json is treated.
+func repoTrust(c Config, src Sources) string {
+	e, ok := src["repos"]
+	switch {
+	case ok && c.TrustRepoConfig:
+		return "trusted by " + e + ": the repo file may define extractors, commands, embed and summarize"
+	case ok:
+		return "untrusted: " + e + " does not set trust_repo_config; the repo file may only set language extensions, extractor names, index and search"
+	}
+	return "untrusted: no repos entry for this repo in the central file; the repo file may only set language extensions, extractor names, index and search"
 }
 
 func capText(f func() (int, string)) string {
@@ -361,7 +452,7 @@ func capText(f func() (int, string)) string {
 }
 
 // InitComment is the "_comment" of the file written by `config init`.
-const InitComment = "code-index configuration. embed: provider \"ollama\", \"openai\" (any OpenAI-compatible server) or \"bedrock\"; set enabled to true to build and use embeddings (without them everything works through full-text search). api_key_env is the NAME of an environment variable holding the API key, never the key itself. summarize is parsed but not used yet. languages: one entry per language server (same shape as a Claude Code plugin's .lsp.json entry); extensions must include the dot. index.ignore: path or glob patterns skipped in addition to .gitignore; index.max_file_size in bytes. Environment overrides: CODE_INDEX_CONFIG, CODE_INDEX_DB, CODE_INDEX_{EMBED,SUMMARIZE}_{PROVIDER,MODEL,BASE_URL}."
+const InitComment = "code-index configuration. embed: provider \"ollama\", \"openai\" (any OpenAI-compatible server) or \"bedrock\"; set enabled to true to build and use embeddings (without them everything works through full-text search). api_key_env is the NAME of an environment variable holding the API key, never the key itself. summarize: the model that writes the one-line summaries of functions and chunks that `code-index summarize` (and `index --summarize`) store; nothing is summarized unless one of them runs. Same provider fields as embed plus enabled, max_tokens, temperature, max_items_per_run (model calls in one run, 0 = no limit), max_items_per_day (UTC day; 0 = 2000 for a hosted provider, unlimited for a local one, negative = unlimited), max_input_chars (default 8000) and kinds (function, chunk; default both). Hosted providers (anthropic, bedrock, openai on a public URL) send source code off the machine. languages: one entry per language, with its extensions (they must include the dot) and the extractor(s) that give its symbols and call edges, in run order. extractors: the definitions the languages name; type \"lsp\" is a language server (argv is the command line), type \"exec\" is a subprocess that prints JSON-lines records ({root}, {listFile} and {embedded:NAME} are replaced in argv); powershell-ast is built in. The older shape (a language with command, args, env) is still read. index.ignore: path or glob patterns skipped in addition to .gitignore; index.max_file_size in bytes. paths.db: the index database (default {root}/.Wammy/code.sqlite; ~ is the home directory, {root} the repo root, a relative path is relative to the repo root). search: default_k (hits when --k is not given), rrf_k (rank-fusion constant), candidate_multiplier and min_candidates (candidates per search leg: the multiplier times k, at least min_candidates), path_filter_multiplier and path_filter_max (vector candidates widened while --path filters afterwards); 0 means the default. repos: settings for one repo, keyed by its root path, same shape as this file (trust_repo_config true also lets that repo's own .Wammy/config.json define extractors and commands; otherwise it can only set language extensions, extractor names, index and search; its paths are ignored). Environment overrides: CODE_INDEX_CONFIG, CODE_INDEX_DB, CODE_INDEX_{EMBED,SUMMARIZE}_{PROVIDER,MODEL,BASE_URL}."
 
 // KnownServers are the language server commands `config init` looks for on PATH.
 var KnownServers = []struct {
@@ -376,19 +467,44 @@ var KnownServers = []struct {
 	{"c", Language{Command: "clangd", Extensions: []string{".c", ".h", ".cc", ".cpp", ".hpp"}, LanguageID: "cpp"}},
 }
 
-// Discover returns language entries for the servers found on the machine:
-// the known commands on PATH, and PowerShell Editor Services when pwsh is on
-// PATH and a start-pses.ps1 script is installed by a Claude Code plugin under
-// <home>/.claude/plugins/cache.
-func Discover(home string, lookPath func(string) (string, error)) map[string]Language {
+// WammybashName is the extractor `config init` defines for bash when the
+// wammybash tool is on PATH.
+const WammybashName = "wammybash"
+
+// wammybashExtensions are the files wammybash handles; it answers a .zsh file
+// with an error record, so .zsh (and .ksh) are left out.
+var wammybashExtensions = []string{".sh", ".bash"}
+
+// Discover returns the language entries and extractor definitions for the
+// tools found on the machine: the known language servers on PATH, PowerShell
+// Editor Services when pwsh is on PATH and a start-pses.ps1 script is installed
+// by a Claude Code plugin under <home>/.claude/plugins/cache, and wammybash.
+//
+// bash: when wammybash is on PATH the bash language uses it alone, as an exec
+// extractor (its func records give the symbols, its call records carry the
+// target file, a resolution and a reason, which a language server's references
+// cannot); a bash-language-server on PATH is then not configured. Without
+// wammybash, bash-language-server is the bash entry as before.
+func Discover(home string, lookPath func(string) (string, error)) (map[string]Language, map[string]Extractor) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
 	langs := map[string]Language{}
+	exs := map[string]Extractor{}
 	for _, k := range KnownServers {
 		if _, err := lookPath(k.Lang.Command); err == nil {
 			langs[k.Name] = k.Lang
 		}
+	}
+	if _, err := lookPath(WammybashName); err == nil {
+		symbols := true
+		exs[WammybashName] = Extractor{
+			Type:        ExtractorExec,
+			Argv:        []string{WammybashName, "extract", "--root", "{root}", "--list-file", "{listFile}"},
+			VersionArgv: []string{WammybashName, "version"},
+			Symbols:     &symbols,
+		}
+		langs["bash"] = Language{Extensions: append([]string(nil), wammybashExtensions...), Extractor: WammybashName}
 	}
 	if _, err := lookPath("pwsh"); err == nil {
 		scripts, _ := filepath.Glob(filepath.Join(home, ".claude", "plugins", "cache", "*", "*", "*", "scripts", "start-pses.ps1"))
@@ -404,15 +520,17 @@ func Discover(home string, lookPath func(string) (string, error)) map[string]Lan
 			}
 		}
 	}
-	return langs
+	return langs, exs
 }
 
-// Init renders the default config file with the discovered languages.
-func Init(langs map[string]Language) []byte {
+// Init renders the default config file with the discovered languages and the
+// extractor definitions they name (Discover's two results).
+func Init(langs map[string]Language, exs map[string]Extractor) []byte {
 	off := false
 	c := Config{
-		Embed:     Embed{Enabled: &off, EmbedConfig: provider.EmbedConfig{Provider: provider.Ollama, Model: provider.DefaultEmbedModel}},
-		Languages: langs,
+		Embed:      Embed{Enabled: &off, EmbedConfig: provider.EmbedConfig{Provider: provider.Ollama, Model: provider.DefaultEmbedModel}},
+		Languages:  langs,
+		Extractors: exs,
 	}
 	r := c.Resolved()
 	o := r.out(InitComment)

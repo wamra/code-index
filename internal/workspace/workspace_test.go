@@ -40,10 +40,10 @@ func TestRootAndDBPath(t *testing.T) {
 			t.Errorf("symlink: %s", got)
 		}
 	}
-	if got := DBPath(repo, noenv); got != filepath.Join(repo, ".Wammy", "code.sqlite") { // native separators on disk
+	if got := DBPath(repo, "/h", "", noenv); got != filepath.Join(repo, ".Wammy", "code.sqlite") { // native separators on disk
 		t.Errorf("db path = %s", got)
 	}
-	if got := DBPath(repo, func(k string) string {
+	if got := DBPath(repo, "/h", "", func(k string) string {
 		if k == "CODE_INDEX_DB" {
 			return "/custom.sqlite"
 		}
@@ -130,5 +130,53 @@ func TestFindIndexedNonGit(t *testing.T) {
 	os.WriteFile(filepath.Join(base, "a", DirName, "code.sqlite"), nil, 0o600)
 	if got := FindIndexed(sub); got != filepath.Join(base, "a") {
 		t.Errorf("FindIndexed = %s", got)
+	}
+}
+
+func TestDBPathConfigured(t *testing.T) {
+	root := realTemp(t)
+	home := realTemp(t)
+	abs := filepath.Join(realTemp(t), "x", "i.sqlite")
+	envDB := func(v string) func(string) string {
+		return func(k string) string {
+			if k == "CODE_INDEX_DB" {
+				return v
+			}
+			return ""
+		}
+	}
+	for name, c := range map[string]struct {
+		configured string
+		env        string
+		want       string
+	}{
+		"default placeholder":  {"{root}/.Wammy/code.sqlite", "", filepath.Join(root, ".Wammy", "code.sqlite")},
+		"relative to the root": {"cache/i.sqlite", "", filepath.Join(root, "cache", "i.sqlite")},
+		"root placeholder":     {"{root}/.cache/i.sqlite", "", filepath.Join(root, ".cache", "i.sqlite")},
+		"tilde":                {"~/idx/i.sqlite", "", filepath.Join(home, "idx", "i.sqlite")},
+		"tilde alone":          {"~", "", home},
+		"absolute":             {abs, "", abs},
+		"env wins":             {"cache/i.sqlite", abs, abs},
+		"env tilde":            {"", "~/e.sqlite", filepath.Join(home, "e.sqlite")},
+		"env root placeholder": {"x.sqlite", "{root}/e.sqlite", filepath.Join(root, "e.sqlite")},
+	} {
+		if got := DBPath(root, home, c.configured, envDB(c.env)); got != c.want {
+			t.Errorf("%s: DBPath = %s, want %s", name, got, c.want)
+		}
+	}
+}
+
+func TestInWorkspaceDir(t *testing.T) {
+	root := realTemp(t)
+	for db, want := range map[string]bool{
+		filepath.Join(root, ".Wammy", "code.sqlite"):        true,
+		filepath.Join(root, ".Wammy", "sub", "code.sqlite"): true,
+		filepath.Join(root, ".Wammy2", "code.sqlite"):       false,
+		filepath.Join(root, "code.sqlite"):                  false,
+		filepath.Join(realTemp(t), "code.sqlite"):           false,
+	} {
+		if got := InWorkspaceDir(root, db); got != want {
+			t.Errorf("InWorkspaceDir(%s) = %v, want %v", db, got, want)
+		}
 	}
 }

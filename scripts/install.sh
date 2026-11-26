@@ -5,11 +5,11 @@
 # /code in Claude Code), then checks the setup.
 #
 # Release archive: run ./install.sh from the extracted directory; the prebuilt
-# binary next to it is installed and Go is not needed. The mod is copied to
-# ${XDG_DATA_HOME:-~/.local/share}/code-index/marketplace, so the extracted
-# directory can be deleted afterwards.
-# Source checkout: scripts/install.sh builds the binary with Go and registers the
-# checkout itself as the marketplace.
+# binary next to it is installed and Go is not needed.
+# Source checkout: scripts/install.sh builds the binary with Go.
+# The mod is carried inside the binary: `code-index install-mod` writes it to
+# ${XDG_DATA_HOME:-~/.local/share}/code-index/marketplace and registers it with
+# claude, so neither the checkout nor the extracted archive is needed afterwards.
 #
 # Usage: install.sh [--binary FILE] [--bin-dir DIR] [--no-skill] [--no-mod]
 set -euo pipefail
@@ -24,16 +24,16 @@ while [ "$#" -gt 0 ]; do
     --bin-dir) BIN_DIR="$2"; shift 2 ;;
     --no-skill) SKILL=0; shift ;;
     --no-mod) MOD=0; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "unknown flag: $1" >&2; exit 2 ;;
   esac
 done
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Archive layout: the script, the binary and .claude-plugin/ share a directory.
-# Source layout: the script is in scripts/ and the repository root is its parent.
+# Archive layout: the script and the binary share a directory. Source layout: the script is in
+# scripts/ and the repository root is its parent.
 if [ -z "$BINARY" ] && [ -f "$HERE/code-index" ]; then BINARY="$HERE/code-index"; fi
-if [ -f "$HERE/.claude-plugin/marketplace.json" ]; then ROOT="$HERE"; ARCHIVE=1; else ROOT="$(cd "$HERE/.." && pwd)"; ARCHIVE=0; fi
+ROOT="$(cd "$HERE/.." && pwd)"
 
 mkdir -p "$BIN_DIR"
 if [ -n "$BINARY" ]; then
@@ -62,30 +62,11 @@ if [ "$SKILL" = 1 ]; then
   "$BIN_DIR/code-index" install-skill
 fi
 if [ "$MOD" = 1 ]; then
-  if command -v claude >/dev/null 2>&1; then
-    echo "== installing the code-index-search mod"
-    MKT="$ROOT"
-    if [ "$ARCHIVE" = 1 ]; then
-      # A stable per-user copy, so the extracted archive can be deleted. The old
-      # copy is swapped out by renames; an upgrade replaces it entirely.
-      MKT="${XDG_DATA_HOME:-$HOME/.local/share}/code-index/marketplace"
-      mkdir -p "$(dirname "$MKT")"
-      rm -rf "$MKT.new" "$MKT.old"
-      mkdir -p "$MKT.new/.claude-plugin"
-      cp "$ROOT/.claude-plugin/marketplace.json" "$MKT.new/.claude-plugin/"
-      cp -R "$ROOT/plugins" "$MKT.new/plugins"
-      [ -d "$MKT" ] && mv "$MKT" "$MKT.old"
-      mv "$MKT.new" "$MKT"
-      rm -rf "$MKT.old"
-    fi
-    # Registering the directory is repeatable: when it is already registered
-    # the marketplace is refreshed instead.
-    claude plugin marketplace add "$MKT" || claude plugin marketplace update code-index
-    claude plugin install code-index-search@code-index --config "binary=$BIN_DIR/code-index"
-    echo "restart Claude Code to load the search and show tools and /code"
-  else
-    echo "NOTE: claude is not on PATH; skipped the code-index-search mod (see plugins/code-index-search/README.md)."
-  fi
+  echo "== installing the code-index-search mod"
+  # Writes the marketplace, registers it and installs the plugin with this binary; it is
+  # repeatable. It exits non-zero when claude is not on PATH (the files are still written and
+  # the commands to run are printed).
+  "$BIN_DIR/code-index" install-mod --binary "$BIN_DIR/code-index" || echo "NOTE: the code-index-search mod is not installed; fix the cause above and run: code-index install-mod"
 fi
 echo "== health check (configuration, language servers, embedder)"
 "$BIN_DIR/code-index" doctor --no-index || true

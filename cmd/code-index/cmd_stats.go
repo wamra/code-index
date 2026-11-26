@@ -10,10 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wamra/code-index/internal/config"
 	"github.com/wamra/code-index/internal/embed"
+	"github.com/wamra/code-index/internal/extract"
 	"github.com/wamra/code-index/internal/provider"
 	"github.com/wamra/code-index/internal/search"
 	"github.com/wamra/code-index/internal/store"
+	"github.com/wamra/code-index/internal/summarize"
 	"github.com/wamra/code-index/internal/workspace"
 )
 
@@ -80,13 +83,26 @@ func cmdStats(args []string, out, errw io.Writer) int {
 	fmt.Fprintf(out, "  by kind:   %s\n", breakdown(ctx, db, `SELECT kind, count(*) FROM edges GROUP BY kind ORDER BY count(*) DESC, kind`))
 	fmt.Fprintf(out, "  by source: %s\n", breakdown(ctx, db, `SELECT source, count(*) FROM edges GROUP BY source ORDER BY count(*) DESC, source`))
 	fmt.Fprintf(out, "  by conf:   %s\n", breakdown(ctx, db, `SELECT confidence, count(*) FROM edges GROUP BY confidence ORDER BY count(*) DESC, confidence`))
-	fmt.Fprintf(out, "summaries:   %d (not populated before milestone 3)\n", count(ctx, db, `SELECT count(*) FROM summaries`))
-	fp, _ := st.Meta(ctx, "embed_fingerprint")
+	fp := ""
+	if cfg, _, _, err := loadConfig(root); err == nil {
+		fp = summarize.Fingerprint(cfg.Summarize)
+	}
+	if counts, err := summarize.CountAll(ctx, db, fp); err == nil {
+		var done, pending, failed int
+		for _, c := range counts {
+			done, pending, failed = done+c.Done, pending+c.Pending, failed+c.Failed
+		}
+		fmt.Fprintf(out, "summaries:   done %d, pending %d, failed %d\n", done, pending, failed)
+		for _, c := range counts {
+			fmt.Fprintf(out, "  %-9s  done %d, pending %d, failed %d\n", c.Kind+":", c.Done, c.Pending, c.Failed)
+		}
+	}
+	efp, _ := st.Meta(ctx, "embed_fingerprint")
 	dims, _ := st.VecDims(ctx)
-	if fp == "" {
+	if efp == "" {
 		fmt.Fprintln(out, "embedder:    none recorded")
 	} else {
-		fmt.Fprintf(out, "embedder:    %s (%d dims)\n", fp, dims)
+		fmt.Fprintf(out, "embedder:    %s (%d dims)\n", efp, dims)
 	}
 	return 0
 }
@@ -105,14 +121,14 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 	}
 	ctx := context.Background()
 
-	cfg, csrc, cerr := loadConfig(cwdRoot())
+	cfg, csrc, _, cerr := loadConfig(cwdRoot())
 	if cerr != nil {
 		add("FAIL", "config", "%v", cerr)
 	} else {
 		files := map[string]bool{}
 		for _, f := range csrc {
 			if f != "default" {
-				files[f] = true
+				files[strings.SplitN(f, "#", 2)[0]] = true
 			}
 		}
 		add("ok", "config", "%d language(s); files read: %s", len(cfg.Languages), joinKeys(files))
@@ -121,12 +137,8 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 	if *noIndex {
 		if cerr == nil {
 			for _, name := range cfg.LanguageNames() {
-				l := cfg.Languages[name]
-				if p, err := exec.LookPath(l.Command); err != nil {
-					add("WARN", "language "+name, "command %q not found on PATH", l.Command)
-				} else {
-					add("ok", "language "+name, "%s", p)
-				}
+				level, detail := languageCheck(cfg, cwdRoot(), name)
+				add(level, "language "+name, "%s", detail)
 			}
 			if !cfg.EmbedEnabled() {
 				add("ok", "embedder", "not configured: search uses names and full text only")
@@ -142,6 +154,7 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 					add("ok", "embedder", "%s %s reachable (api key: %s)", cfg.Embed.Provider, cfg.Embed.Model, provider.KeyState(cfg.Embed.APIKeyEnv))
 				}
 			}
+			summarizerCheck(ctx, cfg, add)
 		}
 		return printChecks(checks, out)
 	}
@@ -155,8 +168,8 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 	db := st.DB()
 	ver, _ := st.Meta(ctx, "schema_version")
 	add("ok", "index", "%s (schema %s)", st.Path(), ver)
-	if os.Getenv("CODE_INDEX_DB") != "" {
-		add("ok", "git-ignore", "CODE_INDEX_DB is set: the database is not under %s/", workspace.DirName)
+	if !workspace.InWorkspaceDir(root, st.Path()) {
+		add("ok", "git-ignore", "the database is not under %s/ (CODE_INDEX_DB or paths.db), nothing to ignore", workspace.DirName)
 	} else if ig, known := workspace.GitIgnored(root); !known {
 		add("ok", "git-ignore", "%s/ not checked (%s is not a git repo, or git is unavailable)", workspace.DirName, root)
 	} else if ig {
@@ -199,12 +212,8 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 			rows.Close()
 		}
 		for _, name := range cfg.LanguageNames() {
-			l := cfg.Languages[name]
-			if p, err := exec.LookPath(l.Command); err != nil {
-				add("WARN", "language "+name, "command %q not found on PATH", l.Command)
-			} else {
-				add("ok", "language "+name, "%s (%d file(s) indexed)", p, used[name])
-			}
+			level, detail := languageCheck(cfg, root, name)
+			add(level, "language "+name, "%s (%d file(s) indexed)", detail, used[name])
 		}
 	}
 
@@ -284,7 +293,81 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 			add("ok", "usage", "%d of %d chunk(s) embedded today (UTC), cap: %s", usedToday, capN, src)
 		}
 	}
+	if cerr == nil {
+		summarizerCheck(ctx, cfg, add)
+		summaryChecks(ctx, st, cfg, add)
+	}
 	return printChecks(checks, out)
+}
+
+// summarizerCheck reports the summarizer like the embedder: off, misconfigured,
+// unreachable or reachable, with the key state and whether it is a hosted provider.
+func summarizerCheck(ctx context.Context, cfg config.Config, add func(level, name, format string, a ...any)) {
+	sc := cfg.Summarize
+	if sc.Enabled != nil && !*sc.Enabled {
+		add("ok", "summarizer", "disabled (summarize.enabled is false): no summaries are made")
+		return
+	}
+	s, err := provider.NewSummarizer(sc)
+	if err != nil {
+		add("FAIL", "summarizer", "%v", err)
+		return
+	}
+	if sc.Provider == provider.Bedrock {
+		// Bedrock has no free probe: its health check is a billed model request
+		add("ok", "summarizer", "bedrock %s configured (region %q, hosted: source code is sent to it by `summarize`); not probed, because a probe is a billed model request", sc.Model, sc.Region)
+		return
+	}
+	hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	herr := s.Health(hctx)
+	cancel()
+	if herr != nil {
+		add("WARN", "summarizer", "%s %s: %v", sc.Provider, sc.Model, herr)
+		return
+	}
+	where := "local"
+	if provider.Hosted(sc.Provider, sc.BaseURL) {
+		where = "hosted: source code is sent to it by `summarize`"
+	}
+	add("ok", "summarizer", "%s %s reachable (%s; api key: %s)", sc.Provider, sc.Model, where, provider.KeyState(sc.APIKeyEnv))
+}
+
+// summaryChecks reports what is summarized, the usage against the daily cap and
+// whether summary_fts agrees with the summaries table.
+func summaryChecks(ctx context.Context, st *store.Store, cfg config.Config, add func(level, name, format string, a ...any)) {
+	db := st.DB()
+	fp := summarize.Fingerprint(cfg.Summarize)
+	counts, err := summarize.CountAll(ctx, db, fp)
+	if err != nil {
+		add("FAIL", "summaries", "%v", err)
+		return
+	}
+	var done, pending, failed int
+	for _, c := range counts {
+		done, pending, failed = done+c.Done, pending+c.Pending, failed+c.Failed
+	}
+	switch {
+	case failed > 0:
+		add("WARN", "summaries", "done %d, pending %d, failed %d; `code-index summarize` retries failed items on later runs", done, pending, failed)
+	case pending > 0:
+		add("ok", "summaries", "done %d, pending %d (nothing is summarized until `code-index summarize` runs)", done, pending)
+	default:
+		add("ok", "summaries", "done %d, none pending", done)
+	}
+	if ok, rows := count(ctx, db, `SELECT count(*) FROM summaries WHERE status='ok'`), count(ctx, db, `SELECT count(*) FROM summary_fts`); ok != rows {
+		add("FAIL", "summary_fts", "summaries %d vs summary_fts %d (a summary row and its full-text row disagree)", ok, rows)
+	} else if err := store.FTSCommand(ctx, db, "summary_fts", "integrity-check"); err != nil {
+		add("FAIL", "summary_fts", "integrity check: %v", err)
+	} else {
+		add("ok", "summary_fts", "%d row(s) = summaries, integrity check passed", rows)
+	}
+	capN, src := cfg.Summarize.DailyCap()
+	used, _ := store.UsageToday(ctx, db, store.UsageSummarize, time.Now())
+	if capN == 0 {
+		add("ok", "sum usage", "%d item(s) summarized today (UTC), cap: %s", used, src)
+	} else {
+		add("ok", "sum usage", "%d of %d item(s) summarized today (UTC), cap: %s", used, capN, src)
+	}
 }
 
 func printChecks(checks []check, out io.Writer) int {
@@ -303,4 +386,31 @@ func joinKeys(m map[string]bool) string {
 		return "none (defaults)"
 	}
 	return strings.Join(sortedKeys(m), ", ")
+}
+
+// languageCheck looks up the command of every extractor of the language
+// (command_env, argv[0], command_fallbacks, as the indexer resolves them). It
+// returns "ok" with "name (type): path" for each, or "WARN" naming the
+// extractors whose command is missing.
+func languageCheck(cfg config.Config, root, lang string) (level, detail string) {
+	var found, missing []string
+	for _, ne := range cfg.ExtractorsFor(lang) {
+		p, err := extract.ResolveCommandIn(ne.Extractor, root, os.Getenv, exec.LookPath)
+		if err != nil {
+			missing = append(missing, fmt.Sprintf("%s (%s): %v", ne.Name, ne.Type, err))
+			continue
+		}
+		found = append(found, fmt.Sprintf("%s (%s): %s", ne.Name, ne.Type, p))
+	}
+	switch {
+	case len(found)+len(missing) == 0:
+		return "WARN", "no extractor configured"
+	case len(missing) > 0:
+		d := "missing: " + strings.Join(missing, "; ")
+		if len(found) > 0 {
+			d += "; found: " + strings.Join(found, "; ")
+		}
+		return "WARN", d
+	}
+	return "ok", strings.Join(found, "; ")
 }

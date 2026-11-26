@@ -29,12 +29,13 @@ func sortedKeys[V any](m map[string]V) []string {
 func cmdIndex(args []string, out, errw io.Writer) int {
 	fs := newFlags("index", errw)
 	doEmbed := fs.Bool("embed", false, "embed pending chunks afterwards")
+	doSummarize := fs.Bool("summarize", false, "summarize pending functions and chunks afterwards (calls the configured model)")
 	force := fs.Bool("force", false, "re-index files even when unchanged")
 	quiet := fs.Bool("quiet", false, "print only the summary")
 	noEdges := fs.Bool("no-edges", false, "skip call-graph edges (LSP references, AST extractor)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil || len(pos) > 1 {
-		fmt.Fprintln(errw, "index: usage: index [PATH] [--embed] [--force] [--no-edges] [--quiet]")
+		fmt.Fprintln(errw, "index: usage: index [PATH] [--embed] [--summarize] [--force] [--no-edges] [--quiet]")
 		return 2
 	}
 	target := "."
@@ -45,24 +46,29 @@ func cmdIndex(args []string, out, errw io.Writer) int {
 		return fail(errw, "index: %s is not a directory", target)
 	}
 	root := workspace.Root(target)
-	st, err := store.Open(workspace.DBPath(root, os.Getenv))
+	db, err := dbFor(root)
+	if err != nil {
+		return fail(errw, "index: %v", err)
+	}
+	st, err := store.Open(db)
 	if err != nil {
 		return fail(errw, "index: open database: %v", err)
 	}
 	defer st.Close()
-	if os.Getenv("CODE_INDEX_DB") == "" {
+	if workspace.InWorkspaceDir(root, db) {
 		if p, err := workspace.EnsureExcluded(root); err != nil {
 			fmt.Fprintf(errw, "index: could not exclude %s/ from git: %v\n", workspace.DirName, err)
 		} else if p != "" {
 			fmt.Fprintf(out, "added %s/ to %s\n", workspace.DirName, p)
 		}
 	}
-	return runIndex(st, root, *force, *doEmbed, *quiet, *noEdges, out, errw)
+	return runIndex(st, root, *force, *doEmbed, *doSummarize, *quiet, *noEdges, out, errw)
 }
 
 func cmdSweep(args []string, out, errw io.Writer) int {
 	fs := newFlags("sweep", errw)
 	doEmbed := fs.Bool("embed", false, "embed pending chunks afterwards")
+	doSummarize := fs.Bool("summarize", false, "summarize pending functions and chunks afterwards (calls the configured model)")
 	force := fs.Bool("force", false, "re-index files even when unchanged")
 	quiet := fs.Bool("quiet", false, "print only the summary")
 	noEdges := fs.Bool("no-edges", false, "skip call-graph edges (LSP references, AST extractor)")
@@ -74,18 +80,19 @@ func cmdSweep(args []string, out, errw io.Writer) int {
 		return fail(errw, "sweep: %v", err)
 	}
 	defer st.Close()
-	return runIndex(st, root, *force, *doEmbed, *quiet, *noEdges, out, errw)
+	return runIndex(st, root, *force, *doEmbed, *doSummarize, *quiet, *noEdges, out, errw)
 }
 
-func runIndex(st *store.Store, root string, force, doEmbed, quiet, noEdges bool, out, errw io.Writer) int {
-	cfg, _, err := loadConfig(root)
+func runIndex(st *store.Store, root string, force, doEmbed, doSummarize, quiet, noEdges bool, out, errw io.Writer) int {
+	cfg, _, notes, err := loadConfig(root)
+	printNotes(errw, notes)
 	if err != nil {
 		return fail(errw, "index: %v", err)
 	}
 	if len(cfg.Languages) == 0 {
 		return fail(errw, "index: no languages configured in %s; run `code-index config init`", configPath())
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
 	var logw io.Writer = errw
 	if quiet {
@@ -125,6 +132,12 @@ func runIndex(st *store.Store, root string, force, doEmbed, quiet, noEdges bool,
 	}
 	if doEmbed {
 		if c := runEmbed(ctx, st, cfg, out, errw); c != 0 {
+			code = c
+		}
+	}
+	if doSummarize {
+		// a disabled summarizer is a note here, not a failure of the index run
+		if c, _ := runSummarize(ctx, st, root, cfg, sumOpts{quiet: quiet, label: "the whole index"}, out, errw); c != 0 {
 			code = c
 		}
 	}
