@@ -231,7 +231,9 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 	// edgesNotDone marks a language whose edges were not computed. A fully stale
 	// language keeps its old value, so the next run still finds it stale and
 	// re-indexes the files this run did not reach.
+	runIncomplete := false
 	edgesNotDone := func(lang string) {
+		runIncomplete = true
 		if !fullStale[lang] {
 			_ = st.SetMeta(ctx, edgesMetaKey(lang), "")
 		}
@@ -273,6 +275,7 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 			es, err := computeEdges(ctx, st, o, root, lang, live, lc.Extensions)
 			res.Notes = append(res.Notes, es.Notes...)
 			if err != nil {
+				runIncomplete = true
 				res.Notes = append(res.Notes, fmt.Sprintf("%s: edges not computed: %v", lang, err))
 				_ = st.SetMeta(ctx, edgesMetaKey(lang), "") // the files of this run are current: edges only next time
 			} else {
@@ -301,6 +304,14 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 			return res, err
 		}
 		o.logf("calls / called by lines changed in %d chunk(s)", n)
+	}
+	// The chunk texts are final now: chunks whose text equals what was embedded
+	// before the rewrite get their vector back instead of waiting for the embedder.
+	// The stash is kept when links are still to be computed (their lines change the text).
+	if n, err := st.RestoreVectors(ctx, runIncomplete); err != nil {
+		return res, err
+	} else if n > 0 {
+		o.logf("kept the vectors of %d unchanged chunk(s)", n)
 	}
 	// A file that failed lost its rows, but its code is probably unchanged: its
 	// summaries stay until a run without failures, so the next index finds them
@@ -369,6 +380,12 @@ func recordFailure(ctx context.Context, st *store.Store, c candidate, sha string
 func upsertFile(ctx context.Context, tx *sql.Tx, c candidate, sha string, oldID int64, hasVec bool, status, reason string) (int64, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	if oldID != 0 {
+		if hasVec {
+			// the new chunks of an unchanged text get their vector back (store.RestoreVectors, at the end of the run)
+			if err := store.StashFileVectors(ctx, tx, oldID); err != nil {
+				return 0, err
+			}
+		}
 		if err := store.DeleteFileData(ctx, tx, oldID, hasVec); err != nil {
 			return 0, err
 		}

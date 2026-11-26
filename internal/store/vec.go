@@ -50,6 +50,9 @@ func (s *Store) EnsureVec(ctx context.Context, dims int) error {
 		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS chunk_vec`); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM vec_stash`); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE chunks SET embedded_at=NULL, embed_fingerprint=NULL`); err != nil {
 			return err
 		}
@@ -63,7 +66,7 @@ func (s *Store) EnsureVec(ctx context.Context, dims int) error {
 	return tx.Commit()
 }
 
-// ResetVectors empties chunk_vec and marks every chunk pending.
+// ResetVectors empties chunk_vec and the vector stash and marks every chunk pending.
 func (s *Store) ResetVectors(ctx context.Context) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -74,6 +77,9 @@ func (s *Store) ResetVectors(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM chunk_vec`); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM vec_stash`); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE chunks SET embedded_at=NULL, embed_fingerprint=NULL`); err != nil {
 		return err
@@ -122,4 +128,117 @@ func DeleteFileData(ctx context.Context, tx *sql.Tx, fileID int64, hasVec bool) 
 		}
 	}
 	return nil
+}
+
+// StashVectors moves the vectors of the embedded chunks selected by chunkIDs (a
+// SELECT of chunks.id, with ? placeholders filled by args) into vec_stash, keyed by
+// file and text hash, so rewriting the chunks does not lose them. Call it inside
+// the transaction that deletes the chunks, only when chunk_vec exists. The
+// vector is copied one chunk at a time inside SQLite; nothing is held in memory.
+func StashVectors(ctx context.Context, tx *sql.Tx, chunkIDs string, args ...any) error {
+	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO vec_stash(file_id, text_sha256, embed_fingerprint, embedded_at, embedding)
+SELECT c.file_id, c.text_sha256, c.embed_fingerprint, c.embedded_at, v.embedding
+FROM chunks c JOIN chunk_vec v ON v.rowid = c.id
+WHERE c.id IN (`+chunkIDs+`) AND c.embedded_at IS NOT NULL AND c.embedded_at <> 'failed' AND c.embed_fingerprint IS NOT NULL`, args...)
+	return err
+}
+
+// StashFileVectors stashes the vectors of every embedded chunk of a file.
+func StashFileVectors(ctx context.Context, tx *sql.Tx, fileID int64) error {
+	return StashVectors(ctx, tx, `SELECT id FROM chunks WHERE file_id=?`, fileID)
+}
+
+// RestoreVectors gives each pending chunk the stashed vector of its file and
+// text hash (same fingerprint as meta.embed_fingerprint), marking it embedded as
+// it was before the rewrite, then empties the stash of every file that is not
+// in the failed state. Run it after the chunk texts are final (refreshLinks
+// done); pass keepAll when the run did not finish, so nothing is dropped early.
+// It returns how many vectors were restored.
+func (s *Store) RestoreVectors(ctx context.Context, keepAll bool) (int, error) {
+	dims, err := s.VecDims(ctx)
+	if err != nil || dims == 0 {
+		return 0, err
+	}
+	fp, err := s.Meta(ctx, "embed_fingerprint")
+	if err != nil {
+		return 0, err
+	}
+	type item struct {
+		id         int64
+		kind, lang string
+		sha        string
+		file       int64
+	}
+	total := 0
+	for ctx.Err() == nil && fp != "" {
+		rows, err := s.db.QueryContext(ctx, `SELECT c.id, c.file_id, c.text_sha256, COALESCE(s.kind, c.target_kind), f.lang
+FROM chunks c JOIN files f ON f.id = c.file_id
+LEFT JOIN symbols s ON c.target_kind = 'symbol' AND s.id = c.target_id
+WHERE c.embedded_at IS NULL AND EXISTS (SELECT 1 FROM vec_stash v WHERE v.file_id = c.file_id AND v.text_sha256 = c.text_sha256 AND v.embed_fingerprint = ?)
+ORDER BY c.id LIMIT 500`, fp)
+		if err != nil {
+			return total, err
+		}
+		var batch []item
+		for rows.Next() {
+			var it item
+			if err := rows.Scan(&it.id, &it.file, &it.sha, &it.kind, &it.lang); err != nil {
+				rows.Close()
+				return total, err
+			}
+			batch = append(batch, it)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return total, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return total, err
+		}
+		for _, it := range batch {
+			var emb []byte
+			var at string
+			if err := tx.QueryRowContext(ctx, `SELECT embedding, embedded_at FROM vec_stash WHERE file_id=? AND text_sha256=?`, it.file, it.sha).Scan(&emb, &at); err != nil {
+				tx.Rollback()
+				return total, err
+			}
+			if len(emb) != 4*dims { // another size than chunk_vec (EnsureVec empties the stash, so not expected): drop it
+				if _, err := tx.ExecContext(ctx, `DELETE FROM vec_stash WHERE file_id=? AND text_sha256=?`, it.file, it.sha); err != nil {
+					tx.Rollback()
+					return total, err
+				}
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM chunk_vec WHERE rowid=?`, it.id); err != nil {
+				tx.Rollback()
+				return total, err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO chunk_vec(rowid, embedding, kind, lang) VALUES (?, ?, ?, ?)`,
+				it.id, emb, MetaText(it.kind), MetaText(it.lang)); err != nil {
+				tx.Rollback()
+				return total, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE chunks SET embedded_at=?, embed_fingerprint=? WHERE id=?`, at, fp, it.id); err != nil {
+				tx.Rollback()
+				return total, err
+			}
+			total++
+		}
+		if err := tx.Commit(); err != nil {
+			return total, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return total, err
+	}
+	if !keepAll {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM vec_stash WHERE file_id IN (SELECT id FROM files WHERE status <> 'failed')`); err != nil {
+			return total, err
+		}
+	}
+	return total, nil
 }

@@ -64,13 +64,15 @@ code-index path FROM TO [--json]            shortest call path from FROM to TO
 
 ## Keep it fresh
 
-There are no hooks yet. After editing files, or when hits are marked stale, run:
+The index refreshes itself: with the Claude Code mod installed (or `code-index install-hooks`), `code-index index --hook` runs in the background at session start and after file edits, as `index.auto` in the config allows (`off`, `session`, `edit`; default `edit`). It only refreshes a repo that already has an index. `code-index doctor` shows whether the mod or the hooks are doing it. If hits are still marked stale (a repo with the automation off, or a run that hit its deadline), run:
 
 ```
 code-index sweep          # re-indexes changed files, drops deleted ones
 ```
 
-Add `--embed` to (re)build embeddings when an embedder is configured.
+Add `--embed` to (re)build embeddings when an embedder is configured. `code-index stats --brief` shows how many files changed since indexing.
+
+With the mod, the model also has native tools: `search`, `show`, `chunks`, `summarize`, `callers`, `callees`, `impact`, `path` (call path FROM TO), `status` (the brief state and staleness) and `reindex` (index the repo now; it may start language servers, so use it only when `status` shows the index stale).
 
 ## Limits
 

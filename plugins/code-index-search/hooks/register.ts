@@ -9,6 +9,9 @@ const CALLEES = 'mcp__code-index-search__callees'
 const IMPACT = 'mcp__code-index-search__impact'
 const CHUNKS = 'mcp__code-index-search__chunks'
 const SUMMARIZE = 'mcp__code-index-search__summarize'
+const PATH = 'mcp__code-index-search__path'
+const STATUS = 'mcp__code-index-search__status'
+const REINDEX = 'mcp__code-index-search__reindex'
 const MAX_TEXT = 12000
 
 type Hit = {
@@ -43,6 +46,13 @@ type GraphInput = { symbol: string; depth?: number; repo?: string }
 type ChunksInput = { target: string; limit?: number; repo?: string }
 
 type SummarizeInput = { target: string; repo?: string }
+
+type PathInput = { from: string; to: string; repo?: string }
+
+type RepoInput = { repo?: string }
+
+// What the engine passes to a tool.call hook of the built-in file-editing tools: the file the call writes.
+type EditInput = { file_path?: string; notebook_path?: string }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[cut: ${s.length - n} more characters]` : s)
 
@@ -106,6 +116,18 @@ function summarizeArgv(i: SummarizeInput): string[] {
   return ['summarize', '--limit', String(SUMMARIZE_LIMIT), '--quiet', '--', i.target]
 }
 
+// "path" prints the shortest call chain from one symbol to another; both go after "--" like the other symbols.
+function pathArgv(i: PathInput): string[] {
+  return ['path', '--', i.from, i.to]
+}
+
+// "status" is stats --brief: counts, summaries, embedder and how many files changed since indexing.
+const STATUS_ARGV = ['stats', '--brief']
+
+// "reindex" is a plain index run of the repo: --quiet leaves the one summary line. It never embeds or summarizes.
+const REINDEX_ARGV = ['index', '--quiet']
+const REINDEX_TIMEOUT_MS = 300_000
+
 const LAUNCH = 'if [ -f "$0" ]; then exec sh "$0" "$@"; fi; exit 127'
 
 // Without a "binary" option the plugin runs its bundled launcher (bin/ next to plugin.json) and
@@ -129,6 +151,82 @@ async function run($: EngineInterface, bin: string, argv: string[], repo?: strin
   }
 }
 
+// The automatic runs: `code-index index --hook` decides from config.json whether to do anything (index.auto, debounce,
+// deadline, trust); the mod only starts it, in the background, and keeps bursts of edits from starting a process each.
+const AUTO_GAP_MS = 3000
+const STATUS_CLEAR_MS = 6000
+
+// Runs argv in the background and resolves with its exit code and stdout. The launcher is tried first and
+// code-index on PATH when it is absent (exit 127) or cannot start, as run() does.
+async function runBackground($: EngineInterface, bin: string, argv: string[], cwd?: string) {
+  const once = async (full: string[]) => {
+    const child = $.process.spawn({ argv: full, ...(cwd ? { cwd } : {}) })
+    let text = ''
+    let r = await child.next()
+    while (!r.done) {
+      if (r.value.stream === 'stdout') text += r.value.text
+      r = await child.next()
+    }
+    return { code: r.value.code, text }
+  }
+  if (bin !== DEFAULT_BIN) return once([bin, ...argv])
+  const r = await once(['sh', '-c', LAUNCH, `${$.plugin.root}/bin/code-index`, ...argv]).catch(() => undefined)
+  return !r || r.code === 127 ? once([bin, ...argv]) : r
+}
+
+// The status line shows an automatic run: "indexing" while it works, then what it did; a skip clears it at once.
+function showResult($: EngineInterface, code: number | null, text: string) {
+  const line = text.trim().split('\n').pop() ?? ''
+  const m = /indexed (\d+) file\(s\)/.exec(line)
+  if (code === 0 && (/^code-index: (deadline|failed:)/.test(line) || /, [1-9]\d* failed\b/.test(line))) $.ui.status('code-index: index is stale (the run stopped early)')
+  else if (code === 0 && m && m[1] !== '0') $.ui.status(`code-index: indexed ${m[1]} file${m[1] === '1' ? '' : 's'}`)
+  else if (code !== 0) $.ui.status('code-index: index may be stale (the run failed)')
+  else return $.ui.status(undefined)
+  void $.clock.after(STATUS_CLEAR_MS, () => $.ui.status(undefined))
+}
+
+export function autoRunner($: EngineInterface, bin: string, enabled: boolean) {
+  let last = 0
+  let running = false
+  let pending: { event: 'session' | 'edit'; cwd?: string } | undefined
+  const fire = (event: 'session' | 'edit', cwd?: string) => {
+    if (!enabled) return
+    if (running) {
+      // a trigger during a run is not dropped: one more run follows it, so the last edits of a burst are indexed
+      pending = { event, cwd }
+      return
+    }
+    if (event === 'edit' && Date.now() - last < AUTO_GAP_MS) {
+      pending = { event, cwd }
+      void $.clock.after(AUTO_GAP_MS, () => {
+        const p = pending
+        pending = undefined
+        if (p) fire(p.event, p.cwd)
+      })
+      return
+    }
+    if (event === 'edit') last = Date.now()
+    running = true
+    void (async () => {
+      try {
+        $.ui.status('code-index: indexing')
+        const r = await runBackground($, bin, ['index', '--hook', '--event', event, '--status'], cwd)
+        showResult($, r.code, r.text)
+      } catch {
+        $.ui.status(undefined) // an automatic run never surfaces an error
+      } finally {
+        running = false
+        const p = pending
+        pending = undefined
+        if (p) fire('edit', p.cwd)
+      }
+    })()
+  }
+  return fire
+}
+
+const dirOf = (p: string | undefined) => (p && p.includes('/') ? p.slice(0, p.lastIndexOf('/')) || '/' : undefined)
+
 // One handler for the three graph tools.
 async function graph($: EngineInterface, bin: string, cmd: 'callers' | 'callees' | 'impact', e: unknown) {
   const i = e as GraphInput
@@ -146,8 +244,11 @@ const REPO = { type: 'string', description: 'Absolute path inside the repo to se
 
 export const register: Register = (on, options) => {
   const bin = String((options as { binary?: string } | undefined)?.binary || DEFAULT_BIN)
+  const autoIndex = (options as { auto_index?: boolean } | undefined)?.auto_index !== false
+  let auto: ReturnType<typeof autoRunner> | undefined
 
   on('session.start', async ($, e, next) => {
+    auto = autoRunner($, bin, autoIndex)
     await $.tool.register({
       name: 'search',
       description:
@@ -237,12 +338,42 @@ export const register: Register = (on, options) => {
       },
       isDeferred: false,
     })
+    await $.tool.register({
+      name: 'path',
+      description:
+        "Find the shortest call path FROM one symbol TO another in the call graph of the code index: one line per hop, so you can see how A reaches B (A calls X calls B). Pass qualified names, names or path:line. Answers that there is no path when the graph has none; the graph holds the calls the language's extractors found, so a dynamic call can hide a real path.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          from: { type: 'string', description: 'The caller end: qualified name, name, or path:line.' },
+          to: { type: 'string', description: 'The callee end: qualified name, name, or path:line.' },
+          repo: REPO,
+        },
+        required: ['from', 'to'],
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: 'status',
+      description:
+        "Show the state of the code index of the current repo in a few lines: files, symbols, edges and chunks, summaries done and pending, the embedder, and how many indexed files changed or were deleted on disk since indexing (STALE). Read-only. Check it when search results look out of date; the index refreshes itself at session start and after edits unless automatic indexing is off.",
+      inputSchema: { type: 'object', properties: { repo: REPO } },
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: 'reindex',
+      description:
+        "Re-index the current repo NOW (code-index index): new and changed files are read, deleted ones dropped and the call graph is rebuilt, then the one-line summary is returned. It MAY START LANGUAGE SERVERS (one per configured language, which can take tens of seconds and use memory) and is bounded to " + REINDEX_TIMEOUT_MS / 1000 + " seconds. It does not embed or summarize. Use it only when the index is stale (see the status tool) and does not refresh itself; an unchanged repo returns quickly.",
+      inputSchema: { type: 'object', properties: { repo: REPO } },
+      isDeferred: false,
+    })
     await $.command.register({
       name: 'code',
       description:
-        'Search the code index: /code <query>, /code show <symbol>, /code callers <symbol>, /code index to (re)index this repo, or /code alone for index stats',
-      argumentHint: '[query | show <symbol> | callers <symbol> | index]',
+        'Search the code index: /code <query>, /code show <symbol>, /code callers <symbol>, /code path <from> <to>, /code status, /code index to (re)index this repo, or /code alone for index stats',
+      argumentHint: '[query | show <symbol> | callers <symbol> | path <from> <to> | status | index]',
     })
+    auto('session', e.cwd)
     return next(e)
   })
 
@@ -274,6 +405,43 @@ export const register: Register = (on, options) => {
     return { result: clip(r.text.trim() || 'No output.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
   }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
 
+  on('tool.call', { tool: PATH }, async ($, e) => {
+    const i = e as unknown as PathInput
+    if (typeof i.from !== 'string' || i.from.trim() === '' || typeof i.to !== 'string' || i.to.trim() === '') return { deny: 'from and to are required.' }
+    const r = await run($, bin, pathArgv(i), i.repo)
+    return { result: clip(r.ok ? r.text.trim() || `No call path from ${i.from} to ${i.to}.` : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+  }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+
+  on('tool.call', { tool: STATUS }, async ($, e) => {
+    const r = await run($, bin, STATUS_ARGV, (e as unknown as RepoInput).repo)
+    return { result: clip(r.text.trim() || 'No output.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+  }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+
+  on('tool.call', { tool: REINDEX }, async ($, e) => {
+    const r = await run($, bin, REINDEX_ARGV, (e as unknown as RepoInput).repo, REINDEX_TIMEOUT_MS)
+    return { result: clip(r.text.trim() || 'No output.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+  }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+
+  // After a file-editing tool call that succeeded, start an automatic run. The tool's own result is returned unchanged,
+  // whatever happens here; a failed or refused edit starts nothing. Edit, Write and NotebookEdit are the built-in tools
+  // that write a file (NotebookEdit names its file notebook_path).
+  const afterEdit = async (e: unknown, next: (e: never) => Promise<unknown>) => {
+    const r = await next(e as never)
+    try {
+      const x = r as { deny?: string; isError?: boolean }
+      if (!x.deny && !x.isError) {
+        const i = e as EditInput
+        auto?.('edit', dirOf(i.file_path ?? i.notebook_path))
+      }
+    } catch {
+      // never fail the edit
+    }
+    return r as never
+  }
+  on('tool.call', { tool: 'Edit' }, async ($, e, next) => afterEdit(e, next as never)).catch(($, e, next) => next(e))
+  on('tool.call', { tool: 'Write' }, async ($, e, next) => afterEdit(e, next as never)).catch(($, e, next) => next(e))
+  on('tool.call', { tool: 'NotebookEdit' }, async ($, e, next) => afterEdit(e, next as never)).catch(($, e, next) => next(e))
+
   on('tool.call', { tool: CALLERS }, async ($, e) => graph($, bin, 'callers', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: CALLEES }, async ($, e) => graph($, bin, 'callees', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: IMPACT }, async ($, e) => graph($, bin, 'impact', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
@@ -283,6 +451,15 @@ export const register: Register = (on, options) => {
     if (args === '') {
       const r = await run($, bin, ['stats'])
       return { text: clip(r.text.trim() || 'No output.', MAX_TEXT) }
+    }
+    if (args === 'status') {
+      const r = await run($, bin, STATUS_ARGV)
+      return { text: clip(r.text.trim() || 'No output.', MAX_TEXT) }
+    }
+    const p = /^path\s+(\S+)\s+(\S+)$/.exec(args)
+    if (p) {
+      const r = await run($, bin, pathArgv({ from: p[1] ?? '', to: p[2] ?? '' }))
+      return { text: clip(r.text.trim() || 'No call path.', MAX_TEXT) }
     }
     if (args === 'index') {
       // --embed is a no-op with a note when no embedder is configured.

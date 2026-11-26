@@ -33,9 +33,27 @@ func cmdIndex(args []string, out, errw io.Writer) int {
 	force := fs.Bool("force", false, "re-index files even when unchanged")
 	quiet := fs.Bool("quiet", false, "print only the summary")
 	noEdges := fs.Bool("no-edges", false, "skip call-graph edges (LSP references, AST extractor)")
+	hook := fs.Bool("hook", false, "automatic run: quiet, debounced, bounded, never fails the caller (see index.auto in the config)")
+	stdinHook := fs.Bool("stdin-hook", false, "with --hook: read the Claude Code hook JSON from stdin (cwd, event, edited file)")
+	event := fs.String("event", eventSession, "with --hook: what triggered the run, session or edit (--stdin-hook takes it from the hook JSON)")
+	status := fs.Bool("status", false, "with --hook: print one status line on stdout")
 	pos, err := parseInterspersed(fs, args)
+	if err != nil && hookArgsPresent(args) {
+		return 0 // a hook must never fail the host
+	}
+	if err == nil && len(pos) > 1 && hookArgsPresent(args) {
+		fmt.Fprintln(errw, "index --hook: takes at most one PATH; nothing was done")
+		return 0
+	}
 	if err != nil || len(pos) > 1 {
-		fmt.Fprintln(errw, "index: usage: index [PATH] [--embed] [--summarize] [--force] [--no-edges] [--quiet]")
+		fmt.Fprintln(errw, "index: usage: index [PATH] [--embed] [--summarize] [--force] [--no-edges] [--quiet] | index --hook [--stdin-hook] [--event session|edit] [--status] [PATH]")
+		return 2
+	}
+	if *hook {
+		return cmdIndexHook(pos, *stdinHook, *event, *status, out, errw)
+	}
+	if *stdinHook || *status {
+		fmt.Fprintln(errw, "index: --stdin-hook and --status need --hook")
 		return 2
 	}
 	target := "."

@@ -55,8 +55,10 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  # Builds the installable plugin (launcher plus the six binaries) and force-pushes it as the
-  # orphan "plugin" branch, which the marketplace entry installs from. One commit, so history stays small.
+  # Builds the installable plugin (launcher plus the six binaries, no pinned version) and force-pushes it
+  # as the orphan "plugin" branch. That branch is also a marketplace ("code-index-plugin"), so consumers
+  # run `claude plugin marketplace add <owner>/<repo>#plugin`; the branch commit is the plugin version, so
+  # every push to main is an update for them. One commit, so history stays small.
   plugin:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: test

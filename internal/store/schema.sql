@@ -104,3 +104,18 @@ CREATE VIRTUAL TABLE IF NOT EXISTS name_fts USING fts5(
   path,
   tokenize='trigram'
 );
+
+-- Vectors of chunks whose file is being re-indexed. Re-indexing rewrites a file's
+-- chunks under new ids; the vector of each embedded chunk waits here, keyed by
+-- the file and the hash of the chunk text, until store.RestoreVectors gives it
+-- back to the new chunk with the same text. Rows of a file that was indexed
+-- successfully are removed at the end of the run; rows of a failed file stay for
+-- its retry; deleting the file removes them.
+CREATE TABLE IF NOT EXISTS vec_stash (
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  text_sha256 TEXT NOT NULL,
+  embed_fingerprint TEXT NOT NULL,
+  embedded_at TEXT NOT NULL,
+  embedding BLOB NOT NULL,
+  PRIMARY KEY (file_id, text_sha256)
+) WITHOUT ROWID;

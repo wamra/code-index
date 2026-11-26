@@ -409,6 +409,10 @@ func deleteLangEdges(ctx context.Context, tx *sql.Tx, lang string, hasVec bool) 
 		`DELETE FROM chunk_fts WHERE rowid IN (SELECT id FROM chunks WHERE target_kind='symbol' AND target_id IN (` + astSyms + `))`,
 	}
 	if hasVec {
+		// the alias chunks are written again with the edges; a vector whose text comes back is restored
+		if err := store.StashVectors(ctx, tx, `SELECT id FROM chunks WHERE target_kind='symbol' AND target_id IN (`+astSyms+`)`, lang); err != nil {
+			return err
+		}
 		stmts = append(stmts, `DELETE FROM chunk_vec WHERE rowid IN (SELECT id FROM chunks WHERE target_kind='symbol' AND target_id IN (`+astSyms+`))`)
 	}
 	stmts = append(stmts,

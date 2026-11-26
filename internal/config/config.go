@@ -67,6 +67,8 @@ const (
 	DefaultMinCandidates        = 30
 	DefaultPathFilterMultiplier = 5
 	DefaultPathFilterMax        = 1000
+	DefaultEmbedTimeoutMS       = 3000
+	DefaultMaxTerms             = 24
 )
 
 // SearchConfig is the "search" section: the knobs that change no stored data.
@@ -78,6 +80,8 @@ type SearchConfig struct {
 	MinCandidates        int `json:"min_candidates,omitempty"`         // ... but at least this many
 	PathFilterMultiplier int `json:"path_filter_multiplier,omitempty"` // vector candidates are multiplied by this when --path filters afterwards ...
 	PathFilterMax        int `json:"path_filter_max,omitempty"`        // ... up to this many
+	EmbedTimeoutMS       int `json:"embed_timeout_ms,omitempty"`       // how long a query waits for its embedding before falling back to full text
+	MaxTerms             int `json:"max_terms,omitempty"`              // query terms used for full-text matching
 }
 
 // Resolved returns s with the defaults filled in.
@@ -93,6 +97,8 @@ func (s SearchConfig) Resolved() SearchConfig {
 	def(&s.MinCandidates, DefaultMinCandidates)
 	def(&s.PathFilterMultiplier, DefaultPathFilterMultiplier)
 	def(&s.PathFilterMax, DefaultPathFilterMax)
+	def(&s.EmbedTimeoutMS, DefaultEmbedTimeoutMS)
+	def(&s.MaxTerms, DefaultMaxTerms)
 	return s
 }
 
@@ -102,7 +108,8 @@ func (s SearchConfig) validate(prefix string) error {
 		key string
 		v   int
 	}{{"default_k", s.DefaultK}, {"rrf_k", s.RRFK}, {"candidate_multiplier", s.CandidateMultiplier},
-		{"min_candidates", s.MinCandidates}, {"path_filter_multiplier", s.PathFilterMultiplier}, {"path_filter_max", s.PathFilterMax}} {
+		{"min_candidates", s.MinCandidates}, {"path_filter_multiplier", s.PathFilterMultiplier}, {"path_filter_max", s.PathFilterMax},
+		{"embed_timeout_ms", s.EmbedTimeoutMS}, {"max_terms", s.MaxTerms}} {
 		if n.v < 0 {
 			return fmt.Errorf("%ssearch.%s must not be negative, got %d", prefix, n.key, n.v)
 		}
@@ -110,10 +117,76 @@ func (s SearchConfig) validate(prefix string) error {
 	return nil
 }
 
-// Index is the "index" section.
+// Values of index.auto.
+const (
+	AutoOff     = "off"     // no automatic runs
+	AutoSession = "session" // at session start only
+	AutoEdit    = "edit"    // at session start and after file edits
+)
+
+// Defaults of the automatic-run keys of the index section.
+const (
+	DefaultAuto           = AutoEdit
+	DefaultAutoDebounceMS = 10000
+	DefaultAutoDeadlineS  = 120
+)
+
+// Index is the "index" section. The auto* keys steer `index --hook` (the
+// automatic runs started by the mod or by install-hooks); a manual `index` is
+// not affected by them. AutoEmbed and AutoSummarize spend money or compute, so
+// an untrusted repo file cannot set them (gateLayer); they are pointers so that
+// "not set" differs from false.
 type Index struct {
-	Ignore      []string `json:"ignore,omitempty"`
-	MaxFileSize int64    `json:"max_file_size,omitempty"`
+	Ignore         []string `json:"ignore,omitempty"`
+	MaxFileSize    int64    `json:"max_file_size,omitempty"`
+	Auto           string   `json:"auto,omitempty"`             // off, session or edit (default edit)
+	AutoDebounceMS int      `json:"auto_debounce_ms,omitempty"` // minimum gap between automatic runs for one repo
+	AutoEmbed      *bool    `json:"auto_embed,omitempty"`       // automatic runs also embed (default false)
+	AutoSummarize  *bool    `json:"auto_summarize,omitempty"`   // automatic runs also summarize (default false)
+	AutoDeadlineS  int      `json:"auto_deadline_s,omitempty"`  // wall-clock bound of one automatic run
+}
+
+// resolved fills the defaults of the index section.
+func (x Index) resolved() Index {
+	if len(x.Ignore) == 0 {
+		x.Ignore = append([]string(nil), DefaultIgnore...)
+	}
+	if x.MaxFileSize <= 0 {
+		x.MaxFileSize = DefaultMaxFileSize
+	}
+	if x.Auto == "" {
+		x.Auto = DefaultAuto
+	}
+	if x.AutoDebounceMS == 0 {
+		x.AutoDebounceMS = DefaultAutoDebounceMS
+	}
+	if x.AutoDeadlineS == 0 {
+		x.AutoDeadlineS = DefaultAutoDeadlineS
+	}
+	f := false
+	if x.AutoEmbed == nil {
+		x.AutoEmbed = &f
+	}
+	if x.AutoSummarize == nil {
+		x.AutoSummarize = &f
+	}
+	return x
+}
+
+// validate checks the auto* keys; prefix names the enclosing entry.
+func (x Index) validate(prefix string) error {
+	switch x.Auto {
+	case "", AutoOff, AutoSession, AutoEdit:
+	default:
+		return fmt.Errorf("%sindex.auto must be %q, %q or %q, got %q", prefix, AutoOff, AutoSession, AutoEdit, x.Auto)
+	}
+	if x.AutoDebounceMS < 0 {
+		return fmt.Errorf("%sindex.auto_debounce_ms must not be negative, got %d", prefix, x.AutoDebounceMS)
+	}
+	if x.AutoDeadlineS < 0 {
+		return fmt.Errorf("%sindex.auto_deadline_s must not be negative, got %d", prefix, x.AutoDeadlineS)
+	}
+	return nil
 }
 
 // Config is the contents of config.json.
@@ -189,8 +262,8 @@ func readFile(path string) (c Config, sections map[string]bool, entrySections ma
 // environment overrides. The result is NOT resolved: call Resolved for the
 // effective values. found reports whether the file existed.
 //
-// Environment, applied over the file: CODE_INDEX_EMBED_{PROVIDER,MODEL,BASE_URL}
-// and CODE_INDEX_SUMMARIZE_{PROVIDER,MODEL,BASE_URL}.
+// Environment, applied over the file: CODE_INDEX_EMBED_{PROVIDER,MODEL,BASE_URL},
+// CODE_INDEX_SUMMARIZE_{PROVIDER,MODEL,BASE_URL} and CODE_INDEX_AUTO (index.auto).
 func Load(path string, getenv func(string) string) (c Config, found bool, err error) {
 	c, _, _, found, err = readFile(path)
 	if err != nil {
@@ -228,6 +301,7 @@ func applyEnv(c *Config, getenv func(string) string) {
 	set(&c.Summarize.Provider, "CODE_INDEX_SUMMARIZE_PROVIDER")
 	set(&c.Summarize.Model, "CODE_INDEX_SUMMARIZE_MODEL")
 	set(&c.Summarize.BaseURL, "CODE_INDEX_SUMMARIZE_BASE_URL")
+	set(&c.Index.Auto, "CODE_INDEX_AUTO")
 }
 
 // EmbedEnabled reports whether an embedder is configured and switched on.
@@ -246,12 +320,7 @@ func (c Config) Resolved() Config {
 		c.Paths.DB = DefaultDB
 	}
 	c.Search = c.Search.Resolved()
-	if len(c.Index.Ignore) == 0 {
-		c.Index.Ignore = append([]string(nil), DefaultIgnore...)
-	}
-	if c.Index.MaxFileSize <= 0 {
-		c.Index.MaxFileSize = DefaultMaxFileSize
-	}
+	c.Index = c.Index.resolved()
 	langs := make(map[string]Language, len(c.Languages))
 	for name, l := range c.Languages {
 		if l.LanguageID == "" {
@@ -280,6 +349,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Search.validate(""); err != nil {
+		return err
+	}
+	if err := c.Index.validate(""); err != nil {
 		return err
 	}
 	if err := c.validateExtractors(); err != nil {
@@ -452,7 +524,7 @@ func capText(f func() (int, string)) string {
 }
 
 // InitComment is the "_comment" of the file written by `config init`.
-const InitComment = "code-index configuration. embed: provider \"ollama\", \"openai\" (any OpenAI-compatible server) or \"bedrock\"; set enabled to true to build and use embeddings (without them everything works through full-text search). api_key_env is the NAME of an environment variable holding the API key, never the key itself. summarize: the model that writes the one-line summaries of functions and chunks that `code-index summarize` (and `index --summarize`) store; nothing is summarized unless one of them runs. Same provider fields as embed plus enabled, max_tokens, temperature, max_items_per_run (model calls in one run, 0 = no limit), max_items_per_day (UTC day; 0 = 2000 for a hosted provider, unlimited for a local one, negative = unlimited), max_input_chars (default 8000) and kinds (function, chunk; default both). Hosted providers (anthropic, bedrock, openai on a public URL) send source code off the machine. languages: one entry per language, with its extensions (they must include the dot) and the extractor(s) that give its symbols and call edges, in run order. extractors: the definitions the languages name; type \"lsp\" is a language server (argv is the command line), type \"exec\" is a subprocess that prints JSON-lines records ({root}, {listFile} and {embedded:NAME} are replaced in argv); powershell-ast is built in. The older shape (a language with command, args, env) is still read. index.ignore: path or glob patterns skipped in addition to .gitignore; index.max_file_size in bytes. paths.db: the index database (default {root}/.Wammy/code.sqlite; ~ is the home directory, {root} the repo root, a relative path is relative to the repo root). search: default_k (hits when --k is not given), rrf_k (rank-fusion constant), candidate_multiplier and min_candidates (candidates per search leg: the multiplier times k, at least min_candidates), path_filter_multiplier and path_filter_max (vector candidates widened while --path filters afterwards); 0 means the default. repos: settings for one repo, keyed by its root path, same shape as this file (trust_repo_config true also lets that repo's own .Wammy/config.json define extractors and commands; otherwise it can only set language extensions, extractor names, index and search; its paths are ignored). Environment overrides: CODE_INDEX_CONFIG, CODE_INDEX_DB, CODE_INDEX_{EMBED,SUMMARIZE}_{PROVIDER,MODEL,BASE_URL}."
+const InitComment = "code-index configuration. embed: provider \"ollama\", \"openai\" (any OpenAI-compatible server) or \"bedrock\"; set enabled to true to build and use embeddings (without them everything works through full-text search). api_key_env is the NAME of an environment variable holding the API key, never the key itself. summarize: the model that writes the one-line summaries of functions and chunks that `code-index summarize` (and `index --summarize`) store; nothing is summarized unless one of them runs. Same provider fields as embed plus enabled, max_tokens, temperature, max_items_per_run (model calls in one run, 0 = no limit), max_items_per_day (UTC day; 0 = 2000 for a hosted provider, unlimited for a local one, negative = unlimited), max_input_chars (default 8000) and kinds (function, chunk; default both). Hosted providers (anthropic, bedrock, openai on a public URL) send source code off the machine. languages: one entry per language, with its extensions (they must include the dot) and the extractor(s) that give its symbols and call edges, in run order. extractors: the definitions the languages name; type \"lsp\" is a language server (argv is the command line), type \"exec\" is a subprocess that prints JSON-lines records ({root}, {listFile} and {embedded:NAME} are replaced in argv); powershell-ast is built in. The older shape (a language with command, args, env) is still read. index.ignore: path or glob patterns skipped in addition to .gitignore; index.max_file_size in bytes. paths.db: the index database (default {root}/.Wammy/code.sqlite; ~ is the home directory, {root} the repo root, a relative path is relative to the repo root). search: default_k (hits when --k is not given), rrf_k (rank-fusion constant), candidate_multiplier and min_candidates (candidates per search leg: the multiplier times k, at least min_candidates), path_filter_multiplier and path_filter_max (vector candidates widened while --path filters afterwards), embed_timeout_ms (how long a query waits for its embedding before falling back to full text, default 3000) and max_terms (query terms used for full-text matching, default 24); 0 means the default. index.auto keeps the index current without running `index` yourself: \"off\", \"session\" (a run at session start) or \"edit\" (also after file edits; default), started by the Claude Code mod or by `code-index install-hooks` through `index --hook`; auto_debounce_ms (minimum gap between automatic runs for one repo, default 10000), auto_deadline_s (wall-clock bound of one automatic run, default 120), auto_embed and auto_summarize (default false: automatic runs also embed / summarize; a repo's own file cannot set them unless trusted). A manual `index` ignores these keys. repos: settings for one repo, keyed by its root path, same shape as this file (trust_repo_config true also lets that repo's own .Wammy/config.json define extractors and commands; otherwise it can only set language extensions, extractor names, index and search; its paths are ignored). Environment overrides: CODE_INDEX_CONFIG, CODE_INDEX_DB, CODE_INDEX_AUTO, CODE_INDEX_{EMBED,SUMMARIZE}_{PROVIDER,MODEL,BASE_URL}."
 
 // KnownServers are the language server commands `config init` looks for on PATH.
 var KnownServers = []struct {

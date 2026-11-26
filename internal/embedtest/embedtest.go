@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 var wordRe = regexp.MustCompile(`[a-z0-9]+`)
@@ -45,6 +46,8 @@ type Server struct {
 	Requests, Texts atomic.Int64
 	// Down makes every request fail with HTTP 503.
 	Down atomic.Bool
+	// Delay makes every /api/embed answer wait this long (nanoseconds) first.
+	Delay atomic.Int64
 }
 
 // New starts a fake Ollama producing vectors of the given size; models lists
@@ -65,6 +68,13 @@ func New(dims int, models ...string) *Server {
 			return
 		}
 		s.Requests.Add(1)
+		if d := s.Delay.Load(); d > 0 {
+			select {
+			case <-time.After(time.Duration(d)):
+			case <-r.Context().Done():
+				return
+			}
+		}
 		s.Texts.Add(int64(len(req.Input)))
 		out := make([][]float32, len(req.Input))
 		for i, t := range req.Input {

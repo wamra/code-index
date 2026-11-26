@@ -310,3 +310,60 @@ func TestSummariesAreSearchableAndShownOnHits(t *testing.T) {
 		}
 	}
 }
+
+func TestSlowEmbedderFallsBackToFullTextAndSaysSo(t *testing.T) {
+	srv := embedtest.New(64, "fake")
+	defer srv.Close()
+	w := setup(t)
+	e := embedder(t, srv.URL, "fake")
+	if n, err := embed.Drain(context.Background(), w.st, e, embed.Opts{}); err != nil || n == 0 {
+		t.Fatalf("drain: n=%d err=%v", n, err)
+	}
+	srv.Delay.Store(int64(3 * time.Second))
+	var warnings []string
+	tune := config.SearchConfig{EmbedTimeoutMS: 100}
+	start := time.Now()
+	hits, route := run(t, w, "returns a widget by name", search.Opts{Embedder: e, Tuning: tune, Warn: func(m string) { warnings = append(warnings, m) }})
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("the query waited %s for a 100ms deadline", d)
+	}
+	if route != "fts" || len(hits) == 0 {
+		t.Errorf("route=%s hits=%d", route, len(hits))
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "timed out after 100ms") || !strings.Contains(warnings[0], "full-text") {
+		t.Errorf("warnings = %v", warnings)
+	}
+	// hybrid skips only the vector leg
+	warnings = nil
+	_, route = run(t, w, "returns a widget by name", search.Opts{Mode: "hybrid", Embedder: e, Tuning: tune, Warn: func(m string) { warnings = append(warnings, m) }})
+	if route != "hybrid (fts)" || len(warnings) != 1 || !strings.Contains(warnings[0], "timed out") {
+		t.Errorf("hybrid: route=%s warnings=%v", route, warnings)
+	}
+	// vector mode has nothing to fall back to
+	var te *search.EmbedTimeoutError
+	if _, _, err := search.Run(context.Background(), w.st, "x", search.Opts{Mode: "vector", Embedder: e, Tuning: tune}); !errors.As(err, &te) {
+		t.Errorf("vector mode: %v", err)
+	}
+	// a fast embedder within the deadline is used
+	srv.Delay.Store(0)
+	warnings = nil
+	_, route = run(t, w, "returns a widget by name", search.Opts{Embedder: e, Tuning: tune, Warn: func(m string) { warnings = append(warnings, m) }})
+	if route != "vector" || len(warnings) != 0 {
+		t.Errorf("fast embedder: route=%s warnings=%v", route, warnings)
+	}
+}
+
+func TestMaxTermsCapsFullTextTerms(t *testing.T) {
+	w := setup(t)
+	// "widget" is the last of four terms: with all four it matches, capped to
+	// two it does not
+	q := "zzalpha zzbeta zzgamma widget"
+	hits, _ := run(t, w, q, search.Opts{Mode: "fts", Tuning: config.SearchConfig{MaxTerms: 4}})
+	if len(hits) == 0 {
+		t.Fatal("the uncapped query finds nothing")
+	}
+	hits, _ = run(t, w, q, search.Opts{Mode: "fts", Tuning: config.SearchConfig{MaxTerms: 2}})
+	if len(hits) != 0 {
+		t.Errorf("max_terms=2 still matched on the fourth term: %s", names(hits))
+	}
+}

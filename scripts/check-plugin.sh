@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Gate for a staged plugin tree (scripts/build-plugin.sh OUT): CI runs it before publishing, so a
-# bad build never replaces the good plugin branch. Needs no claude CLI.
+# bad build never replaces the good plugin branch. Needs no claude CLI (node for the JSON checks).
 # Usage: scripts/check-plugin.sh OUT [EXPECTED_VERSION_TEXT]
 set -euo pipefail
 OUT="${1:?usage: check-plugin.sh OUT [EXPECTED_VERSION_TEXT]}"; WANT="${2:-}"
@@ -12,10 +12,26 @@ done
 [ -f "$OUT/bin/code-index" ] || fail "missing the launcher"
 [ -z "$(find "$OUT/bin" -type f ! -perm -u+x)" ] || fail "a file in bin/ is not executable"
 for f in .claude-plugin/plugin.json hooks/hooks.json hooks/register.ts; do [ -f "$OUT/$f" ] || fail "missing $f"; done
+# The tree is its own marketplace (entry source "./") and pins no version anywhere, so the
+# plugin branch commit is the version and every rebuild is an update. Its marketplace name
+# must differ from "code-index", the one `code-index install-mod` registers.
+node - "$OUT" <<'JS' || fail "manifest check failed"
+const fs = require('fs'), out = process.argv[2]
+const read = (f) => JSON.parse(fs.readFileSync(`${out}/${f}`, 'utf8'))
+const plugin = read('.claude-plugin/plugin.json'), mkt = read('.claude-plugin/marketplace.json')
+if ('version' in plugin) throw new Error('plugin.json pins a version')
+if ('version' in mkt || (mkt.metadata && 'version' in mkt.metadata)) throw new Error('marketplace.json pins a version')
+if (mkt.name === 'code-index') throw new Error('marketplace name collides with the install-mod marketplace')
+if (!Array.isArray(mkt.plugins) || mkt.plugins.length !== 1) throw new Error('marketplace.json must list exactly one plugin')
+const e = mkt.plugins[0]
+if (e.source !== './') throw new Error(`marketplace entry source is ${JSON.stringify(e.source)}, not "./"`)
+if ('version' in e) throw new Error('marketplace entry pins a version')
+if (e.name !== plugin.name) throw new Error(`entry name ${e.name} differs from plugin name ${plugin.name}`)
+JS
 name="$(sed -n 's/^ *"name": *"\([^"]*\)".*/\1/p' "$OUT/.claude-plugin/plugin.json" | head -1)"
 [ -n "$name" ] || fail "plugin.json has no name"
 grep -q "\"binary\"" "$OUT/.claude-plugin/plugin.json" || fail "plugin.json has no binary option"
-for tool in search show callers callees impact; do
+for tool in search show callers callees impact path status reindex; do
   grep -q "mcp__${name}__${tool}" "$OUT/hooks/register.ts" || fail "register.ts does not match a tool named mcp__${name}__${tool}"
 done
 mod="$(sed -n 's/.*"modules": *\[ *"\.\/\([^"]*\)".*/\1/p' "$OUT/hooks/hooks.json")"
@@ -26,5 +42,6 @@ iso="$(mktemp -d)"; cp "$OUT/bin/code-index" "$iso/"; code=0
 rm -rf "$iso"
 [ "$code" = 127 ] || fail "launcher without a binary exited $code, not 127"
 got="$("$OUT/bin/code-index" version)" || fail "launcher could not run the bundled binary"
+case "$got" in "code-index "?*) ;; *) fail "unexpected version output '$got'" ;; esac
 [ -z "$WANT" ] || case "$got" in *"$WANT"*) ;; *) fail "version '$got' does not contain '$WANT'" ;; esac
 echo "check-plugin: ok ($got)"

@@ -1,0 +1,55 @@
+name: release
+
+# Publishes the release archives for a version tag: git tag v0.5.0 && git push origin v0.5.0.
+# The plugin branch is built by ci.yml on every push to main and is not part of this workflow.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build the archives
+        run: scripts/build-release.sh "$GITHUB_REF_NAME"
+      - name: Check the checksums and the stamped version
+        run: |
+          (cd dist && sha256sum -c checksums.txt)
+          tmp="$(mktemp -d)"
+          tar -xzf "dist/code-index_${GITHUB_REF_NAME}_linux_amd64.tar.gz" -C "$tmp"
+          got="$("$tmp/code-index_${GITHUB_REF_NAME}_linux_amd64/code-index" version)"
+          [ "$got" = "code-index $GITHUB_REF_NAME" ] || { echo "version output '$got' is not 'code-index $GITHUB_REF_NAME'" >&2; exit 1; }
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/checksums.txt \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

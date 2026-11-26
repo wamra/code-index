@@ -1,13 +1,19 @@
 {
   "name": "code-index-search",
-  "version": "0.3.0",
-  "description": "Search and read a repo's code index through the code-index binary: seven model tools (search, show, chunks, summarize, callers, callees, impact) and a /code command.",
+  "version": "0.4.0",
+  "description": "Search and read a repo's code index through the code-index binary: ten model tools (search, show, chunks, summarize, callers, callees, impact, path, status, reindex), automatic index refresh at session start and after edits, and a /code command.",
   "userConfig": {
     "binary": {
       "type": "string",
       "title": "code-index binary",
       "description": "Command or absolute path of the code-index executable.",
       "default": "code-index"
+    },
+    "auto_index": {
+      "type": "boolean",
+      "title": "Refresh the index automatically",
+      "description": "Run `code-index index --hook` in the background at session start and after file edits. The binary decides from config.json (index.auto, index.auto_debounce_ms, ...) whether to do anything. Turn off if you use `code-index install-hooks` instead.",
+      "default": true
     }
   },
   "license": "MIT",

@@ -118,7 +118,26 @@ func (l layer) mergeInto(c *Config, src Sources) {
 		c.Summarize, src["summarize"] = l.cfg.Summarize, l.source
 	}
 	if l.sections["index"] {
+		// the section replaces the earlier one as a whole, except that the
+		// automatic-run keys the layer leaves out keep their earlier value, so a
+		// repo file that only sets index.ignore does not switch them off
+		prev := c.Index
 		c.Index, src["index"] = l.cfg.Index, l.source
+		if c.Index.Auto == "" {
+			c.Index.Auto = prev.Auto
+		}
+		if c.Index.AutoDebounceMS == 0 {
+			c.Index.AutoDebounceMS = prev.AutoDebounceMS
+		}
+		if c.Index.AutoDeadlineS == 0 {
+			c.Index.AutoDeadlineS = prev.AutoDeadlineS
+		}
+		if c.Index.AutoEmbed == nil {
+			c.Index.AutoEmbed = prev.AutoEmbed
+		}
+		if c.Index.AutoSummarize == nil {
+			c.Index.AutoSummarize = prev.AutoSummarize
+		}
 	}
 	for n, lang := range l.cfg.Languages {
 		if !l.trusted {
@@ -185,6 +204,17 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 	if l.sections["summarize"] {
 		drop("summarize", dest)
 		out.sections["summarize"], out.cfg.Summarize = false, provider.SummarizeConfig{}
+	}
+	if l.sections["index"] {
+		const spend = "a repo file cannot make automatic runs spend money or compute unless trusted"
+		if l.cfg.Index.AutoEmbed != nil {
+			drop("index.auto_embed", spend)
+			out.cfg.Index.AutoEmbed = nil
+		}
+		if l.cfg.Index.AutoSummarize != nil {
+			drop("index.auto_summarize", spend)
+			out.cfg.Index.AutoSummarize = nil
+		}
 	}
 	out.cfg.Extractors = nil
 	for _, n := range sortedKeys(l.cfg.Extractors) {
@@ -265,6 +295,9 @@ func (c Config) validateRepos() error {
 			return fmt.Errorf("repos.%q.repos is not allowed (a repos entry cannot hold repos)", key)
 		}
 		if err := e.Search.validate(fmt.Sprintf("repos.%q.", key)); err != nil {
+			return err
+		}
+		if err := e.Index.validate(fmt.Sprintf("repos.%q.", key)); err != nil {
 			return err
 		}
 		for _, n := range sortedKeys(e.Extractors) {

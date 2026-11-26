@@ -36,7 +36,7 @@ var commands map[string]command
 
 func init() {
 	commands = map[string]command{
-		"index":         {cmdIndex, "index [PATH] [--embed] [--summarize] [--force] [--no-edges] [--quiet]"},
+		"index":         {cmdIndex, "index [PATH] [--embed] [--summarize] [--force] [--no-edges] [--quiet]   |   index --hook [--stdin-hook] [--event session|edit] [--status] [PATH]   (automatic run, see index.auto)"},
 		"sweep":         {cmdSweep, "sweep [--embed] [--summarize] [--force] [--no-edges] [--quiet]"},
 		"summarize":     {cmdSummarize, "summarize [TARGET] [--kind function|chunk|all] [--limit N] [--force] [--dry-run] [--quiet]   (TARGET: a file, a directory or a SYMBOL; calls the configured model)"},
 		"chunks":        {cmdChunks, "chunks TARGET [--limit 20] [--json]   (TARGET: SYMBOL, a file path or path:line; the indexed chunks and their summaries)"},
@@ -46,10 +46,12 @@ func init() {
 		"callees":       {cmdCallees, "callees SYMBOL [--json]   (what SYMBOL calls)"},
 		"impact":        {cmdImpact, "impact SYMBOL [--depth 3] [--json]   (transitive callers)"},
 		"path":          {cmdPath, "path FROM TO [--json]   (shortest call path)"},
-		"stats":         {cmdStats, "stats"},
+		"vacuum":        {cmdVacuum, "vacuum   (checkpoint and VACUUM the index database under the run locks)"},
+		"stats":         {cmdStats, "stats [--brief]"},
 		"doctor":        {cmdDoctor, "doctor"},
 		"config":        {cmdConfig, "config [init [--force]]"},
 		"install-skill": {cmdInstallSkill, "install-skill [--dir SKILLS_DIR] [--dry-run]   (writes the code-search skill, default ~/.claude/skills)"},
+		"install-hooks": {cmdInstallHooks, "install-hooks [--settings PATH] [--binary PATH] [--dry-run] [--uninstall]   (Claude Code command hooks that run `index --hook`, for use without the mod)"},
 		"install-mod":   {cmdInstallMod, "install-mod [--dir DIR] [--binary PATH] [--dry-run] [--uninstall]   (installs the Claude Code mod: search tools and /code; needs claude on PATH)"},
 		"version":       {cmdVersion, "version"},
 	}
@@ -123,9 +125,25 @@ func newFlags(name string, errw io.Writer) *flag.FlagSet {
 }
 
 // parseInterspersed parses flags that may appear before or after positional
-// arguments and returns the positionals.
+// arguments and returns the positionals. A "--" ends the flags: everything
+// after it is positional, even when it starts with a dash.
 func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 	var pos []string
+	var tail []string
+	for i, a := range args {
+		if a == "--" {
+			args, tail = args[:i:i], args[i+1:]
+			break
+		}
+	}
+	got, err := parseLeading(fs, args, pos)
+	if err != nil {
+		return nil, err
+	}
+	return append(got, tail...), nil
+}
+
+func parseLeading(fs *flag.FlagSet, args []string, pos []string) ([]string, error) {
 	for {
 		if err := fs.Parse(args); err != nil {
 			return nil, err

@@ -49,7 +49,8 @@ Linux and Windows (amd64, arm64) with checksums into `dist/`.
 
 **Tools inside Claude Code:** `code-index install-mod [--dir DIR] [--binary PATH] [--dry-run] [--uninstall]`
 installs the `code-index-search` mod with nothing but the binary: `search`, `show`,
-`callers`, `callees` and `impact` tools the model calls directly, and a `/code` command
+`chunks`, `summarize`, `callers`, `callees`, `impact`, `path`, `status` and `reindex` tools the model calls directly, a `/code` command, and automatic index refresh (see
+[Keeping the index current](#keeping-the-index-current))
 ([plugins/code-index-search](plugins/code-index-search/README.md)). The mod is embedded in the
 binary. The command writes it as a marketplace to
 `${XDG_DATA_HOME:-~/.local/share}/code-index/marketplace` (Windows:
@@ -63,6 +64,63 @@ PATH the files are still written, the commands are printed and the exit status i
 scripts run `install-mod` unless `--no-mod` / `-NoMod` is given.
 
 The binary is self-contained (no CGO).
+
+**Claude Code plugin with the binaries bundled (no separate install):** CI builds
+the `plugin` branch from every push to `main`: the `code-index-search` mod plus the
+`code-index` binary for macOS, Linux and Windows (amd64, arm64), and a launcher that
+runs the bundled binary and falls back to `code-index` on PATH. The branch is also a
+marketplace named `code-index-plugin`. One command adds it and installs the plugin:
+
+```
+claude plugin install code-index-search --marketplace <owner>/<repo>#plugin
+```
+
+(or `claude plugin marketplace add <owner>/<repo>#plugin`, then
+`claude plugin install code-index-search@code-index-plugin`). The repository is
+`wamra/code-index` today. Restart Claude Code afterwards. The plugin cannot
+read the repository unless the machine has git access to it: the repo is private, so
+`git clone` over SSH or an HTTPS credential (`gh auth login && gh auth setup-git`) must
+already work. Without the `#plugin` ref you get the folder plugin from `main`, which has no
+binaries and needs `code-index` on PATH. Use it, as
+`code-index-search@code-index` from `marketplace add <owner>/<repo>`, when developing the mod.
+The plugin and `code-index install-mod` are two installs of the same mod: use one.
+
+## Upgrading
+
+Access: every path below needs read access to the repository (private today): git
+credentials for the plugin and a source checkout, `gh` or a browser login for release assets.
+
+**Plugin.** The built plugin pins no version: its version is the commit of the `plugin`
+branch, so each push to `main` is an update. Refresh the marketplace, then update:
+
+```
+claude plugin marketplace update code-index-plugin
+claude plugin update code-index-search@code-index-plugin
+```
+
+then restart Claude Code. `claude plugin update` alone does not fetch the marketplace, so it
+reports "already at the latest version" until the marketplace was refreshed. To skip both
+commands, turn on auto-update for the marketplace (`/plugin`, Marketplaces,
+`code-index-plugin`): Claude Code then refreshes and updates the plugin in the background,
+about ten minutes after the first message of a session, and asks for a restart. Downloads are
+about 90 MB per update.
+
+**Release archive or `install.sh`.** Tagged releases (`v*`) carry one archive per platform and
+`checksums.txt` on the GitHub releases page. Unpack it and run `install.sh` (`install.ps1` on
+Windows), or copy the `code-index` binary over the old one; `code-index version` prints the
+tag. Then run `code-index install-mod` to refresh the mod (it is embedded in the binary and
+updates the marketplace and plugin it registered; skip it if you use the plugin above).
+
+**Source checkout.** `git pull`, then `scripts/install.sh` (it rebuilds, installs and refreshes
+the skill and the mod) or `go build -o code-index ./cmd/code-index` and `code-index install-mod`.
+
+**Your indexes.** Nothing to migrate by hand. An old index opens as before and its schema
+migrates itself on open. When a release changes an extractor or a language's extractor
+configuration (its fingerprint), the first `code-index index` after the upgrade recomputes that
+language's call-graph edges once and re-indexes its files; other languages are not touched. That re-index
+costs no embedding and no summary: a chunk whose text and embedder fingerprint are unchanged keeps its
+vector, and summaries are keyed by content. Embeddings and summaries are redone only for chunks whose text
+changed, and for everything when the embedder or summarizer configuration changed.
 
 ## Platforms
 
@@ -113,9 +171,11 @@ A language lists its `extensions` and the **extractors** that serve it, and the
   },
   "paths": { "db": "{root}/.Wammy/code.sqlite" },
   "search": { "default_k": 10, "rrf_k": 60, "candidate_multiplier": 3, "min_candidates": 30,
-              "path_filter_multiplier": 5, "path_filter_max": 1000 },
+              "path_filter_multiplier": 5, "path_filter_max": 1000, "embed_timeout_ms": 3000, "max_terms": 24 },
   "embed": { "provider": "ollama", "model": "embeddinggemma", "enabled": true },
-  "index": { "ignore": ["node_modules", "dist"], "max_file_size": 1048576 }
+  "index": { "ignore": ["node_modules", "dist"], "max_file_size": 1048576,
+             "auto": "edit", "auto_debounce_ms": 10000, "auto_deadline_s": 120,
+             "auto_embed": false, "auto_summarize": false }
 }
 ```
 
@@ -170,17 +230,25 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
   hit count, but at least `min_candidates` candidates; `path_filter_multiplier`
   (5) and `path_filter_max` (1000): with `--path` the vector leg fetches that many
   times more candidates, up to the maximum, because the filter runs after the
-  nearest-neighbour search. 0 or unset means the default; a negative value is an
+  nearest-neighbour search; `embed_timeout_ms` (3000): how long a query waits for
+  its embedding before the search falls back to full text (the route is shown as
+  usual and a note says the embedder timed out; `--mode vector` fails instead);
+  `max_terms` (24): the most query terms used for full-text matching (the name
+  leg and the chunk leg). 0 or unset means the default; a negative value is an
   error. The BM25 column weights, the stop-word list and the minimum term lengths
   are not settings.
 - `index.ignore`: `.gitignore`-style patterns on top of the `.gitignore` files
-  of the workspace. `max_file_size` is in bytes.
+  of the workspace. `max_file_size` is in bytes. The `auto*` keys steer the
+  automatic runs and are described under
+  [Keeping the index current](#keeping-the-index-current); a manual `index` or
+  `sweep` ignores them.
 - Environment: `CODE_INDEX_CONFIG` (the config file's own location, the only
   setting that lives outside it), `CODE_INDEX_DB` (overrides `paths.db`; `~` and
   `{root}` work, a relative value is relative to the working directory),
   `CODE_INDEX_EMBED_{PROVIDER,MODEL,BASE_URL}` and
   `CODE_INDEX_SUMMARIZE_{PROVIDER,MODEL,BASE_URL}` (override the same keys of
-  `embed` and `summarize`),
+  `embed` and `summarize`), `CODE_INDEX_AUTO` (`off`, `session` or `edit`:
+  overrides `index.auto`, for one shell or one hook command),
   `CODE_INDEX_CPUPROFILE` (write a CPU profile of the run to this file; read it
   with `go tool pprof -top code-index FILE`).
 
@@ -241,11 +309,15 @@ matching central `repos` entry sets `trust_repo_config: true`, the repo's file i
 read through an allowlist:
 
 - kept: `languages.<name>.extensions`, `languages.<name>.extractor` (names),
-  `language_id`, the timeouts, `index` and `search` (data only). For a language that exists in the
+  `language_id`, the timeouts, `index` and `search` (data only; `index.auto_embed` and
+  `index.auto_summarize` are the exceptions, see below). For a language that exists in the
   central file these overlay its entry field by field, so the central command
   stays; a language that exists only in the repo file is made from these fields;
 - dropped, each with a note: `extractors.<name>`, `command`/`args`/`env` of a
-  language, `embed` and `summarize`, and `paths` (a repo file cannot choose where
+  language, `embed` and `summarize`, `index.auto_embed` and `index.auto_summarize`
+  (a repo file cannot make automatic runs spend money or compute; `index.auto`,
+  `auto_debounce_ms`, `auto_deadline_s`, `ignore` and `max_file_size` stay allowed),
+  and `paths` (a repo file cannot choose where
   the index is written unless trusted: it could point the database at any file
   you can write).
 
@@ -288,6 +360,7 @@ commands from the workspace directory there (a git repo is not affected).
 
 ```
 code-index index [PATH] [--embed] [--summarize] [--force] [--no-edges]   index a workspace (default: .)
+code-index index --hook [--stdin-hook] [--event session|edit] [--status] [PATH]   automatic run (see below)
 code-index sweep [--embed] [--summarize] [--force] [--no-edges]          re-index changed files, drop deleted ones
 code-index summarize [TARGET] [--kind function|chunk|all] [--limit N] [--force] [--dry-run] [--quiet]
 code-index chunks TARGET [--limit 20] [--json]   the indexed chunks of a symbol or file, with summaries
@@ -297,11 +370,13 @@ code-index callers SYMBOL [--json]            who calls SYMBOL
 code-index callees SYMBOL [--json]            what SYMBOL calls (a file path: its top-level calls)
 code-index impact SYMBOL [--depth 3] [--json] transitive callers
 code-index path FROM TO [--json]              shortest call path
-code-index stats
+code-index stats [--brief]
+code-index vacuum                             checkpoint and VACUUM the database under the run locks
 code-index doctor
 code-index config [init [--force]]
 code-index install-skill [--dir SKILLS_DIR]
 code-index install-mod [--dir DIR] [--binary PATH] [--dry-run] [--uninstall]
+code-index install-hooks [--settings PATH] [--binary PATH] [--dry-run] [--uninstall]
 code-index version
 ```
 
@@ -311,6 +386,58 @@ names and paths; anything else goes to the vector index when embeddings exist,
 and to full-text search over the symbol text otherwise. Each hit shows kind,
 qualified name, `path:line`, signature, and a `[stale: ...]` marker when the
 file changed since it was indexed, and the summary when it has one.
+
+## Keeping the index current
+
+Two things run `code-index index --hook` for you, so the index follows your edits
+without a manual `index`: the Claude Code mod, and Claude Code command hooks
+written by `install-hooks`. **Use one of them, not both** (both is harmless, the
+lock and the debounce make the second a cheap no-op, but it is wasted work);
+`code-index doctor` has an `auto-index` line that says which one is active, and warns
+when both or neither is.
+
+- **The mod** (`install-mod`) starts the run in the background at session start and after
+  a successful `Edit`, `Write` or `NotebookEdit`, without delaying the turn, and shows
+  `indexing` / `indexed N files` on the status line. Its option `auto_index` (default on)
+  turns that off.
+- **`install-hooks`** is the same for people without the mod. It adds two entries to
+  `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`, or `--settings PATH`):
+  `SessionStart` (matcher `startup|resume|clear`) and `PostToolUse` (matcher
+  `Edit|Write|MultiEdit|NotebookEdit`), each a command hook `<absolute binary> index --hook --stdin-hook` with
+  `"timeout": 180` and `"async": true`. The edit is made in the file's text: everything else stays byte
+  for byte, a repeat run changes nothing (an entry that already runs `index --hook --stdin-hook` counts as
+  installed), the write is atomic and the first version is kept as `settings.json.bak-code-index`.
+  `--dry-run` prints the diff and writes nothing, `--uninstall` removes only these entries, and a file
+  that is not valid JSON is refused untouched.
+
+`index --hook` is safe to fire often and from several sessions at once. It reads the
+hook JSON from stdin with `--stdin-hook` (`cwd`, the event, and for an edit tool the
+file path; the repo is the one that contains the edited file), takes a lock and returns
+at once when another automatic or manual run holds it, prints nothing on stdout (a
+SessionStart hook's stdout would reach the model; `--status` prints one line for a
+caller that wants it), never prompts, and exits 0 whatever happens, with a note on
+stderr (a bad `--event` or flag, or two paths, is a note and exit 0 too). The one exception is an invalid configuration (exit 1: a hook that cannot
+read your config is something you should see). It only refreshes a repo that already has an
+index (run `code-index index` there once); outside one it does nothing. When nothing
+changed it is a stat of every file, no language server starts.
+
+| key (`index.`) | default | meaning |
+| --- | --- | --- |
+| `auto` | `edit` | `off`: no automatic runs; `session`: at session start only; `edit`: at session start and after file edits. `CODE_INDEX_AUTO` overrides it |
+| `auto_debounce_ms` | `10000` | the least time between automatic runs of one repo, from the end of the last one. The state is `auto.json` next to the database, so it holds across processes |
+| `auto_deadline_s` | `120` | wall-clock bound of one automatic run; past it the run stops, what finished is kept and the next run continues (a language server that does not answer is shut down gracefully first, which can add about 8 seconds per such server: 5 s wait for its reply, then a kill) |
+| `auto_embed` | `false` | also embed pending chunks (needs `embed` configured; its daily cap applies) |
+| `auto_summarize` | `false` | also summarize (needs `summarize.enabled`; the per-run and per-day caps and the lock apply unchanged, and a hosted provider still sends source off the machine) |
+
+All five can be set in the central file, in a `repos` entry or in the repo's own file, and
+`config` shows them. **Trust:** `auto_embed` and `auto_summarize` spend money or compute, so an
+untrusted repo file cannot set them (they are dropped with a note, like `embed`); `auto`,
+`auto_debounce_ms`, `auto_deadline_s`, `ignore` and `max_file_size` stay allowed there. A manual `index` and
+`sweep` are not affected by any of these keys. With the mod, a trigger that arrives during a run is remembered and runs once more afterwards; with `install-hooks`, an edit that lands while a run is in progress returns on `auto.lock` and is picked up by the next trigger. An edit that arrives inside the debounce window is
+not dropped: the call waits out the rest of the window (holding the lock, so other callers still
+return at once) and then runs once for all of them, unless the rest is longer than
+`auto_deadline_s`, in which case it skips and the next trigger catches up (the search marks the
+file `[stale: modified]` meanwhile). `code-index sweep` or the `reindex` tool catches up at once.
 
 ## Summaries
 
@@ -425,7 +552,13 @@ Edges of a language are recomputed whenever one of its files changed or was
 deleted (all of them, not only the changed files: a change moves symbol ids and
 who calls whom), once after `--no-edges`, and in full (the language is re-indexed)
 when an extractor's command line or version changed. Chunk text gains `calls:` and
-`called by:` lines; only chunks whose text changed are re-embedded.
+`called by:` lines; only chunks whose text changed are re-embedded. Re-indexing a file
+(`--force`, a changed extractor) rewrites its chunks under new ids but keeps the vector of every
+chunk whose final text (links lines included) and embedder fingerprint are unchanged: the vectors
+wait in a `vec_stash` table during the run, go back to the matching new chunk once the links are
+computed, and the table is emptied at the end of the run. A file that fails keeps its stashed
+vectors for the retry. The stash is on disk (a copy of the re-indexed files' vectors, for the
+length of the run), not in memory.
 
 ```
 $ code-index callers Get-Widget

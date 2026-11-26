@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Stage the installable plugin tree, with the six binaries inside, into OUT.
-# CI force-pushes OUT as the orphan "plugin" branch. Usage: scripts/build-plugin.sh OUT [VERSION]
+# CI force-pushes OUT as the orphan "plugin" branch. The tree is both the marketplace
+# ("code-index-plugin", one entry with source "./") and the plugin, so
+# `claude plugin marketplace add <owner>/<repo>#plugin` installs the build with its binaries.
+# VERSION is stamped into the binaries (`code-index version`). The built plugin.json and the
+# marketplace entry carry NO "version": Claude Code then uses the commit SHA of the plugin
+# branch as the plugin version, so every new build reaches `claude plugin update`.
+# Usage: scripts/build-plugin.sh OUT [VERSION]
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${1:?usage: build-plugin.sh OUT [VERSION]}"
@@ -12,7 +18,13 @@ for t in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows
   ( cd "$ROOT" && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$OUT/bin/code-index-$os-$arch$ext" ./cmd/code-index )
 done
 cp "$ROOT/scripts/plugin-launcher.sh" "$OUT/bin/code-index"
-cp "$P/.claude-plugin/plugin.json" "$OUT/.claude-plugin/"
+node - "$P/.claude-plugin/plugin.json" "$OUT/.claude-plugin/plugin.json" <<'JS'
+const fs = require('fs'), [src, dst] = process.argv.slice(2)
+const plugin = JSON.parse(fs.readFileSync(src, 'utf8'))
+delete plugin.version
+fs.writeFileSync(dst, JSON.stringify(plugin, null, 2) + '\n')
+JS
+cp "$ROOT/scripts/plugin-marketplace.json" "$OUT/.claude-plugin/marketplace.json"
 cp "$P/hooks/hooks.json" "$P/hooks/register.ts" "$OUT/hooks/"
 mkdir -p "$OUT/skills/code-search" && cp "$ROOT/skills/code-search/SKILL.md" "$OUT/skills/code-search/"
 cp "$ROOT/LICENSE" "$ROOT/README.md" "$OUT/"

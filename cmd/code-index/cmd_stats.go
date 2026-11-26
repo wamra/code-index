@@ -49,6 +49,7 @@ func breakdown(ctx context.Context, db *sql.DB, q string) string {
 
 func cmdStats(args []string, out, errw io.Writer) int {
 	fs := newFlags("stats", errw)
+	brief := fs.Bool("brief", false, "a few lines: counts, summaries, embedder and how many files changed since indexing")
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
@@ -59,6 +60,9 @@ func cmdStats(args []string, out, errw io.Writer) int {
 	defer st.Close()
 	ctx := context.Background()
 	db := st.DB()
+	if *brief {
+		return statsBrief(ctx, st, root, out)
+	}
 	size := int64(0)
 	if fi, err := os.Stat(st.Path()); err == nil {
 		size = fi.Size()
@@ -107,6 +111,70 @@ func cmdStats(args []string, out, errw io.Writer) int {
 	return 0
 }
 
+// statsBrief is `stats --brief`: the counts, the summaries, the embedder and the
+// freshness of the files on disk, in a few lines.
+func statsBrief(ctx context.Context, st *store.Store, root string, out io.Writer) int {
+	db := st.DB()
+	last, _ := st.Meta(ctx, "last_index_at")
+	if last == "" {
+		last = "never"
+	}
+	fmt.Fprintf(out, "workspace:  %s\nlast index: %s\n", root, last)
+	fmt.Fprintf(out, "files:      %d; symbols %d; edges %d; chunks %d (embedded %d)\n",
+		count(ctx, db, `SELECT count(*) FROM files`), count(ctx, db, `SELECT count(*) FROM symbols`), count(ctx, db, `SELECT count(*) FROM edges`),
+		count(ctx, db, `SELECT count(*) FROM chunks`), count(ctx, db, `SELECT count(*) FROM chunks WHERE embedded_at IS NOT NULL AND embedded_at <> 'failed'`))
+	if failed := count(ctx, db, `SELECT count(*) FROM files WHERE status='failed'`); failed > 0 {
+		fmt.Fprintf(out, "failed:     %d file(s) failed to index\n", failed)
+	}
+	fp := ""
+	cfg, _, _, cerr := loadConfig(root)
+	if cerr == nil {
+		fp = summarize.Fingerprint(cfg.Summarize)
+	}
+	if counts, err := summarize.CountAll(ctx, db, fp); err == nil {
+		var done, pending, failed int
+		for _, c := range counts {
+			done, pending, failed = done+c.Done, pending+c.Pending, failed+c.Failed
+		}
+		fmt.Fprintf(out, "summaries:  done %d, pending %d, failed %d\n", done, pending, failed)
+	}
+	if efp, _ := st.Meta(ctx, "embed_fingerprint"); efp == "" {
+		fmt.Fprintln(out, "embedder:   none recorded")
+	} else {
+		dims, _ := st.VecDims(ctx)
+		fmt.Fprintf(out, "embedder:   %s (%d dims)\n", efp, dims)
+	}
+	modified, deleted := 0, 0
+	if rows, err := db.QueryContext(ctx, `SELECT path, COALESCE(mtime,0), COALESCE(size,0), sha256 FROM files`); err == nil {
+		for rows.Next() {
+			var p, sha string
+			var mt, sz int64
+			if rows.Scan(&p, &mt, &sz, &sha) == nil {
+				switch search.Staleness(root, p, mt, sz, sha) {
+				case "modified":
+					modified++
+				case "deleted":
+					deleted++
+				}
+			}
+		}
+		rows.Close()
+	}
+	if modified+deleted == 0 {
+		fmt.Fprintln(out, "freshness:  every indexed file matches the disk")
+	} else {
+		fmt.Fprintf(out, "freshness:  STALE: %d file(s) modified, %d deleted since indexing\n", modified, deleted)
+	}
+	if cerr == nil {
+		fmt.Fprintf(out, "auto:       index.auto %s", cfg.Index.Auto)
+		if as, ok := readAutoState(st.Path()); ok {
+			fmt.Fprintf(out, "; last automatic run %s ago: %s", time.Since(time.UnixMilli(max(as.StartedMS, as.FinishedMS))).Round(time.Second), as.Outcome)
+		}
+		fmt.Fprintln(out)
+	}
+	return 0
+}
+
 type check struct{ level, name, detail string }
 
 func cmdDoctor(args []string, out, errw io.Writer) int {
@@ -136,6 +204,7 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 
 	if *noIndex {
 		if cerr == nil {
+			autoChecks(cfg, "", add)
 			for _, name := range cfg.LanguageNames() {
 				level, detail := languageCheck(cfg, cwdRoot(), name)
 				add(level, "language "+name, "%s", detail)
@@ -183,6 +252,9 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 		add("ok", "workspace", "%s", root)
 	}
 
+	if cerr == nil {
+		autoChecks(cfg, st.Path(), add)
+	}
 	for _, t := range []string{"chunk_fts", "name_fts"} {
 		if err := store.FTSCommand(ctx, db, t, "integrity-check"); err != nil {
 			add("FAIL", t, "integrity check: %v", err)

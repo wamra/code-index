@@ -11,7 +11,7 @@ func TestPathsAndSearchDefaults(t *testing.T) {
 	if r.Paths.DB != DefaultDB || DefaultDB != "{root}/.Wammy/code.sqlite" {
 		t.Errorf("paths.db default = %q", r.Paths.DB)
 	}
-	want := SearchConfig{DefaultK: 10, RRFK: 60, CandidateMultiplier: 3, MinCandidates: 30, PathFilterMultiplier: 5, PathFilterMax: 1000}
+	want := SearchConfig{DefaultK: 10, RRFK: 60, CandidateMultiplier: 3, MinCandidates: 30, PathFilterMultiplier: 5, PathFilterMax: 1000, EmbedTimeoutMS: 3000, MaxTerms: 24}
 	if r.Search != want {
 		t.Errorf("search defaults = %+v", r.Search)
 	}

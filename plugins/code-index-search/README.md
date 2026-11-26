@@ -1,6 +1,6 @@
 # code-index-search
 
-A Claude Code mod that puts the `code-index` binary inside the session. It gives the model seven tools and gives you one slash command.
+A Claude Code mod that puts the `code-index` binary inside the session. It gives the model ten tools, keeps the index current by itself, and gives you one slash command.
 
 - `search` tool: searches the current repo's code index (`<repo>/.Wammy/code.sqlite`) for functions, classes, methods and files. Filters: mode, kind, lang, path, k. `repo` points it at another repo. A hit carries its one-line summary when one has been made, and summary text is searched too.
 - `show` tool: shows one symbol (kind, file and line range, signature, doc comment, summary, children), optionally with its source lines.
@@ -9,11 +9,20 @@ A Claude Code mod that puts the `code-index` binary inside the session. It gives
 - `callers` tool: who calls a symbol, from the call graph in the index. One line per call site: `path:line`, the calling function (the file path for top-level code) and `[source confidence reason]` (the reason is left out when there is none). Source is `lsp` (a language server), `ast` (an exec extractor: the PowerShell parser, wammybash) or `lsp+ast`; confidence is `exact` (a resolved call), `alias` (called through an alias, shown as `via <alias>`), `candidate` (may be the call: a server's plain reference, a bash `"$cmd"` or `eval`), `dynamic` (`& $var`, `Invoke-Expression`: the target is only known at run time) or `unresolved`; the reason says why (`call-hierarchy`, `references`, `direct`, `variable-constant`, ...).
 - `callees` tool: what a function calls, in the same format. A file path lists the calls made at the top level of that file.
 - `impact` tool: the transitive callers of a symbol (`depth` 1 to 10, default 3; `d1` lines are direct callers). Cycles are followed once.
-- `/code <query>`: prints search hits. `/code show <symbol>` shows a symbol. `/code callers <symbol>` lists callers. `/code index` indexes or re-indexes this repo and embeds new chunks when an embedder is configured. `/code` alone prints index stats.
+- `path` tool: the shortest call path FROM one symbol TO another (`path FROM TO`), one line per hop; says so when the graph has no path. Read-only.
+- `status` tool: `stats --brief`: files, symbols, edges, chunks, summaries, the embedder, and how many indexed files changed or were deleted on disk since indexing (`STALE`). Read-only.
+- `reindex` tool: runs `code-index index --quiet` for the current repo now and returns the summary line. It MAY START LANGUAGE SERVERS (one per configured language) and is bounded to 300 seconds. It never embeds or summarizes. Use it only when `status` shows the index stale and it did not refresh itself.
+- `/code <query>`: prints search hits. `/code path <from> <to>` prints the call path. `/code status` prints the brief state. `/code show <symbol>` shows a symbol. `/code callers <symbol>` lists callers. `/code index` indexes or re-indexes this repo and embeds new chunks when an embedder is configured. `/code` alone prints index stats.
 
 Setup: install the `code-index` binary and make sure it is on PATH, or set the plugin option `binary` to its full path. Semantic search needs an embedding provider in the code-index config; otherwise plain-language queries fall back to full-text search.
 
-The model tools only read and take a `repo` parameter like `search`. The call graph exists once `code-index index` has run with edges on (the default; `--no-edges` skips them). Indexing is left to `/code index` or `code-index index`.
+The model tools other than `reindex` only read and take a `repo` parameter like `search`. The call graph exists once `code-index index` has run with edges on (the default; `--no-edges` skips them). 
+
+## Keeping the index current
+
+On session start, and after a successful `Edit`, `Write` or `NotebookEdit` tool call, the mod starts `code-index index --hook --event session|edit --status` in the background. It does not delay the turn and an error never reaches the model as a tool failure; the status line shows `code-index: indexing`, then `indexed N files` (or that the index may be stale) for a few seconds. The mod keeps no policy of its own beyond debouncing bursts of edits in the process (at most one run at a time; edits that arrive during a run, or within 3 seconds of the last edit run, are folded into one more run after it): the binary reads `config.json` and decides (`index.auto`: `off`, `session`, `edit`; `index.auto_debounce_ms`, `index.auto_deadline_s`, `index.auto_embed`, `index.auto_summarize`; see the README of the repository). It only refreshes a repo that already has an index (run `code-index index` or `/code index` once), and it does nothing outside one.
+
+The plugin option `auto_index` (default on) switches the mod's automatic runs off. `code-index install-hooks` gives the same automation as Claude Code command hooks for people who do not use the mod: use the mod's automatic runs OR install-hooks, not both (both is harmless because of the lock and the debounce, but wasteful). `code-index doctor` shows which is active.
 
 Install: `code-index install-mod`. The mod is embedded in the binary, so no checkout is needed. It writes the marketplace to `${XDG_DATA_HOME:-~/.local/share}/code-index/marketplace` (Windows: `%LOCALAPPDATA%\code-index\marketplace`; `--dir DIR` picks another), then runs `claude plugin marketplace add <dir>` and `claude plugin install code-index-search@code-index --config binary=<absolute path of the running executable>`. Run again after an upgrade: it refreshes the files, updates the marketplace and plugin, and saves the binary option. `--binary PATH` points the plugin at another binary, `--dry-run` prints the files and commands and changes nothing. Restart Claude Code afterwards. `scripts/install.sh` and `scripts\install.ps1` call it.
 
@@ -21,4 +30,4 @@ Uninstall: `code-index install-mod --uninstall` (uninstalls the plugin, removes 
 
 By hand from a checkout: `claude plugin marketplace add <owner>/code-index` (or a local checkout path), then `claude plugin install code-index-search@code-index`. Set the plugin option `binary` to a full path when `code-index` is not on PATH.
 
-The `plugin` branch (built by CI from `main`) carries the six binaries, so installing from that branch needs no separate binary. `scripts/build-plugin.sh OUT` builds the same tree locally.
+The `plugin` branch (built by CI from `main`) carries the six binaries and is itself a marketplace, so `claude plugin install code-index-search --marketplace <owner>/<repo>#plugin` needs no separate binary, and `claude plugin marketplace update code-index-plugin` followed by `claude plugin update code-index-search@code-index-plugin` upgrades it (see Upgrading in the repository README). `scripts/build-plugin.sh OUT` builds the same tree locally.

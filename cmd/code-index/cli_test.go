@@ -93,6 +93,7 @@ func setupOpts(t *testing.T, embedURL, fakeOpts string) env {
 	t.Setenv("CODE_INDEX_DB", "")
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmp, "claude"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "cache"))
 	t.Setenv("LocalAppData", filepath.Join(tmp, "localappdata"))
 	t.Chdir(e.root)
@@ -108,7 +109,7 @@ func TestEndToEndWithoutEmbedder(t *testing.T) {
 	}
 
 	// doctor --no-index: config, language servers and embedder only, no index FAIL
-	if out := mustOK(t, "doctor", "--no-index"); strings.Contains(out, "index ") || strings.Contains(out, "FAIL") || !strings.Contains(out, "ok    config") || !strings.Contains(out, "language powershell") || !strings.Contains(out, "embedder") {
+	if out := mustOK(t, "doctor", "--no-index"); regexp.MustCompile(`(?m)^(ok|WARN|FAIL)\s+index\s`).MatchString(out) || strings.Contains(out, "FAIL") || !strings.Contains(out, "ok    config") || !strings.Contains(out, "language powershell") || !strings.Contains(out, "embedder") {
 		t.Errorf("doctor --no-index before any index:\n%s", out)
 	}
 	if code, out, _ := cli(t, "doctor"); code != 1 || !strings.Contains(out, "FAIL  index") {
@@ -264,6 +265,7 @@ func TestConfigCommand(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmp, "claude"))
 	t.Setenv("PATH", tmp) // no language servers on PATH
 	t.Setenv("CODE_INDEX_CONFIG", filepath.Join(tmp, "cfg", "config.json"))
 	t.Setenv("MY_SECRET_KEY", "super-secret-value")
@@ -437,6 +439,7 @@ func TestInstallSkill(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmp, "claude"))
 	want := filepath.Join(tmp, ".claude", "skills", "code-search", "SKILL.md")
 	if out := mustOK(t, "install-skill", "--dry-run"); !strings.Contains(out, want) {
 		t.Errorf("dry run: %s", out)

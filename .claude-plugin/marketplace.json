@@ -3,6 +3,6 @@
   "owner": { "name": "wamra" },
   "metadata": { "description": "Claude Code mods for the code-index binary" },
   "plugins": [
-    { "name": "code-index-search", "source": "./plugins/code-index-search", "description": "Search, show, chunks, summarize, callers, callees and impact tools for the model over a repo's code index, and a /code command." }
+    { "name": "code-index-search", "source": "./plugins/code-index-search", "description": "Search, show, chunks, summarize, callers, callees, impact, path, status and reindex tools for the model over a repo's code index, automatic index refresh, and a /code command." }
   ]
 }

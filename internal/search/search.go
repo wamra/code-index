@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/wamra/code-index/internal/config"
@@ -140,7 +141,8 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 				if !isDown(err) {
 					return nil, "", err
 				}
-				warn(o, "embedder unreachable, skipping the vector leg: %v", err)
+				warn(o, "%s", embedWarning(err, "skipping the vector leg"))
+				err = nil
 			} else {
 				legs = append(legs, l)
 				route += "+vector"
@@ -170,7 +172,7 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 			if !isDown(err) {
 				return nil, "", err
 			}
-			warn(o, "embedder unreachable, using full-text search: %v", err)
+			warn(o, "%s", embedWarning(err, "using full-text search"))
 		} else if o.Embedder != nil {
 			warn(o, "using full-text search: %s", vecWhy)
 		}
@@ -188,6 +190,26 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 
 func isDown(err error) bool {
 	return errors.Is(err, provider.ErrDown) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// EmbedTimeoutError means the query embedding did not arrive within
+// search.embed_timeout_ms.
+type EmbedTimeoutError struct{ After time.Duration }
+
+func (e *EmbedTimeoutError) Error() string {
+	return fmt.Sprintf("the embedder timed out after %s", e.After)
+}
+
+// Unwrap makes a timeout count as a missing embedder (see isDown).
+func (e *EmbedTimeoutError) Unwrap() error { return context.DeadlineExceeded }
+
+// embedWarning is the note that says why a vector leg was skipped.
+func embedWarning(err error, what string) string {
+	var te *EmbedTimeoutError
+	if errors.As(err, &te) {
+		return fmt.Sprintf("%s, %s", te, what)
+	}
+	return fmt.Sprintf("embedder unreachable, %s: %v", what, err)
 }
 
 // vectorReady reports whether the vector leg can run, and if not, why.
@@ -287,6 +309,9 @@ func nameLeg(ctx context.Context, db *sql.DB, q string, n int, o Opts) ([]cand, 
 	for _, t := range strings.Fields(q) {
 		if len([]rune(t)) >= 3 {
 			terms = append(terms, quoteFTS(t))
+			if len(terms) == o.Tuning.MaxTerms {
+				break
+			}
 		}
 	}
 	if len(terms) == 0 {
@@ -348,6 +373,9 @@ func ftsTokens(q string) []string {
 // chunkFTSLeg is BM25 over chunk_fts (unicode61) with OR semantics.
 func chunkFTSLeg(ctx context.Context, db *sql.DB, q string, n int, o Opts) ([]cand, error) {
 	toks := ftsTokens(q)
+	if o.Tuning.MaxTerms > 0 && len(toks) > o.Tuning.MaxTerms {
+		toks = toks[:o.Tuning.MaxTerms]
+	}
 	if len(toks) == 0 {
 		return nil, nil
 	}
@@ -445,8 +473,15 @@ func chunksToTargets(ctx context.Context, db *sql.DB, chunks []cand) ([]cand, er
 // vectorLeg embeds q and runs a KNN over chunk_vec; kind and lang filters run
 // inside the KNN through the metadata columns, the path filter afterwards.
 func vectorLeg(ctx context.Context, db *sql.DB, e provider.Embedder, q string, n int, o Opts) ([]cand, error) {
-	v, err := embed.Query(ctx, e, q)
+	wait := time.Duration(o.Tuning.EmbedTimeoutMS) * time.Millisecond
+	ectx, cancel := context.WithTimeout(ctx, wait)
+	v, err := embed.Query(ectx, e, q)
+	timedOut := ectx.Err() != nil && ctx.Err() == nil
+	cancel()
 	if err != nil {
+		if timedOut {
+			return nil, &EmbedTimeoutError{After: wait}
+		}
 		return nil, err
 	}
 	knn := knnCandidates(o.Tuning, n, o.Path != "")

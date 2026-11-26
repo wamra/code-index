@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wamra/code-index/internal/lsp"
 )
@@ -35,13 +36,14 @@ type Options struct {
 	CallHier       bool      // advertise callHierarchyProvider; prepareCallHierarchy and incomingCalls scan the workspace like references, minus every declaration
 	CallHierFail   bool      // callHierarchy/incomingCalls answers an error (implies CallHier)
 	DiePath        string    // the server exits when documentSymbol, prepareCallHierarchy or references arrive for a URI containing this text
+	InitDelayMS    int       // wait this long before answering initialize
 	OpenCalls      *[]string // records didOpen URIs
 	ConfigRepliesN *int
 }
 
 // ParseOptions reads the CODE_INDEX_FAKE_LSP value: comma-separated flags
 // "flat", "junk", "starting=N", "nohover", "nodocsymbol", "failpath=TEXT", "config=N",
-// "refs", "refsfail", "callhier", "callhierfail", "diepath=TEXT".
+// "refs", "refsfail", "callhier", "callhierfail", "diepath=TEXT", "initdelay=MS".
 func ParseOptions(s string) Options {
 	var o Options
 	for _, f := range strings.Split(s, ",") {
@@ -73,6 +75,8 @@ func ParseOptions(s string) Options {
 			o.FailPath = v
 		case "config":
 			o.AskConfig, _ = strconv.Atoi(v)
+		case "initdelay":
+			o.InitDelayMS, _ = strconv.Atoi(v)
 		}
 	}
 	return o
@@ -225,6 +229,9 @@ outer:
 		}
 		switch m.Method {
 		case "initialize":
+			if o.InitDelayMS > 0 {
+				time.Sleep(time.Duration(o.InitDelayMS) * time.Millisecond)
+			}
 			caps := map[string]any{"textDocumentSync": 1}
 			if !o.NoDocSymbol {
 				caps["documentSymbolProvider"] = true
