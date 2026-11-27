@@ -617,8 +617,8 @@ test('a first index is announced on the status line while it builds and when it 
 
 // Configuration notes are not hidden: one compact lead line per distinct note, once per session.
 const WITH_STDERR = (stdout: string, stderr: string) => ({ value: { exitCode: 0, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
-const NOTE_A = 'note: /work/repo/.Wammy/config.json: ignored paths.db ".Wammy/x.sqlite" (a repo file may only name the database with a bare file name)'
-const NOTE_B = 'note: paths.db changed: moved the index from /work/repo/.Wammy/code.sqlite to /work/repo/.Wammy/other.sqlite'
+const NOTE_A = 'note: /work/repo/.index/config.json: ignored paths.db ".index/x.sqlite" (a repo file may only name the database with a bare file name)'
+const NOTE_B = 'note: paths.db changed: moved the index from /work/repo/.index/code.sqlite to /work/repo/.index/other.sqlite'
 
 test('a note on stderr leads the next tool result once per session and again only when it is a new note', async ($, on) => {
   let stderr = `${NOTE_A}\n`
@@ -634,7 +634,7 @@ test('a note on stderr leads the next tool result once per session and again onl
 
   const text = async (tool: string, extra: object) => String(((await $.tool.call({ tool: `mcp__code-index-search__${tool}`, ...extra })) as { result?: unknown }).result)
   const first = await text('search', { query: 'widget' })
-  expect(first.split('\n')[0]).toBe('[code-index note: /work/repo/.Wammy/config.json: ignored paths.db ".Wammy/x.sqlite" (a repo file may only name the database with a bare file name)]')
+  expect(first.split('\n')[0]).toBe('[code-index note: /work/repo/.index/config.json: ignored paths.db ".index/x.sqlite" (a repo file may only name the database with a bare file name)]')
   expect(first).toContain('function Get-Widget')
   const second = await text('search', { query: 'widget' })
   expect(second).not.toContain('code-index note')
@@ -673,7 +673,7 @@ test('notes from the probe and from an automatic run reach the model too', async
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
   await $.prompt.compose(MODEL)
   const out = String(((await $.tool.call({ tool: 'mcp__code-index-search__search', query: 'widget' })) as { result?: unknown }).result)
-  expect(out.split('\n')[0]).toContain('[code-index note: /work/repo/.Wammy/config.json: ignored paths.db')
+  expect(out.split('\n')[0]).toContain('[code-index note: /work/repo/.index/config.json: ignored paths.db')
   const again = String(((await $.tool.call({ tool: 'mcp__code-index-search__search', query: 'widget' })) as { result?: unknown }).result)
   expect(again).not.toContain('code-index note')
 })
@@ -685,7 +685,7 @@ test('an automatic run that prints a note says so on the status line and hands t
   await settle()
   expect(k.status).toContain('code-index: a configuration note needs attention (the status tool shows it)')
   const out = String(((await $.tool.call({ tool: 'mcp__code-index-search__search', query: 'widget' })) as { result?: unknown }).result)
-  expect(out.split('\n')[0]).toContain('[code-index note: /work/repo/.Wammy/config.json: ignored paths.db')
+  expect(out.split('\n')[0]).toContain('[code-index note: /work/repo/.index/config.json: ignored paths.db')
 })
 
 test('no tool description names the database file', async ($, on) => {
@@ -703,6 +703,6 @@ test('no tool description names the database file', async ($, on) => {
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
   for (const t of registered) {
     expect(t.description ?? '').not.toContain('code.sqlite')
-    expect(t.description ?? '').not.toContain('.Wammy')
+    expect(t.description ?? '').not.toContain('.index')
   }
 })

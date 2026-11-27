@@ -296,7 +296,7 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status, probe bool
 	}
 	defer store1.Close()
 	if creating {
-		// same as a manual `index`: keep .Wammy/ (or a database elsewhere in the repo) out of git (only .git/info/exclude is written)
+		// same as a manual `index`: keep .index/ (or a database elsewhere in the repo) out of git (only .git/info/exclude is written)
 		if workspace.InWorkspaceDir(root, dbPath) {
 			if p, err := workspace.EnsureExcluded(root); err != nil {
 				fmt.Fprintf(errw, "index --hook: could not exclude %s/ from git: %v\n", workspace.DirName, err)

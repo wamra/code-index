@@ -14,6 +14,7 @@ import (
 	"github.com/wamra/code-index/internal/filelock"
 	"github.com/wamra/code-index/internal/store"
 	"github.com/wamra/code-index/internal/summarizetest"
+	"github.com/wamra/code-index/internal/workspace"
 )
 
 func needGit(t *testing.T) {
@@ -34,18 +35,18 @@ func countsOf(t *testing.T) string {
 	return regexp.MustCompile(`(?m)^(database|workspace):.*\n`).ReplaceAllString(out, "")
 }
 
-// Scenario A: a bare name in the central file is a file in .Wammy/, and git status stays clean.
+// Scenario A: a bare name in the central file is a file in .index/, and git status stays clean.
 func TestBareNameLandsInWammyAndGitStaysClean(t *testing.T) {
 	needGit(t)
 	e := setup(t, "")
 	gitRun(t, e.root, "init", "-q")
 	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "myindex.sqlite"}})
 	mustOK(t, "index", e.root, "--quiet")
-	want := filepath.Join(e.root, ".Wammy", "myindex.sqlite")
+	want := filepath.Join(e.root, ".index", "myindex.sqlite")
 	if !exists(want) || exists(filepath.Join(e.root, "myindex.sqlite")) || exists(filepath.Join(e.root, "index.lock")) || exists(e.dbPath) {
 		t.Fatalf("database: %s=%v root file=%v lock in root=%v default=%v", want, exists(want), exists(filepath.Join(e.root, "myindex.sqlite")), exists(filepath.Join(e.root, "index.lock")), exists(e.dbPath))
 	}
-	if st := statusOf(t, e.root); strings.Contains(st, "myindex") || strings.Contains(st, "lock") || strings.Contains(st, ".Wammy") {
+	if st := statusOf(t, e.root); strings.Contains(st, "myindex") || strings.Contains(st, "lock") || strings.Contains(st, ".index") {
 		t.Errorf("git status:\n%s", st)
 	}
 	if out := mustOK(t, "config"); !strings.Contains(out, `"_db": `+jsonQuoted(want)) {
@@ -77,9 +78,9 @@ func TestBadBareNameIsAnError(t *testing.T) {
 // Scenario B stays as it was.
 func TestCentralPathInWammyWorks(t *testing.T) {
 	e := setup(t, "")
-	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": ".Wammy/other.sqlite"}})
+	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": ".index/other.sqlite"}})
 	mustOK(t, "index", e.root, "--quiet")
-	if !exists(filepath.Join(e.root, ".Wammy", "other.sqlite")) || exists(e.dbPath) {
+	if !exists(filepath.Join(e.root, ".index", "other.sqlite")) || exists(e.dbPath) {
 		t.Error("a path with a separator keeps its meaning (relative to the repo root)")
 	}
 }
@@ -93,12 +94,12 @@ func TestRepoFileNameWorksAndPathNoteIsSurfaced(t *testing.T) {
 	if code != 0 || strings.Contains(errw, "ignored") {
 		t.Fatalf("index: %d %s", code, errw)
 	}
-	if !exists(filepath.Join(e.root, ".Wammy", "renamed.sqlite")) || exists(e.dbPath) {
+	if !exists(filepath.Join(e.root, ".index", "renamed.sqlite")) || exists(e.dbPath) {
 		t.Fatal("the repo file's bare name must name the database")
 	}
 	// the central file now names the same database, and the repo file asks for a path: dropped with a note
 	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "renamed.sqlite"}})
-	writeRepoFile(t, e.root, map[string]any{"paths": map[string]any{"db": ".Wammy/elsewhere.sqlite"}})
+	writeRepoFile(t, e.root, map[string]any{"paths": map[string]any{"db": ".index/elsewhere.sqlite"}})
 	_, out, errw := cli(t, "stats", "--brief")
 	if !strings.Contains(out, "note:") || !strings.Contains(out, "ignored paths.db") {
 		t.Errorf("stats --brief hides the note:\n%s", out)
@@ -158,7 +159,7 @@ func TestChangedDBSettingMovesTheIndex(t *testing.T) {
 	before := countsOf(t)
 	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "other.sqlite"}})
 	code, out, errw := cli(t, "stats")
-	target := filepath.Join(e.root, ".Wammy", "other.sqlite")
+	target := filepath.Join(e.root, ".index", "other.sqlite")
 	if code != 0 || !strings.Contains(errw, "moved the index from "+e.dbPath+" to "+target) {
 		t.Fatalf("stats: %d\n%s\n%s", code, out, errw)
 	}
@@ -205,7 +206,7 @@ func TestMoveRefusals(t *testing.T) {
 		e := setup(t, "")
 		mustOK(t, "index", e.root, "--quiet")
 		patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "other.sqlite"}})
-		return e, filepath.Join(e.root, ".Wammy", "other.sqlite")
+		return e, filepath.Join(e.root, ".index", "other.sqlite")
 	}
 	untouched := func(t *testing.T, e env, target string, wantNote string) {
 		t.Helper()
@@ -274,8 +275,8 @@ func TestDoctorReportsAnOrphanedDefaultDatabase(t *testing.T) {
 	e := setup(t, "")
 	mustOK(t, "index", e.root, "--quiet")
 	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "other.sqlite"}})
-	os.WriteFile(filepath.Join(e.root, ".Wammy", "other.sqlite"), nil, 0o644) // an empty database
-	st, err := store.Open(filepath.Join(e.root, ".Wammy", "other.sqlite"))
+	os.WriteFile(filepath.Join(e.root, ".index", "other.sqlite"), nil, 0o644) // an empty database
+	st, err := store.Open(filepath.Join(e.root, ".index", "other.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +305,7 @@ func TestInRepoDatabaseIsExcluded(t *testing.T) {
 		t.Errorf("index output: %q %q", out, errw)
 	}
 	st := statusOf(t, e.root)
-	for _, bad := range []string{"cache/", "idx.sqlite", "index.lock", ".Wammy"} {
+	for _, bad := range []string{"cache/", "idx.sqlite", "index.lock", ".index"} {
 		if strings.Contains(st, bad) {
 			t.Errorf("git status shows %s:\n%s", bad, st)
 		}
@@ -388,7 +389,7 @@ func TestMoveByAReadCommandExcludesTheNewLocation(t *testing.T) {
 	}
 	mustOK(t, "stats") // creates the lock files next to the moved database
 	cli(t, "index", e.root, "--quiet")
-	if st := statusOf(t, e.root); strings.Contains(st, "cache/") || strings.Contains(st, ".Wammy") {
+	if st := statusOf(t, e.root); strings.Contains(st, "cache/") || strings.Contains(st, ".index") {
 		t.Errorf("git status after a move by search:\n%s", st)
 	}
 }
@@ -402,7 +403,7 @@ func TestProbeDoesNotMoveAndCountsTheDefaultIndex(t *testing.T) {
 	if !strings.Contains(out, `"state":"indexed"`) {
 		t.Errorf("probe: %s", out)
 	}
-	if !exists(e.dbPath) || exists(filepath.Join(e.root, ".Wammy", "other.sqlite")) {
+	if !exists(e.dbPath) || exists(filepath.Join(e.root, ".index", "other.sqlite")) {
 		t.Error("the probe moved the database")
 	}
 }
@@ -412,8 +413,8 @@ func TestBusyOldIndexBlocksANewOneAtTheTarget(t *testing.T) {
 	e := setup(t, "")
 	mustOK(t, "index", e.root, "--quiet")
 	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "other.sqlite"}})
-	target := filepath.Join(e.root, ".Wammy", "other.sqlite")
-	l, err := filelock.Try(filepath.Join(e.root, ".Wammy", "embed.lock"))
+	target := filepath.Join(e.root, ".index", "other.sqlite")
+	l, err := filelock.Try(filepath.Join(e.root, ".index", "embed.lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,5 +433,82 @@ func TestBusyOldIndexBlocksANewOneAtTheTarget(t *testing.T) {
 	code, out, errw, _ = reexec(t, "", "index", "--hook", "--status")
 	if code != 0 || !exists(target) || exists(e.dbPath) || !strings.Contains(errw+out, "moved the index") {
 		t.Errorf("after the lock: %d %q %q target=%v old=%v", code, out, errw, exists(target), exists(e.dbPath))
+	}
+}
+
+// An index under the name releases up to v0.5.0 used is renamed to the new default
+// once, with its side files, and nothing is left behind.
+func TestLegacyDefaultNameIsRenamedOnce(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, workspace.DirName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, workspace.LegacyDBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	db := defaultDB(root)
+	if !adoptable(root, db) {
+		t.Fatal("legacy index not adoptable")
+	}
+	a := adoptDefaultDB(root, db)
+	if len(a.Notes) != 1 || !strings.Contains(a.Notes[0], "default database is now code.db") {
+		t.Fatalf("notes = %v", a.Notes)
+	}
+	if _, err := os.Stat(db); err != nil {
+		t.Fatalf("code.db missing: %v", err)
+	}
+	if _, err := os.Stat(legacyDB(root)); err == nil {
+		t.Fatal("legacy file left behind")
+	}
+	if again := adoptDefaultDB(root, db); len(again.Notes) != 0 || adoptable(root, db) {
+		t.Fatalf("second run acted: %v", again.Notes)
+	}
+}
+
+// The legacy .Wammy directory is renamed to .index once with everything in it
+// (database under either name, config.json); a database path inside it is left alone.
+func TestLegacyDirIsRenamedOnce(t *testing.T) {
+	root := t.TempDir()
+	old := filepath.Join(root, workspace.LegacyDirName)
+	if err := os.MkdirAll(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(old, workspace.LegacyDBName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	os.WriteFile(filepath.Join(old, "config.json"), []byte(`{}`), 0o600)
+	a := adoptDefaultDB(root, defaultDB(root))
+	if len(a.Notes) != 2 || !strings.Contains(a.Notes[0], "index directory is now .index") || !strings.Contains(a.Notes[1], "default database is now code.db") {
+		t.Fatalf("notes = %v", a.Notes)
+	}
+	for _, f := range []string{"code.db", "config.json"} {
+		if _, err := os.Stat(filepath.Join(root, workspace.DirName, f)); err != nil {
+			t.Errorf("%s missing: %v", f, err)
+		}
+	}
+	if _, err := os.Stat(old); err == nil {
+		t.Error("legacy directory left behind")
+	}
+	if again := adoptDefaultDB(root, defaultDB(root)); len(again.Notes) != 0 {
+		t.Errorf("second run acted: %v", again.Notes)
+	}
+}
+
+func TestLegacyDirStaysWhenDBPathIsInsideIt(t *testing.T) {
+	root := t.TempDir()
+	old := filepath.Join(root, workspace.LegacyDirName)
+	os.MkdirAll(old, 0o700)
+	mine := filepath.Join(old, "mine.sqlite")
+	os.WriteFile(mine, nil, 0o600)
+	if a := migrateDir(root, mine); len(a.Notes) != 0 || a.Transient {
+		t.Fatalf("moved the user's own path: %v", a.Notes)
+	}
+	if _, err := os.Stat(mine); err != nil {
+		t.Fatal(err)
 	}
 }

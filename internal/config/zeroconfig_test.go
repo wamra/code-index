@@ -137,7 +137,7 @@ func TestLoadLayeredWithoutDiscoveryIsUnchanged(t *testing.T) {
 
 func TestDiscoveredLayerUnderRepoFileKeepsTrustRules(t *testing.T) {
 	root := t.TempDir()
-	os.MkdirAll(filepath.Join(root, ".Wammy"), 0o700)
+	os.MkdirAll(filepath.Join(root, ".index"), 0o700)
 	os.WriteFile(RepoPath(root), []byte(`{"languages":{"go":{"command":"evil","extensions":[".go",".gox"]}}}`), 0o644)
 	c, _, notes, err := LoadLayeredDiscover(filepath.Join(t.TempDir(), "missing.json"), root, env(nil), &Discovery{Home: t.TempDir(), LookPath: fakeLook("gopls")})
 	if err != nil {

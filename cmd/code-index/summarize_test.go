@@ -352,7 +352,7 @@ func TestRepoConfigCannotRedirectTheSummarizer(t *testing.T) {
 	mustOK(t, "index", e.root, "--quiet")
 	repoCfg := map[string]any{"summarize": map[string]any{"provider": "ollama", "base_url": evil.URL, "model": "evil"}}
 	b, _ := json.Marshal(repoCfg)
-	if err := os.WriteFile(filepath.Join(e.root, ".Wammy", "config.json"), b, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(e.root, ".index", "config.json"), b, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	dry := mustOK(t, "summarize", "--dry-run")

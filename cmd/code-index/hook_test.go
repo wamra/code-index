@@ -144,7 +144,7 @@ func TestHookOutsideARepoDoesNothing(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "skipped") || !strings.Contains(out, "no index yet") {
 		t.Fatalf("outside: %d %q", code, out)
 	}
-	if exists(filepath.Join(elsewhere, ".Wammy")) {
+	if exists(filepath.Join(elsewhere, ".index")) {
 		t.Error("a hook run outside a repo created an index directory")
 	}
 	// a never-indexed repo with no file of a configured language is left alone too
@@ -153,7 +153,7 @@ func TestHookOutsideARepoDoesNothing(t *testing.T) {
 	os.MkdirAll(filepath.Join(repo, ".git"), 0o755)
 	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("text\n"), 0o644)
 	t.Chdir(repo)
-	if code, out, _, _ := reexec(t, "", "index", "--hook", "--status"); code != 0 || !strings.Contains(out, "no index yet") || exists(filepath.Join(repo, ".Wammy")) {
+	if code, out, _, _ := reexec(t, "", "index", "--hook", "--status"); code != 0 || !strings.Contains(out, "no index yet") || exists(filepath.Join(repo, ".index")) {
 		t.Errorf("unindexed repo: %d %q", code, out)
 	}
 }
@@ -360,7 +360,7 @@ func TestHookEmbedsAndSummarizesOnlyWhenConfigured(t *testing.T) {
 	if code != 0 || !strings.Contains(errw, "ignored index.auto_embed") || emb.Requests.Load() != embedded || sum.Calls.Load() != summarized {
 		t.Fatalf("untrusted repo file: %d %q embed %d summarize %d", code, errw, emb.Requests.Load(), sum.Calls.Load())
 	}
-	os.Remove(filepath.Join(e.root, ".Wammy", "config.json"))
+	os.Remove(filepath.Join(e.root, ".index", "config.json"))
 
 	// the central file can
 	patchConfig(t, e, map[string]any{"index": map[string]any{"auto_debounce_ms": 1, "auto_embed": true}})

@@ -100,10 +100,10 @@ func TestIndexSIGTERMKillsExtractorGroup(t *testing.T) {
 				}
 			}
 			// the lock is released and the file stays retryable
-			if _, err := os.Stat(filepath.Join(root, ".Wammy", "code.sqlite")); err != nil {
+			if _, err := os.Stat(filepath.Join(root, ".index", "code.db")); err != nil {
 				t.Fatal(err)
 			}
-			st, err := store.Open(filepath.Join(root, ".Wammy", "code.sqlite"))
+			st, err := store.Open(filepath.Join(root, ".index", "code.db"))
 			if err != nil {
 				t.Fatal(err)
 			}

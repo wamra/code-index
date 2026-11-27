@@ -42,9 +42,9 @@ func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func writeRepoFile(t *testing.T, root string, body map[string]any) {
 	t.Helper()
-	os.MkdirAll(filepath.Join(root, ".Wammy"), 0o700)
+	os.MkdirAll(filepath.Join(root, ".index"), 0o700)
 	b, _ := json.Marshal(body)
-	if err := os.WriteFile(filepath.Join(root, ".Wammy", "config.json"), b, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, ".index", "config.json"), b, 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -70,7 +70,7 @@ func TestDBFromCentralTopLevel(t *testing.T) {
 		t.Errorf("sweep:\n%s", out)
 	}
 	// the lock files follow the database
-	if exists(filepath.Join(e.root, ".Wammy", "index.lock")) {
+	if exists(filepath.Join(e.root, ".index", "index.lock")) {
 		t.Error("index.lock was created in the default directory")
 	}
 }
@@ -150,7 +150,7 @@ func TestTrustedRepoFileMovesTheDB(t *testing.T) {
 	}
 }
 
-// .Wammy/ is excluded as a whole only for a database under it; a database elsewhere in the
+// .index/ is excluded as a whole only for a database under it; a database elsewhere in the
 // repo gets its own entries (TestInRepoDatabaseIsExcluded).
 func TestGitExcludeOnlyForADBUnderWammy(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
@@ -166,15 +166,15 @@ func TestGitExcludeOnlyForADBUnderWammy(t *testing.T) {
 	}
 	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "{root}/other/i.sqlite"}})
 	mustOK(t, "index", e.root, "--quiet")
-	if strings.Contains(exclude(e.root), ".Wammy/") {
-		t.Errorf("a db outside .Wammy/ must not exclude .Wammy/ as a whole:\n%s", exclude(e.root))
+	if strings.Contains(exclude(e.root), ".index/") {
+		t.Errorf("a db outside .index/ must not exclude .index/ as a whole:\n%s", exclude(e.root))
 	}
-	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "{root}/.Wammy/sub/i.sqlite"}})
+	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "{root}/.index/sub/i.sqlite"}})
 	mustOK(t, "index", e.root, "--quiet")
-	if !strings.Contains(exclude(e.root), ".Wammy/") {
-		t.Errorf("a db inside .Wammy/ must be excluded:\n%s", exclude(e.root))
+	if !strings.Contains(exclude(e.root), ".index/") {
+		t.Errorf("a db inside .index/ must be excluded:\n%s", exclude(e.root))
 	}
-	if out := mustOK(t, "doctor"); !strings.Contains(out, ".Wammy/ is ignored by git") {
+	if out := mustOK(t, "doctor"); !strings.Contains(out, ".index/ is ignored by git") {
 		t.Errorf("doctor:\n%s", out)
 	}
 }
@@ -199,7 +199,7 @@ func TestConfigShowsPathsAndSearch(t *testing.T) {
 		}
 	}
 	run()
-	if got.Paths.DB != "{root}/.Wammy/code.sqlite" || got.DB != e.dbPath || got.Sources["paths"] != "default" || got.Sources["search"] != "default" {
+	if got.Paths.DB != "{root}/.index/code.db" || got.DB != e.dbPath || got.Sources["paths"] != "default" || got.Sources["search"] != "default" {
 		t.Errorf("defaults: %+v", got)
 	}
 	for k, v := range map[string]int{"default_k": 10, "rrf_k": 60, "candidate_multiplier": 3, "min_candidates": 30, "path_filter_multiplier": 5, "path_filter_max": 1000} {
@@ -232,7 +232,7 @@ func TestConfigInitWritesPathsAndSearch(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Paths["db"] != "{root}/.Wammy/code.sqlite" || got.Search["default_k"] != 10 || !strings.Contains(got.Comment, "paths.db") || !strings.Contains(got.Comment, "default_k") {
+	if got.Paths["db"] != "{root}/.index/code.db" || got.Search["default_k"] != 10 || !strings.Contains(got.Comment, "paths.db") || !strings.Contains(got.Comment, "default_k") {
 		t.Errorf("config init:\n%s", b)
 	}
 }

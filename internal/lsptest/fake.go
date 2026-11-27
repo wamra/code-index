@@ -442,7 +442,7 @@ func scan(root, declURI, word string, at pos) []occurrence {
 			return nil
 		}
 		if d.IsDir() {
-			if n := d.Name(); n == ".Wammy" || n == ".git" {
+			if n := d.Name(); n == ".index" || n == ".Wammy" || n == ".git" {
 				return filepath.SkipDir
 			}
 			return nil

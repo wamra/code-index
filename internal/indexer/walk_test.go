@@ -73,8 +73,8 @@ func TestWalkSizeLimitAndSymlinks(t *testing.T) {
 }
 
 func TestWalkNeverEntersWammy(t *testing.T) {
-	root := tree(t, map[string]string{"a.sh": "a", ".Wammy/x.sh": "index dir", "sub/.Wammy/y.sh": "nested"})
-	os.WriteFile(filepath.Join(root, ".gitignore"), []byte("!.Wammy\n!.Wammy/**\n"), 0o644)
+	root := tree(t, map[string]string{"a.sh": "a", ".index/x.sh": "index dir", "sub/.index/y.sh": "nested"})
+	os.WriteFile(filepath.Join(root, ".gitignore"), []byte("!.index\n!.index/**\n"), 0o644)
 	got, _, err := walk(root, cfgFor([]string{"zzz"}, 1<<20))
 	if err != nil {
 		t.Fatal(err)

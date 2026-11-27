@@ -1,6 +1,6 @@
 // Package workspace maps a directory to its repo root and index database.
 //
-// Every repo has its own index, by default at <root>/.Wammy/code.sqlite. The root is the
+// Every repo has its own index, by default at <root>/.index/code.db. The root is the
 // nearest ancestor that contains .git (a directory, or a file in worktrees and
 // submodules); outside a git repo it is the directory itself.
 package workspace
@@ -16,7 +16,19 @@ import (
 )
 
 // DirName is the per-repo directory that holds the index.
-const DirName = ".Wammy"
+const DirName = ".index"
+
+// LegacyDirName is the directory releases up to v0.5.0 used. It is renamed to DirName
+// once (cmd/code-index migrateDir); older files are still read until then.
+const LegacyDirName = ".Wammy"
+
+// DefaultDBName is the database file a repo has when nothing is configured.
+// LegacyDBName is the name releases up to v0.5.0 used; an index under that name is
+// renamed to the default once (cmd/code-index adoptDefaultDB).
+const (
+	DefaultDBName = "code.db"
+	LegacyDBName  = "code.sqlite"
+)
 
 // Root returns the repo root for dir (symlinks resolved).
 func Root(dir string) string {
@@ -39,15 +51,19 @@ func Root(dir string) string {
 
 // FindIndexed is Root for commands that read an existing index: in a git repo
 // it is the same, outside one it is the nearest ancestor of dir that already
-// has a .Wammy/code.sqlite (so a non-git workspace works from its subdirectories).
+// has a .index/code.db (or the legacy code.sqlite) (so a non-git workspace works from its subdirectories).
 func FindIndexed(dir string) string {
 	r := Root(dir)
 	if isGitRepo(r) {
 		return r
 	}
 	for d := r; ; d = filepath.Dir(d) {
-		if _, err := os.Stat(filepath.Join(d, DirName, "code.sqlite")); err == nil {
-			return d
+		for _, dn := range []string{DirName, LegacyDirName} {
+			for _, n := range []string{DefaultDBName, LegacyDBName} {
+				if _, err := os.Stat(filepath.Join(d, dn, n)); err == nil {
+					return d
+				}
+			}
 		}
 		if filepath.Dir(d) == d {
 			return r
@@ -56,11 +72,11 @@ func FindIndexed(dir string) string {
 }
 
 // DBPath is the database for root: $CODE_INDEX_DB, else the configured paths.db,
-// else <root>/.Wammy/code.sqlite.
+// else <root>/.index/code.db.
 //
 // The configured value is one of two things. A bare name (see IsBareName:
 // "myindex.sqlite", no path separator, no "~", no "{root}") names a file inside
-// <root>/.Wammy/. Any other value is a path: it may start with "~" (home) and
+// <root>/.index/. Any other value is a path: it may start with "~" (home) and
 // contain "{root}", and a relative one is relative to root. A bare name that is
 // not a usable file name (CheckDBName) yields the default path here; callers
 // report it with ValidateDB first.
@@ -71,12 +87,16 @@ func DBPath(root, home, configured string, getenv func(string) string) string {
 	if p := getenv("CODE_INDEX_DB"); p != "" {
 		return expand(p, root, home)
 	}
+	// the old default, as `config init` wrote it before v0.6: it was never a choice
+	if configured == "{root}/"+LegacyDirName+"/"+LegacyDBName {
+		configured = ""
+	}
 	if configured == "" {
-		return filepath.Join(root, DirName, "code.sqlite")
+		return filepath.Join(root, DirName, DefaultDBName)
 	}
 	if IsBareName(configured) {
 		if CheckDBName(configured) != nil {
-			return filepath.Join(root, DirName, "code.sqlite")
+			return filepath.Join(root, DirName, DefaultDBName)
 		}
 		return filepath.Join(root, DirName, configured)
 	}
@@ -90,7 +110,7 @@ func DBPath(root, home, configured string, getenv func(string) string) string {
 // IsBareName reports whether a paths.db value is a name rather than a path: it
 // is not empty, has no path separator ("/" or "\", whatever the platform), is
 // not "~" and does not contain "{root}". Such a value names a file inside
-// <root>/.Wammy/.
+// <root>/.index/.
 func IsBareName(v string) bool {
 	return v != "" && v != "~" && !strings.ContainsAny(v, `/\`) && !strings.Contains(v, "{root}")
 }
@@ -156,7 +176,7 @@ func expand(p, root, home string) string {
 	return p
 }
 
-// InWorkspaceDir reports whether db lies under <root>/.Wammy/, the directory
+// InWorkspaceDir reports whether db lies under <root>/.index/, the directory
 // `index` keeps out of git. A database elsewhere needs no exclusion.
 func InWorkspaceDir(root, db string) bool {
 	rel, err := filepath.Rel(filepath.Join(root, DirName), db)
@@ -174,7 +194,7 @@ func isGitRepo(root string) bool {
 
 func gitOnPath() bool { _, err := exec.LookPath("git"); return err == nil }
 
-// GitIgnored reports whether .Wammy/ is ignored in the git repo at root.
+// GitIgnored reports whether .index/ is ignored in the git repo at root.
 // known is false when root is not a git repo, git is missing, or git failed.
 func GitIgnored(root string) (ignored, known bool) {
 	if !isGitRepo(root) || !gitOnPath() {
@@ -191,7 +211,7 @@ func GitIgnored(root string) (ignored, known bool) {
 	return false, false
 }
 
-// EnsureExcluded appends ".Wammy/" to the repo's info/exclude when root is a
+// EnsureExcluded appends ".index/" to the repo's info/exclude when root is a
 // git repo and the directory is not already ignored. Tracked files such as
 // .gitignore are never touched. It returns the file written to ("" when
 // nothing was needed or git is unavailable).
@@ -214,7 +234,7 @@ func EnsureExcluded(root string) (string, error) {
 // and the automatic-run state (auto.json.tmp is its atomic-write temporary).
 var stateFiles = []string{"index.lock", "auto.lock", "auto.json", "auto.json.tmp", "embed.lock", "summarize.lock"}
 
-// InRepo reports whether db lies inside root (and outside .Wammy/, which
+// InRepo reports whether db lies inside root (and outside .index/, which
 // EnsureExcluded covers as a whole): such a database would show up in
 // git status.
 func InRepo(root, db string) bool {
@@ -240,9 +260,9 @@ func escapeGitPattern(s string) string {
 }
 
 // DBExcludeEntries are the patterns (anchored at the repo root) that keep a
-// database inside the repo, but outside .Wammy/, out of git status: the file,
+// database inside the repo, but outside .index/, out of git status: the file,
 // its -wal and -shm, and the lock and state files that sit next to it. nil when
-// the database is not in the repo or is under .Wammy/.
+// the database is not in the repo or is under .index/.
 func DBExcludeEntries(root, db string) []string {
 	if !InRepo(root, db) {
 		return nil

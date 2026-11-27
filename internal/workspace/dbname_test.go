@@ -11,7 +11,7 @@ import (
 
 func TestBareNameMeansAFileInWammy(t *testing.T) {
 	root, home := realTemp(t), realTemp(t)
-	in := func(n string) string { return filepath.Join(root, ".Wammy", n) }
+	in := func(n string) string { return filepath.Join(root, ".index", n) }
 	for v, want := range map[string]string{
 		"myindex.sqlite":  in("myindex.sqlite"),
 		"code":            in("code"),
@@ -62,10 +62,10 @@ func TestCheckDBName(t *testing.T) {
 			t.Errorf("ValidateDB(%q) = %v", v, err)
 		}
 	}
-	// DBPath never turns a bad bare name into a path outside .Wammy/
+	// DBPath never turns a bad bare name into a path outside .index/
 	root := realTemp(t)
 	for _, v := range []string{".", "..", "a:b"} {
-		if got := DBPath(root, "/h", v, noenv); got != filepath.Join(root, ".Wammy", "code.sqlite") {
+		if got := DBPath(root, "/h", v, noenv); got != filepath.Join(root, ".index", "code.db") {
 			t.Errorf("DBPath(%q) = %s", v, got)
 		}
 	}
@@ -130,7 +130,7 @@ func TestEnsureDBExcludedScope(t *testing.T) {
 	repo := realTemp(t)
 	gitInit(t, repo)
 	for name, db := range map[string]string{
-		"under .Wammy":       filepath.Join(repo, ".Wammy", "x.sqlite"),
+		"under .index":       filepath.Join(repo, ".index", "x.sqlite"),
 		"outside the repo":   filepath.Join(realTemp(t), "x.sqlite"),
 		"the repo directory": repo,
 	} {

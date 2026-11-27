@@ -10,7 +10,7 @@ import (
 )
 
 // layeredSetup writes a central file (@ROOT@ is replaced by a new repo root's
-// path) and, when repo is not empty, that root's .Wammy/config.json.
+// path) and, when repo is not empty, that root's .index/config.json.
 func layeredSetup(t *testing.T, central, repo string) (centralPath, root string) {
 	t.Helper()
 	root = t.TempDir()
@@ -26,7 +26,7 @@ func layeredAt(t *testing.T, root, central, repo string) (string, string) {
 		t.Fatal(err)
 	}
 	if repo != "" {
-		os.MkdirAll(filepath.Join(root, ".Wammy"), 0o700)
+		os.MkdirAll(filepath.Join(root, ".index"), 0o700)
 		if err := os.WriteFile(RepoPath(root), []byte(repo), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -325,7 +325,7 @@ func TestCentralOnlyAndRepoOnly(t *testing.T) {
 	// repo file only (an untrusted one): extensions + built-in extractor name + index work
 	missing := filepath.Join(t.TempDir(), "none.json")
 	root = t.TempDir()
-	os.MkdirAll(filepath.Join(root, ".Wammy"), 0o700)
+	os.MkdirAll(filepath.Join(root, ".index"), 0o700)
 	os.WriteFile(RepoPath(root), []byte(`{"languages":{"ps":{"extensions":[".ps1"],"extractor":"powershell-ast"}},"index":{"max_file_size":9},"embed":{"model":"m"}}`), 0o644)
 	var src Sources
 	c, src, notes, err = LoadLayered(missing, root, env(nil))

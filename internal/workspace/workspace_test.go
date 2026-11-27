@@ -40,7 +40,7 @@ func TestRootAndDBPath(t *testing.T) {
 			t.Errorf("symlink: %s", got)
 		}
 	}
-	if got := DBPath(repo, "/h", "", noenv); got != filepath.Join(repo, ".Wammy", "code.sqlite") { // native separators on disk
+	if got := DBPath(repo, "/h", "", noenv); got != filepath.Join(repo, ".index", "code.db") { // native separators on disk
 		t.Errorf("db path = %s", got)
 	}
 	if got := DBPath(repo, "/h", "", func(k string) string {
@@ -75,7 +75,7 @@ func TestEnsureExcluded(t *testing.T) {
 	if err != nil || p == "" {
 		t.Fatalf("EnsureExcluded = %q %v", p, err)
 	}
-	if b, _ := os.ReadFile(p); !strings.Contains(string(b), ".Wammy/\n") {
+	if b, _ := os.ReadFile(p); !strings.Contains(string(b), ".index/\n") {
 		t.Errorf("exclude file: %q", b)
 	}
 	if after, _ := os.ReadFile(filepath.Join(repo, ".gitignore")); string(after) != string(before) {
@@ -115,7 +115,7 @@ func TestEnsureExcludedWorktreeAndNonRepo(t *testing.T) {
 		t.Fatal("expected a .git file in the worktree")
 	}
 	if ig, _ := GitIgnored(wt); !ig {
-		t.Error("worktree: .Wammy/ should now be ignored")
+		t.Error("worktree: .index/ should now be ignored")
 	}
 }
 
@@ -150,7 +150,7 @@ func TestDBPathConfigured(t *testing.T) {
 		env        string
 		want       string
 	}{
-		"default placeholder":  {"{root}/.Wammy/code.sqlite", "", filepath.Join(root, ".Wammy", "code.sqlite")},
+		"default placeholder":  {"{root}/.index/code.db", "", filepath.Join(root, ".index", "code.db")},
 		"relative to the root": {"cache/i.sqlite", "", filepath.Join(root, "cache", "i.sqlite")},
 		"root placeholder":     {"{root}/.cache/i.sqlite", "", filepath.Join(root, ".cache", "i.sqlite")},
 		"tilde":                {"~/idx/i.sqlite", "", filepath.Join(home, "idx", "i.sqlite")},
@@ -169,14 +169,48 @@ func TestDBPathConfigured(t *testing.T) {
 func TestInWorkspaceDir(t *testing.T) {
 	root := realTemp(t)
 	for db, want := range map[string]bool{
-		filepath.Join(root, ".Wammy", "code.sqlite"):        true,
-		filepath.Join(root, ".Wammy", "sub", "code.sqlite"): true,
-		filepath.Join(root, ".Wammy2", "code.sqlite"):       false,
+		filepath.Join(root, ".index", "code.sqlite"):        true,
+		filepath.Join(root, ".index", "sub", "code.sqlite"): true,
+		filepath.Join(root, ".index2", "code.sqlite"):       false,
 		filepath.Join(root, "code.sqlite"):                  false,
 		filepath.Join(realTemp(t), "code.sqlite"):           false,
 	} {
 		if got := InWorkspaceDir(root, db); got != want {
 			t.Errorf("InWorkspaceDir(%s) = %v, want %v", db, got, want)
 		}
+	}
+}
+
+func TestFindIndexedSeesDefaultAndLegacyName(t *testing.T) {
+	for _, name := range []string{DefaultDBName, LegacyDBName} {
+		base := realTemp(t)
+		sub := filepath.Join(base, "a", "sub")
+		os.MkdirAll(sub, 0o755)
+		os.MkdirAll(filepath.Join(base, "a", DirName), 0o700)
+		os.WriteFile(filepath.Join(base, "a", DirName, name), nil, 0o600)
+		if got := FindIndexed(sub); got != filepath.Join(base, "a") {
+			t.Errorf("%s: FindIndexed = %s", name, got)
+		}
+	}
+}
+
+func TestOldWrittenDefaultCountsAsDefault(t *testing.T) {
+	root := realTemp(t)
+	if got := DBPath(root, "/h", "{root}/.Wammy/code.sqlite", noenv); got != filepath.Join(root, DirName, DefaultDBName) {
+		t.Errorf("old default pinned = %s", got)
+	}
+	if got := DBPath(root, "/h", "{root}/.index/mine.sqlite", noenv); got != filepath.Join(root, DirName, "mine.sqlite") {
+		t.Errorf("custom = %s", got)
+	}
+}
+
+func TestFindIndexedSeesLegacyDir(t *testing.T) {
+	base := realTemp(t)
+	sub := filepath.Join(base, "a", "sub")
+	os.MkdirAll(sub, 0o755)
+	os.MkdirAll(filepath.Join(base, "a", LegacyDirName), 0o700)
+	os.WriteFile(filepath.Join(base, "a", LegacyDirName, LegacyDBName), nil, 0o600)
+	if got := FindIndexed(sub); got != filepath.Join(base, "a") {
+		t.Errorf("FindIndexed = %s", got)
 	}
 }

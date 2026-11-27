@@ -12,8 +12,19 @@ import (
 	"github.com/wamra/code-index/internal/workspace"
 )
 
-// RepoPath is the per-repo override file: <root>/.Wammy/config.json.
-func RepoPath(root string) string { return filepath.Join(root, ".Wammy", "config.json") }
+// RepoPath is the per-repo override file: <root>/.index/config.json.
+func RepoPath(root string) string {
+	p := filepath.Join(root, ".index", "config.json")
+	if _, err := os.Stat(p); err != nil {
+		// not migrated yet (workspace.LegacyDirName): read the old file
+		if old := filepath.Join(root, ".Wammy", "config.json"); fileExists(old) {
+			return old
+		}
+	}
+	return p
+}
+
+func fileExists(p string) bool { fi, err := os.Stat(p); return err == nil && fi.Mode().IsRegular() }
 
 // layer is one config source, in merge order. trusted says it may define
 // commands and choose provider endpoints.
@@ -26,7 +37,7 @@ type layer struct {
 
 // LoadLayered merges, in this order: the built-in defaults, the top level of the
 // central file (path central), its repos entry for the repo at root, the repo's
-// own <root>/.Wammy/config.json, and the environment. All of them are Config
+// own <root>/.index/config.json, and the environment. All of them are Config
 // files of the same schema; any may be missing. The merge is section by section:
 // "languages" per language key, "extractors" per extractor name (an entry
 // replaces a built-in or earlier entry of the same name as a whole), "embed",
@@ -40,7 +51,7 @@ type layer struct {
 // extractors, language command/args/env, embed and summarize are dropped, each
 // with a note. Its paths.db is kept only when it is a bare file name
 // (workspace.IsBareName: "myindex.sqlite", no separator, no "~", no "{root}"), which
-// can only name a file inside <root>/.Wammy/; any other value is dropped with a note. For a language that exists in an earlier layer its fields overlay
+// can only name a file inside <root>/.index/; any other value is dropped with a note. For a language that exists in an earlier layer its fields overlay
 // that entry field by field. repos and trust_repo_config in the repo's file are
 // always ignored (with a note). Repos entries match by canonical path.
 //
@@ -301,21 +312,21 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 	}
 	const cmds = "a repo file cannot define commands unless trusted"
 	const dest = "a repo file cannot choose where source is sent unless trusted"
-	const where = `a repo file may only name the database with a bare file name such as "myindex.sqlite", which is kept in .Wammy/; a path needs trust`
+	const where = `a repo file may only name the database with a bare file name such as "myindex.sqlite", which is kept in .index/; a path needs trust`
 	out := l
 	out.sections = map[string]bool{}
 	for k, v := range l.sections {
 		out.sections[k] = v
 	}
 	if l.sections["paths"] {
-		// a bare file name can only land inside <root>/.Wammy/; it is kept unless
-		// .Wammy itself is a symlink (then it could land anywhere)
+		// a bare file name can only land inside <root>/.index/; it is kept unless
+		// .index itself is a symlink (then it could land anywhere)
 		switch name := l.cfg.Paths.DB; {
 		case !workspace.IsBareName(name) || workspace.CheckDBName(name) != nil:
 			drop("paths.db "+strconv.Quote(name), where)
 			out.sections["paths"], out.cfg.Paths = false, Paths{}
 		case isSymlink(filepath.Dir(l.source)):
-			drop("paths.db "+strconv.Quote(name), "the .Wammy directory of this repo is a symbolic link, so the name could place the database anywhere")
+			drop("paths.db "+strconv.Quote(name), "the .index directory of this repo is a symbolic link, so the name could place the database anywhere")
 			out.sections["paths"], out.cfg.Paths = false, Paths{}
 		}
 	}

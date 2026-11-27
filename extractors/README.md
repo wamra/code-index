@@ -522,7 +522,7 @@ each of `command_fallbacks` in order; none found means unavailable.
 
 An extractor is a command that `index` and `sweep` run in the repository, and a
 `version_argv` runs on every index run, even when nothing changed, to compute the
-cache key. So `<repo>/.Wammy/config.json`, which can arrive with a clone, cannot
+cache key. So `<repo>/.index/config.json`, which can arrive with a clone, cannot
 define them unless the central file trusts the repo: the repo file is read through
 an allowlist (language extensions, extractor names, `index`; no `extractors`, no
 language `command`/`args`/`env`, no `embed` or `summarize`) unless the matching

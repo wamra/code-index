@@ -73,7 +73,7 @@ func setupOpts(t *testing.T, embedURL, fakeOpts string) env {
 		return os.WriteFile(filepath.Join(e.root, rel), b, 0o644)
 	})
 	e.root, _ = filepath.EvalSymlinks(e.root)
-	e.dbPath = filepath.Join(e.root, ".Wammy", "code.sqlite")
+	e.dbPath = filepath.Join(e.root, ".index", "code.db")
 	cfg := map[string]any{
 		"languages": map[string]any{
 			"powershell": map[string]any{
@@ -334,23 +334,23 @@ func TestPerRepoDatabaseInGitRepo(t *testing.T) {
 	// index from a subdirectory: the root is the directory with .git
 	t.Chdir(filepath.Join(e.root, "Widgets"))
 	out := mustOK(t, "index", "--quiet")
-	if !strings.Contains(out, "added .Wammy/ to ") || !strings.Contains(out, "5 file(s) of configured languages; indexed 5") {
+	if !strings.Contains(out, "added .index/ to ") || !strings.Contains(out, "5 file(s) of configured languages; indexed 5") {
 		t.Fatalf("index output: %s", out)
 	}
 	if _, err := os.Stat(e.dbPath); err != nil {
-		t.Fatalf("database not at <root>/.Wammy/code.sqlite: %v", err)
+		t.Fatalf("database not at <root>/.index/code.sqlite: %v", err)
 	}
-	if fi, _ := os.Stat(filepath.Join(e.root, ".Wammy")); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
-		t.Errorf(".Wammy mode = %v, want 0700", fi.Mode().Perm())
+	if fi, _ := os.Stat(filepath.Join(e.root, ".index")); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
+		t.Errorf(".index mode = %v, want 0700", fi.Mode().Perm())
 	}
-	entries, _ := os.ReadDir(filepath.Join(e.root, ".Wammy"))
+	entries, _ := os.ReadDir(filepath.Join(e.root, ".index"))
 	for _, en := range entries {
 		if strings.HasSuffix(en.Name(), "-wal") || strings.HasSuffix(en.Name(), "-shm") {
 			t.Errorf("%s left behind after the command exited", en.Name())
 		}
 	}
-	if st := gitRun(t, e.root, "status", "--short"); strings.Contains(st, ".Wammy") {
-		t.Errorf("git status lists .Wammy:\n%s", st)
+	if st := gitRun(t, e.root, "status", "--short"); strings.Contains(st, ".index") {
+		t.Errorf("git status lists .index:\n%s", st)
 	}
 	if after, _ := os.ReadFile(filepath.Join(e.root, ".gitignore")); string(after) != string(gitignoreBefore) {
 		t.Error(".gitignore was modified")
@@ -366,7 +366,7 @@ func TestPerRepoDatabaseInGitRepo(t *testing.T) {
 	if out := mustOK(t, "search", "Get-Widget"); !strings.Contains(out, "function Get-Widget  Widgets/Widgets.psm1:6") {
 		t.Errorf("search from subdirectory:\n%s", out)
 	}
-	if out := mustOK(t, "doctor"); !strings.Contains(out, "ok    git-ignore     .Wammy/ is ignored by git") || !strings.Contains(out, e.dbPath) {
+	if out := mustOK(t, "doctor"); !strings.Contains(out, "ok    git-ignore     .index/ is ignored by git") || !strings.Contains(out, e.dbPath) {
 		t.Errorf("doctor:\n%s", out)
 	}
 	// the index never contains its own directory
@@ -390,8 +390,8 @@ func trustRepo(t *testing.T, e env) {
 
 func TestRepoConfigOverride(t *testing.T) {
 	e := setup(t, "")
-	os.MkdirAll(filepath.Join(e.root, ".Wammy"), 0o700)
-	repoCfg := filepath.Join(e.root, ".Wammy", "config.json")
+	os.MkdirAll(filepath.Join(e.root, ".index"), 0o700)
+	repoCfg := filepath.Join(e.root, ".index", "config.json")
 	os.WriteFile(repoCfg, []byte(`{"embed":{"provider":"ollama","model":"repo-model","enabled":false},"index":{"max_file_size":5}}`), 0o644)
 	type effective struct {
 		Sources map[string]string `json:"_sources"`

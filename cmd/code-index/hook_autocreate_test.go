@@ -77,7 +77,7 @@ func changed(before, after map[string]string) []string {
 
 func TestAutoCreateBuildsTheFirstIndexAndTouchesOnlyTheExcludeFile(t *testing.T) {
 	e := gitEnv(t)
-	srcBefore := snapshot(t, e.root, ".git", ".Wammy")
+	srcBefore := snapshot(t, e.root, ".git", ".index")
 	gitBefore := snapshot(t, filepath.Join(e.root, ".git"))
 	code, out, errw, _ := reexec(t, "", "index", "--hook", "--status")
 	if code != 0 || !strings.Contains(out, "building the first index") || !strings.Contains(out, "indexed 5 file(s)") {
@@ -86,14 +86,14 @@ func TestAutoCreateBuildsTheFirstIndexAndTouchesOnlyTheExcludeFile(t *testing.T)
 	if !exists(e.dbPath) || !isIndexed(t, "Get-Widget") {
 		t.Fatal("the first automatic run did not create a usable index")
 	}
-	if d := changed(srcBefore, snapshot(t, e.root, ".git", ".Wammy")); len(d) != 0 {
-		t.Errorf("files outside .git and .Wammy changed: %v", d)
+	if d := changed(srcBefore, snapshot(t, e.root, ".git", ".index")); len(d) != 0 {
+		t.Errorf("files outside .git and .index changed: %v", d)
 	}
 	if d := changed(gitBefore, snapshot(t, filepath.Join(e.root, ".git"))); strings.Join(d, ",") != "info/exclude" {
 		t.Errorf("inside .git only info/exclude may change, got %v", d)
 	}
-	if st := gitRun(t, e.root, "status", "--short"); strings.Contains(st, ".Wammy") {
-		t.Errorf("git status lists .Wammy:\n%s", st)
+	if st := gitRun(t, e.root, "status", "--short"); strings.Contains(st, ".index") {
+		t.Errorf("git status lists .index:\n%s", st)
 	}
 	// a second call is a quiet no-op
 	code, out, _, _ = reexec(t, "", "index", "--hook", "--status")
@@ -115,7 +115,7 @@ func TestAutoCreateGuardRails(t *testing.T) {
 		if !strings.Contains(string(b), "skipped") || !strings.Contains(string(b), wantReason) {
 			t.Errorf("want a skip mentioning %q, got %q", wantReason, b)
 		}
-		if exists(filepath.Join(root, ".Wammy")) || exists(e2db(root)) {
+		if exists(filepath.Join(root, ".index")) || exists(e2db(root)) {
 			t.Error("an index directory was created")
 		}
 	}
@@ -168,7 +168,7 @@ func TestAutoCreateGuardRails(t *testing.T) {
 }
 
 // e2db is the default database path for root (a guard against a created index in the repo).
-func e2db(root string) string { return filepath.Join(root, ".Wammy", "code.sqlite") }
+func e2db(root string) string { return filepath.Join(root, ".index", "code.db") }
 
 func TestAutoCreateDeadlineLeavesAUsableIndexTheNextRunCompletes(t *testing.T) {
 	e := gitEnv(t)
@@ -290,7 +290,7 @@ func TestHookProbe(t *testing.T) {
 	if s, _ := probe(t, e.root); s != "will_index" {
 		t.Errorf("fresh repo with candidates: %q", s)
 	}
-	if exists(filepath.Join(e.root, ".Wammy")) {
+	if exists(filepath.Join(e.root, ".index")) {
 		t.Fatal("a probe created the index directory")
 	}
 	mustOK(t, "index", e.root, "--quiet")
@@ -413,7 +413,7 @@ func TestAutoCreateWithPathsDBOutsideTheRepoLeavesTheRepoUntouched(t *testing.T)
 	if code != 0 || !strings.Contains(out, "indexed 5 file(s)") || !exists(db) {
 		t.Fatalf("%d %q %q", code, out, errw)
 	}
-	if d := changed(before, snapshot(t, e.root)); len(d) != 0 || exists(filepath.Join(e.root, ".Wammy")) {
+	if d := changed(before, snapshot(t, e.root)); len(d) != 0 || exists(filepath.Join(e.root, ".index")) {
 		t.Errorf("the repo changed although the database is elsewhere: %v", d)
 	}
 }

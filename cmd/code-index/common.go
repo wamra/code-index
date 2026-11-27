@@ -46,7 +46,7 @@ func cwdRoot() string {
 
 // loadConfig returns the effective (resolved, validated) configuration for the
 // repo at root: the central file, its repos entry for root and
-// <root>/.Wammy/config.json merged (config.LoadLayered). The notes say what the
+// <root>/.index/config.json merged (config.LoadLayered). The notes say what the
 // trust rule ignored; callers that print them use printNotes.
 func loadConfig(root string) (config.Config, config.Sources, []string, error) {
 	c, src, notes, err := config.LoadLayeredDiscover(configPath(), root, os.Getenv, discovery())
@@ -85,7 +85,7 @@ func newEmbedder(cfg config.Config, st *store.Store) (provider.Embedder, error) 
 
 // dbFor is the index database of the repo at root: CODE_INDEX_DB, else paths.db
 // of the layered config (so a repo file's paths count only when the repo is
-// trusted, or when it is a bare file name), else <root>/.Wammy/code.sqlite. Only
+// trusted, or when it is a bare file name), else <root>/.index/code.db. Only
 // the files are read, not validated, so a mistake elsewhere in the config cannot
 // move the database; a file that is not valid JSON is an error, and so is a
 // paths.db bare name that cannot be a file name. When the configured database

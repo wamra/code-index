@@ -37,7 +37,7 @@ func TestHasCandidate(t *testing.T) {
 	put(t, root, "gen/x.go", "package x")            // ignored by .gitignore
 	put(t, root, ".gitignore", "gen/\n")
 	put(t, root, ".git/hooks/h.go", "package h")          // .git is never walked
-	put(t, root, ".Wammy/x.go", "package w")              // neither is the index dir
+	put(t, root, ".index/x.go", "package w")              // neither is the index dir
 	put(t, root, "big/big.go", string(make([]byte, 500))) // over max_file_size
 	if HasCandidate(root, cfg, 0) {
 		t.Error("only ignored, skipped and oversized files, yet a candidate was found")

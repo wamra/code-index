@@ -259,7 +259,7 @@ A language lists its `extensions` and the **extractors** that serve it, and the
       "symbols": true
     }
   },
-  "paths": { "db": "{root}/.Wammy/code.sqlite" },
+  "paths": { "db": "{root}/.index/code.db" },
   "search": { "default_k": 10, "rrf_k": 60, "candidate_multiplier": 3, "min_candidates": 30,
               "path_filter_multiplier": 5, "path_filter_max": 1000, "embed_timeout_ms": 3000, "max_terms": 24 },
   "embed": { "provider": "ollama", "model": "embeddinggemma", "enabled": true },
@@ -311,9 +311,9 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
   | `max_input_chars` | `8000` | the input of one item (header plus source) is cut to this, keeping the first three quarters and the last quarter |
   | `max_items_per_run` | `0` (no limit) | model calls in one run; `--limit` can only lower it |
   | `max_items_per_day` | `0` = `2000` for a hosted provider, unlimited for a local one; negative = unlimited | model calls per UTC day, counted in the index across all runs |
-- `paths.db`: the index database (default `{root}/.Wammy/code.sqlite`). A **bare name**
+- `paths.db`: the index database (default `{root}/.index/code.db`). A **bare name**
   (no `/` or `\`, not `~`, no `{root}`: `"myindex.sqlite"`) is a file inside the repo's
-  `.Wammy/` directory (`<root>/.Wammy/myindex.sqlite`). Anything else is a **path**: `~` is the
+  `.index/` directory (`<root>/.index/myindex.sqlite`). Anything else is a **path**: `~` is the
   home directory, `{root}` the repo root (the placeholder the extractor `argv` uses), and a
   relative value is relative to the repo root. A bare name must be a usable file name on every
   platform (not empty, `.` or `..`, none of `< > : " | ? *` or control characters, not ending in a
@@ -362,7 +362,7 @@ places are read, each decoded as the same `config` shape:
 1. the top level of the central file (`~/.config/code-index/config.json`, or
    `CODE_INDEX_CONFIG`);
 2. a `repos` entry of the central file, keyed by the repo root path;
-3. `<repo>/.Wammy/config.json`.
+3. `<repo>/.index/config.json`.
 
 Merge order: built-in defaults, central top level, the matching `repos` entry,
 the repo's own file, environment. Each step merges section by section:
@@ -398,7 +398,7 @@ a path, or `<central path>#repos.<key>`) and `_repo_config`, which says whether 
 repo's own file is trusted. Notes about ignored keys go to stderr (`index`,
 `sweep` and `config`).
 
-**Trust.** `<repo>/.Wammy/config.json` can arrive with a clone, so it may not make
+**Trust.** `<repo>/.index/config.json` can arrive with a clone, so it may not make
 `index` and `sweep` run commands or send source to a host it picked (a
 `version_argv` runs on every index run, even when nothing changed). Unless the
 matching central `repos` entry sets `trust_repo_config: true`, the repo's file is
@@ -415,8 +415,8 @@ read through an allowlist:
   `auto_debounce_ms`, `auto_deadline_s`, `ignore` and `max_file_size` stay allowed),
   and `paths.db` unless it is a bare file name (a repo file cannot choose where the index
   is written unless trusted: a path could point the database at any file you can write; a
-  bare name such as `"myindex.sqlite"` can only name a file inside `.Wammy/`, so it is kept,
-  as long as `.Wammy` is not a symbolic link; see
+  bare name such as `"myindex.sqlite"` can only name a file inside `.index/`, so it is kept,
+  as long as `.index` is not a symbolic link; see
   [Renaming or moving the database](#renaming-or-moving-the-database)).
 
 A name left pointing at an extractor defined nowhere is a validation error that
@@ -431,14 +431,14 @@ so trust only repositories you have read (see `extractors/README.md`, section 4)
 The setting is `paths.db`. Pick where it goes:
 
 - **Central file, all repos** (`~/.config/code-index/config.json`): `"paths": {"db": "myindex.sqlite"}`.
-  A bare name is a file in each repo's own `.Wammy/` directory, so every repo gets its
-  `<repo>/.Wammy/myindex.sqlite`. A path with a separator is relative to the repo root
-  (`"cache/idx.sqlite"`, `".Wammy/other.sqlite"`), or absolute / `~/...` / `{root}/...`. An absolute
+  A bare name is a file in each repo's own `.index/` directory, so every repo gets its
+  `<repo>/.index/myindex.sqlite`. A path with a separator is relative to the repo root
+  (`"cache/idx.sqlite"`, `".index/other.sqlite"`), or absolute / `~/...` / `{root}/...`. An absolute
   path in the top level is the same file for every repo, so give one repo its own entry instead.
 - **One repo from the central file**: `"repos": {"/abs/path/to/repo": {"paths": {"db": "..."}}}` (same
   rules; a `repos` entry replaces the top level's `paths`).
-- **The repo's own `.Wammy/config.json`**: `"paths": {"db": "myindex.sqlite"}` works with no trust
-  entry, **for a bare name only** (it can only land inside `.Wammy/`). A path, `~`, `{root}` or an
+- **The repo's own `.index/config.json`**: `"paths": {"db": "myindex.sqlite"}` works with no trust
+  entry, **for a bare name only** (it can only land inside `.index/`). A path, `~`, `{root}` or an
   absolute value is ignored with a note unless the repo is trusted
   (`repos."<root>".trust_repo_config: true` in the central file). The note appears on stderr, in
   `stats --brief` and `doctor`, in the probe and the automatic-run status of the mod, and in front of
@@ -447,7 +447,7 @@ The setting is `paths.db`. Pick where it goes:
   path, never as a name (`CODE_INDEX_DB=x.sqlite` is `./x.sqlite`, relative to the working directory).
 
 What happens to an existing index: when `paths.db` points at a database that does not exist and the
-repo has one at the default `<root>/.Wammy/code.sqlite`, the first command that opens the index
+repo has one at the default `<root>/.index/code.db`, the first command that opens the index
 (`search`, `stats`, `index`, the automatic run, ...) moves it there, once, with a note, so its symbols,
 call graph, vectors and summaries survive. It checkpoints the WAL and takes the run locks first, moves
 `-wal`/`-shm` along if present, and creates the target directory. It refuses, leaves everything
@@ -462,12 +462,12 @@ To see the effective path: `code-index config` and read `_db` (and `_sources.pat
 it came from).
 
 Behaviour change from v0.4.0: before, `"paths": {"db": "myindex.sqlite"}` meant `<repo root>/myindex.sqlite`
-(untracked files in `git status`). It now means `<root>/.Wammy/myindex.sqlite`; write `"./myindex.sqlite"`
+(untracked files in `git status`). It now means `<root>/.index/myindex.sqlite`; write `"./myindex.sqlite"`
 for the old place.
 
 ## Where the index lives
 
-Each repo has its own database, by default at `<repo>/.Wammy/code.sqlite` (`paths.db`
+Each repo has its own database, by default at `<repo>/.index/code.db` (releases up to v0.5.0 used `.Wammy/code.sqlite`; the first command that opens such a repo renames the directory to `.index` and the file to `code.db`, once, with config.json and the side files; a `paths.db` path inside `.Wammy/` keeps that directory as it is) (`paths.db`
 moves it, see Configuration). The repo root is
 the nearest ancestor of the target directory (the `PATH` argument, else the
 working directory) that contains `.git` (a directory, or a file in worktrees
@@ -476,22 +476,22 @@ finds the database by walking up from the working directory, so `search` works
 from any subdirectory. `CODE_INDEX_DB` overrides the location.
 
 Known limit: outside a git repo, the root of a directory is found by looking for
-an existing `.Wammy/code.sqlite`. With `paths.db` (a bare name included) or `CODE_INDEX_DB` pointing
+an existing `.index/code.db`. With `paths.db` (a bare name included) or `CODE_INDEX_DB` pointing
 elsewhere that marker does not exist, so from a subdirectory of a non-git
 workspace the subdirectory itself becomes the root. Run `index` and the other
 commands from the workspace directory there (a git repo is not affected).
 
-- `.Wammy/` is created with mode 0700 and never indexed.
-- In a git repo, `index` appends `.Wammy/` to the repo's `info/exclude` (the
+- `.index/` is created with mode 0700 and never indexed.
+- In a git repo, `index` appends `.index/` to the repo's `info/exclude` (the
   real git dir, also for worktrees) unless git already ignores it, and prints a
-  line when it does, when the database lives under `.Wammy/`. A database elsewhere
+  line when it does, when the database lives under `.index/`. A database elsewhere
   inside the repo (`paths.db` such as `cache/idx.sqlite`) gets its own entries instead:
   the database file, its `-wal` and `-shm`, and the lock and state files next to it
   (`index.lock`, `auto.lock`, `auto.json`, `embed.lock`, `summarize.lock`), anchored at the
   repo root, so `git status` stays clean. A database outside the repo needs nothing.
   Only `.git/info/exclude` is written, once (entries git already ignores are not
   repeated), and `.gitignore` is never edited. `doctor` reports whether the database is ignored.
-- The WAL is checkpointed on exit, so `.Wammy` holds the database file alone
+- The WAL is checkpointed on exit, so `.index` holds the database file alone
   (plus `-wal`/`-shm` while a command runs) and a cloud-synced repo is safe.
   Lock files (`index.lock`, `embed.lock`, `summarize.lock`) and the automatic-run files (`auto.lock`, `auto.json`) sit next to the database wherever it is. The wasm compile cache lives in the user cache
   directory (`code-index/wazero`), not in the repo.
@@ -568,7 +568,7 @@ directory and runs nothing (the plugin uses it to decide whether to tell the mod
 `index.auto_create` is on, at least one language is configured or discovered, the repo root contains `.git`
 and is not the home directory or a filesystem root, and a bounded walk (the indexer's ignore rules,
 stops at the first hit, gives up after 20000 entries) finds a file of a configured language. It then makes the
-database directory (nothing else in the repo), appends `.Wammy/` to `.git/info/exclude` like a manual
+database directory (nothing else in the repo), appends `.index/` to `.git/info/exclude` like a manual
 `index`, and runs under the same lock, debounce and `auto_deadline_s`. An interrupted first run leaves a database that opens and
 the next run completes it. It never embeds or summarizes unless `auto_embed` / `auto_summarize` are on.
 A language server then runs on the repo's files, as it already did for refreshes.

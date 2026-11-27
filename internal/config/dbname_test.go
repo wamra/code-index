@@ -17,7 +17,7 @@ func repoDB(db string) string {
 }
 
 // An untrusted repo file may choose the database NAME (it can only land in
-// <root>/.Wammy/), and nothing else about where it lives.
+// <root>/.index/), and nothing else about where it lives.
 func TestUntrustedRepoFileMayNameTheDatabase(t *testing.T) {
 	cp, root := layeredSetup(t, `{}`, repoDB("mine.sqlite"))
 	c, src, notes, err := LoadLayered(cp, root, env(nil))
@@ -27,7 +27,7 @@ func TestUntrustedRepoFileMayNameTheDatabase(t *testing.T) {
 	if c.Paths.DB != "mine.sqlite" || src["paths"] != RepoPath(root) {
 		t.Errorf("a bare name must apply: %+v %v", c.Paths, src)
 	}
-	if got := workspace.DBPath(root, "/h", c.Paths.DB, func(string) string { return "" }); got != filepath.Join(root, ".Wammy", "mine.sqlite") {
+	if got := workspace.DBPath(root, "/h", c.Paths.DB, func(string) string { return "" }); got != filepath.Join(root, ".index", "mine.sqlite") {
 		t.Errorf("DBPath = %s", got)
 	}
 }
@@ -35,7 +35,7 @@ func TestUntrustedRepoFileMayNameTheDatabase(t *testing.T) {
 func TestUntrustedRepoFileCannotMoveTheDatabaseOutOfWammy(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "x.sqlite")
 	attempts := []string{
-		"../x", "a/../../x", "../../x.sqlite", "./x.sqlite", "sub/x.sqlite", ".Wammy/x.sqlite",
+		"../x", "a/../../x", "../../x.sqlite", "./x.sqlite", "sub/x.sqlite", ".index/x.sqlite",
 		outside, "/etc/x.sqlite", "~", "~/x.sqlite", "~/../x", "{root}/../x", "{root}/x.sqlite", "{root}",
 		`..\x`, `a\x.sqlite`, `\x`, `C:\x.sqlite`, "C:x.sqlite", "..", ".", "", "a:b", "x*.sqlite", "NUL", "x.sqlite ", "x.",
 	}
@@ -60,7 +60,7 @@ func TestUntrustedRepoFileCannotMoveTheDatabaseOutOfWammy(t *testing.T) {
 	for _, v := range []string{"../x", `a\x`} {
 		cp, root := layeredSetup(t, `{}`, repoDB(v))
 		c, _, _, _ := LoadLayered(cp, root, env(nil))
-		if got := workspace.DBPath(root, "/h", c.Resolved().Paths.DB, func(string) string { return "" }); got != filepath.Join(root, ".Wammy", "code.sqlite") {
+		if got := workspace.DBPath(root, "/h", c.Resolved().Paths.DB, func(string) string { return "" }); got != filepath.Join(root, ".index", "code.db") {
 			t.Errorf("%q: database at %s", v, got)
 		}
 	}
@@ -71,7 +71,7 @@ func TestUntrustedBareNameIsDroppedWhenWammyIsASymlink(t *testing.T) {
 		t.Skip("symlinks need privileges on Windows")
 	}
 	root, elsewhere := t.TempDir(), t.TempDir()
-	if err := os.Symlink(elsewhere, filepath.Join(root, ".Wammy")); err != nil {
+	if err := os.Symlink(elsewhere, filepath.Join(root, ".index")); err != nil {
 		t.Skip(err)
 	}
 	if err := os.WriteFile(filepath.Join(elsewhere, "config.json"), []byte(repoDB("mine.sqlite")), 0o644); err != nil {

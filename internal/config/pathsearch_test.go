@@ -9,7 +9,7 @@ import (
 
 func TestPathsAndSearchDefaults(t *testing.T) {
 	r := Config{}.Resolved()
-	if r.Paths.DB != DefaultDB || DefaultDB != "{root}/.Wammy/code.sqlite" {
+	if r.Paths.DB != DefaultDB || DefaultDB != "{root}/.index/code.db" {
 		t.Errorf("paths.db default = %q", r.Paths.DB)
 	}
 	want := SearchConfig{DefaultK: 10, RRFK: 60, CandidateMultiplier: 3, MinCandidates: 30, PathFilterMultiplier: 5, PathFilterMax: 1000, EmbedTimeoutMS: 3000, MaxTerms: 24}
@@ -82,7 +82,7 @@ func TestUntrustedRepoFileKeepsSearchDropsPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	fix := `define it in ` + cp + ` under repos."` + root + `", or set repos."` + root + `".trust_repo_config to true`
-	want := r + ": ignored paths.db " + strconv.Quote(root+"/elsewhere.sqlite") + " (a repo file may only name the database with a bare file name such as \"myindex.sqlite\", which is kept in .Wammy/; a path needs trust); " + fix
+	want := r + ": ignored paths.db " + strconv.Quote(root+"/elsewhere.sqlite") + " (a repo file may only name the database with a bare file name such as \"myindex.sqlite\", which is kept in .index/; a path needs trust); " + fix
 	if len(notes) != 1 || notes[0] != want {
 		t.Errorf("notes = %q\nwant %q", notes, want)
 	}

@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// An extractor defined by <repo>/.Wammy/config.json must not run (neither its
+// An extractor defined by <repo>/.index/config.json must not run (neither its
 // version_argv nor its argv) until the central file trusts the repo.
 func TestUntrustedRepoExtractorIsNotExecuted(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -19,7 +19,7 @@ func TestUntrustedRepoExtractorIsNotExecuted(t *testing.T) {
 	}
 	tmp := t.TempDir()
 	root := filepath.Join(tmp, "repo")
-	os.MkdirAll(filepath.Join(root, ".Wammy"), 0o700)
+	os.MkdirAll(filepath.Join(root, ".index"), 0o700)
 	os.WriteFile(filepath.Join(root, "a.gb"), []byte("one\n"), 0o644)
 	realRoot, _ := filepath.EvalSymlinks(root) // the central key stays the symlinked spelling
 	marker := filepath.Join(tmp, "marker")
@@ -30,7 +30,7 @@ func TestUntrustedRepoExtractorIsNotExecuted(t *testing.T) {
 		"extractors": map[string]any{"ext": map[string]any{"type": "exec", "symbols": true,
 			"argv": []string{script, "argv", "{listFile}"}, "version_argv": []string{script, "version"}}},
 	})
-	os.WriteFile(filepath.Join(root, ".Wammy", "config.json"), repoCfg, 0o644)
+	os.WriteFile(filepath.Join(root, ".index", "config.json"), repoCfg, 0o644)
 	central := filepath.Join(tmp, "config.json")
 	writeCentral := func(trusted bool) {
 		b, _ := json.Marshal(map[string]any{"repos": map[string]any{root: map[string]any{"trust_repo_config": trusted}}})
