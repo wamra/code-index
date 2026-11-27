@@ -486,3 +486,223 @@ test('/code status and /code path run the matching subcommands', async ($, on) =
   await $.command.run({ command: 'code', args: 'path Main Get-Widget' } as never)
   expect(seen).toEqual([['stats', '--brief'], ['path', '--', 'Main', 'Get-Widget']])
 })
+
+// The guidance section. The probe is `index --hook --probe`, run through process.run at session start.
+type Section = { id: string; text: string; scope: 'shared' | 'session' }
+function guidanceKit(on: (...a: never[]) => unknown, probe: { stdout?: string; code?: number } | 'throw', calls?: (readonly string[])[]) {
+  const o2 = on as unknown as (name: string, fn: unknown) => unknown
+  o2('process.run', (_: unknown, e: { argv: readonly string[] }) => {
+    calls?.push(e.argv)
+    if (probe === 'throw') throw new Error('boom')
+    return OK_RESULT(probe.stdout ?? '', probe.code ?? 0)
+  })
+  o2('process.spawn', async function* () {
+    return { value: { code: 0, signal: null } }
+  })
+  o2('ui.status', () => ({ value: undefined }))
+  o2('clock.after', () => ({ value: undefined }))
+  o2('tool.register', () => ({ value: { tool: 'x' } }))
+  o2('command.register', () => ({ value: { command: 'code' } }))
+  o2('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  o2('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'base', scope: 'shared' }] satisfies Section[] }))
+}
+const OK_RESULT = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+const MODEL = { model: 'test-model', promptModel: 'test-model', outputStyle: null, tools: [] as string[], traits: [] as never[], surfaces: [] as never[] }
+type Composer = { prompt: { compose: (a?: object) => Promise<{ sections: readonly Section[] }> } }
+const ids = async ($: Composer, args: object = {}) => (await $.prompt.compose({ ...MODEL, ...args })).sections.map((s) => s.id)
+
+test('the guidance section is added when the probe says the repo is indexed', async ($, on) => {
+  const calls: (readonly string[])[] = []
+  guidanceKit(on as never, { stdout: '{"state":"indexed","root":"/work/repo"}\n' }, calls)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  expect(await ids($ as never)).toEqual(['intro', 'code-index-search:guidance'])
+  const sec = (await $.prompt.compose(MODEL)).sections.find((s) => s.id === 'code-index-search:guidance') as Section
+  expect(sec.scope).toBe('session')
+  expect(sec.text).toContain('mcp__code-index-search__search')
+  expect(sec.text).toContain('mcp__code-index-search__impact')
+  expect(sec.text).toContain('Grep and Read')
+  expect(sec.text.split(/\s+/).length).toBeLessThan(90)
+  const probeCall = calls.find((c) => c.includes('--probe'))
+  expect(probeCall?.slice(4)).toEqual(['index', '--hook', '--probe'])
+})
+
+test('the guidance section is added when the repo will be indexed by the automatic run', async ($, on) => {
+  guidanceKit(on as never, { stdout: '{"state":"will_index","root":"/work/repo"}\n' })
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  expect(await ids($ as never)).toContain('code-index-search:guidance')
+})
+
+for (const [name, probe] of [
+  ['none', { stdout: '{"state":"none","reason":"not a git repository"}' }],
+  ['a failing probe', { stdout: '', code: 1 }],
+  ['garbage output', { stdout: 'not json' }],
+  ['a throwing process.run', 'throw'],
+] as const) {
+  test(`no guidance when the probe says ${name}`, async ($, on) => {
+    guidanceKit(on as never, probe)
+    await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+    expect(await ids($ as never)).toEqual(['intro'])
+  })
+}
+
+test('no guidance when the guidance option is off, and the probe is not run', { options: { guidance: false } } as never, async ($, on) => {
+  const calls: (readonly string[])[] = []
+  guidanceKit(on as never, { stdout: '{"state":"indexed"}' }, calls)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  expect(await ids($ as never)).toEqual(['intro'])
+  expect(calls.length).toBe(0)
+  expect(calls.some((c) => c.includes('--probe'))).toBe(false)
+})
+
+test('the probe runs once per session and every prompt reuses the answer', async ($, on) => {
+  const calls: (readonly string[])[] = []
+  guidanceKit(on as never, { stdout: '{"state":"indexed"}' }, calls)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  await ids($ as never)
+  await ids($ as never)
+  await ids($ as never)
+  expect(calls.filter((c) => c.includes('--probe')).length).toBe(1)
+})
+
+test('no guidance in the one-line bare prompt', async ($, on) => {
+  guidanceKit(on as never, { stdout: '{"state":"indexed"}' })
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  expect(await ids($ as never, { traits: ['bare'] })).toEqual(['intro'])
+  expect(await ids($ as never)).toContain('code-index-search:guidance')
+})
+
+test('with auto_index off a repo that only will be indexed gets no guidance, an indexed one does', { options: { auto_index: false } } as never, async ($, on) => {
+  guidanceKit(on as never, { stdout: '{"state":"will_index"}' })
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  expect(await ids($ as never)).toEqual(['intro'])
+})
+
+test('with auto_index off an already indexed repo still gets the guidance', { options: { auto_index: false } } as never, async ($, on) => {
+  guidanceKit(on as never, { stdout: '{"state":"indexed"}' })
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  expect(await ids($ as never)).toContain('code-index-search:guidance')
+})
+
+test('every tool description is short, and the lookup tools say what they replace', async ($, on) => {
+  const registered: { name?: string; description?: string }[] = []
+  on('tool.register', (_, e) => {
+    registered.push(e as never)
+    return { value: { tool: 'x' } }
+  })
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('process.spawn', async function* () {
+    return { value: { code: 0, signal: null } }
+  } as never)
+  on('process.run', () => OK_RESULT('{"state":"none"}'))
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  expect(registered.map((t) => t.name).sort()).toEqual(['callees', 'callers', 'chunks', 'impact', 'path', 'reindex', 'search', 'show', 'status', 'summarize'])
+  for (const t of registered) {
+    const words = (t.description ?? '').split(/\s+/).length
+    expect(words).toBeLessThanOrEqual(62)
+  }
+  for (const n of ['search', 'show', 'callers', 'callees', 'impact', 'path']) {
+    const first = (registered.find((t) => t.name === n)?.description ?? '').split(/[.:] /)[0] ?? ''
+    expect(first).toMatch(/instead of/)
+  }
+})
+
+test('a first index is announced on the status line while it builds and when it is done', async ($, on) => {
+  const k = autoKit(on as never, { stdout: 'code-index: building the first index of /work/repo\ncode-index: indexed 12 file(s), 0 unchanged, 0 deleted, 0 failed (3s)\n' })
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  await settle()
+  expect(k.status).toContain('code-index: building the first index')
+  expect(k.status).toContain('code-index: built the index, indexed 12 files')
+})
+
+// Configuration notes are not hidden: one compact lead line per distinct note, once per session.
+const WITH_STDERR = (stdout: string, stderr: string) => ({ value: { exitCode: 0, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
+const NOTE_A = 'note: /work/repo/.Wammy/config.json: ignored paths.db ".Wammy/x.sqlite" (a repo file may only name the database with a bare file name)'
+const NOTE_B = 'note: paths.db changed: moved the index from /work/repo/.Wammy/code.sqlite to /work/repo/.Wammy/other.sqlite'
+
+test('a note on stderr leads the next tool result once per session and again only when it is a new note', async ($, on) => {
+  let stderr = `${NOTE_A}\n`
+  on('process.run', () => WITH_STDERR(HITS, stderr))
+  on('tool.register', () => ({ value: { tool: 'x' } }))
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('process.spawn', async function* () {
+    return { value: { code: 0, signal: null } }
+  } as never)
+  on('ui.status', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+
+  const text = async (tool: string, extra: object) => String(((await $.tool.call({ tool: `mcp__code-index-search__${tool}`, ...extra })) as { result?: unknown }).result)
+  const first = await text('search', { query: 'widget' })
+  expect(first.split('\n')[0]).toBe('[code-index note: /work/repo/.Wammy/config.json: ignored paths.db ".Wammy/x.sqlite" (a repo file may only name the database with a bare file name)]')
+  expect(first).toContain('function Get-Widget')
+  const second = await text('search', { query: 'widget' })
+  expect(second).not.toContain('code-index note')
+  stderr = `${NOTE_A}\n${NOTE_B}\n`
+  const third = await text('show', { symbol: 'Get-Widget' })
+  expect(third.split('\n')[0]).toContain('moved the index from')
+  expect(third.split('\n')[0]).not.toContain('ignored paths.db')
+  expect(await text('callers', { symbol: 'Get-Widget' })).not.toContain('code-index note')
+})
+
+test('the status tool lists the notes itself and settles them', async ($, on) => {
+  on('process.run', (_, e) =>
+    e.argv[4] === 'stats'
+      ? WITH_STDERR(`workspace:  /work/repo\nnote:       ${NOTE_A.slice(6)}\n`, `${NOTE_A}\n`)
+      : WITH_STDERR(HITS, `${NOTE_A}\n`),
+  )
+  on('tool.register', () => ({ value: { tool: 'x' } }))
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('process.spawn', async function* () {
+    return { value: { code: 0, signal: null } }
+  } as never)
+  on('ui.status', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+
+  const st = String(((await $.tool.call({ tool: 'mcp__code-index-search__status' })) as { result?: unknown }).result)
+  expect(st).toContain('ignored paths.db')
+  expect(st).not.toContain('[code-index note')
+  const after = String(((await $.tool.call({ tool: 'mcp__code-index-search__search', query: 'widget' })) as { result?: unknown }).result)
+  expect(after).not.toContain('code-index note')
+})
+
+test('notes from the probe and from an automatic run reach the model too', async ($, on) => {
+  const calls: (readonly string[])[] = []
+  guidanceKit(on as never, { stdout: `{"state":"indexed","root":"/work/repo","notes":["${NOTE_A.slice(6).replace(/"/g, '\\"')}"]}\n` }, calls)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  await $.prompt.compose(MODEL)
+  const out = String(((await $.tool.call({ tool: 'mcp__code-index-search__search', query: 'widget' })) as { result?: unknown }).result)
+  expect(out.split('\n')[0]).toContain('[code-index note: /work/repo/.Wammy/config.json: ignored paths.db')
+  const again = String(((await $.tool.call({ tool: 'mcp__code-index-search__search', query: 'widget' })) as { result?: unknown }).result)
+  expect(again).not.toContain('code-index note')
+})
+
+test('an automatic run that prints a note says so on the status line and hands the note to the next tool result', async ($, on) => {
+  const k = autoKit(on as never, { stdout: `code-index: note: ${NOTE_A.slice(6)}\ncode-index: skipped: index.auto is off\n` })
+  on('process.run', () => OK(HITS))
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  await settle()
+  expect(k.status).toContain('code-index: a configuration note needs attention (the status tool shows it)')
+  const out = String(((await $.tool.call({ tool: 'mcp__code-index-search__search', query: 'widget' })) as { result?: unknown }).result)
+  expect(out.split('\n')[0]).toContain('[code-index note: /work/repo/.Wammy/config.json: ignored paths.db')
+})
+
+test('no tool description names the database file', async ($, on) => {
+  const registered: { description?: string }[] = []
+  on('tool.register', (_, e) => {
+    registered.push(e as never)
+    return { value: { tool: 'x' } }
+  })
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('process.spawn', async function* () {
+    return { value: { code: 0, signal: null } }
+  } as never)
+  on('process.run', () => OK_RESULT('{"state":"none"}'))
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  for (const t of registered) {
+    expect(t.description ?? '').not.toContain('code.sqlite')
+    expect(t.description ?? '').not.toContain('.Wammy')
+  }
+})

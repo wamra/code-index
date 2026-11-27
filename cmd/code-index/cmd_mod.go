@@ -220,19 +220,84 @@ func (c claudeRunner) marketplace(dir string) (found, atDir, known bool) {
 	return found, atDir, true
 }
 
-// pluginInstalled reports whether code-index-search@code-index is installed.
-func (c claudeRunner) pluginInstalled() (installed, known bool) {
+// pluginEntry is one installed plugin as `claude plugin list --json` reports it.
+type pluginEntry struct {
+	ID          string
+	Scope       string
+	InstallPath string
+	Enabled     bool // false only when the listing says so
+}
+
+// plugins lists the installed plugins (every scope).
+func (c claudeRunner) plugins() (list []pluginEntry, known bool) {
 	b, err := c.capture("plugin", "list", "--json")
-	var entries []map[string]any
+	var entries []struct {
+		ID          string `json:"id"`
+		Scope       string `json:"scope"`
+		InstallPath string `json:"installPath"`
+		Enabled     *bool  `json:"enabled"`
+	}
 	if err != nil || json.Unmarshal(bytes.TrimSpace(b), &entries) != nil {
-		return false, false
+		return nil, false
 	}
 	for _, e := range entries {
-		if e["id"] == modPluginID {
+		list = append(list, pluginEntry{e.ID, e.Scope, e.InstallPath, e.Enabled == nil || *e.Enabled})
+	}
+	return list, true
+}
+
+// pluginInstalled reports whether code-index-search@code-index is installed.
+func (c claudeRunner) pluginInstalled() (installed, known bool) {
+	list, known := c.plugins()
+	for _, e := range list {
+		if e.ID == modPluginID {
 			return true, true
 		}
 	}
-	return false, true
+	return false, known
+}
+
+// pluginOptions reads a plugin's options from `plugin configure --json`: the
+// effective values (defaults included, as strings) and which options are set.
+func (c claudeRunner) pluginOptions(id string) (inputs map[string]string, set map[string]bool, ok bool) {
+	b, err := c.capture("plugin", "configure", id, "--json")
+	var r struct {
+		Inputs     map[string]string `json:"inputs"`
+		Configured []string          `json:"configured"`
+	}
+	if err != nil || json.Unmarshal(bytes.TrimSpace(b), &r) != nil || r.Inputs == nil {
+		return nil, nil, false
+	}
+	set = map[string]bool{}
+	for _, k := range r.Configured {
+		set[k] = true
+	}
+	return r.Inputs, set, true
+}
+
+// modDirMatches reports whether dir holds exactly the embedded marketplace:
+// every embedded file with the same bytes and nothing else.
+func modDirMatches(dir string) bool {
+	want := map[string]bool{}
+	for _, p := range modFiles() {
+		b, _ := codeindex.Mod.ReadFile(p)
+		got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(p)))
+		if err != nil || !bytes.Equal(got, b) {
+			return false
+		}
+		want[filepath.Clean(filepath.FromSlash(p))] = true
+	}
+	same := true
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if rel, rerr := filepath.Rel(dir, p); rerr != nil || !want[rel] {
+			same = false
+		}
+		return nil
+	})
+	return same
 }
 
 func printCommands(w io.Writer, cmds [][]string) {

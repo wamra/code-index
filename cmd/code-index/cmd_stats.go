@@ -53,7 +53,7 @@ func cmdStats(args []string, out, errw io.Writer) int {
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
-	st, root, err := openExisting()
+	st, root, err := openExisting(errw)
 	if err != nil {
 		return fail(errw, "stats: %v", err)
 	}
@@ -127,7 +127,7 @@ func statsBrief(ctx context.Context, st *store.Store, root string, out io.Writer
 		fmt.Fprintf(out, "failed:     %d file(s) failed to index\n", failed)
 	}
 	fp := ""
-	cfg, _, _, cerr := loadConfig(root)
+	cfg, _, cnotes, cerr := loadConfig(root)
 	if cerr == nil {
 		fp = summarize.Fingerprint(cfg.Summarize)
 	}
@@ -172,6 +172,14 @@ func statsBrief(ctx context.Context, st *store.Store, root string, out io.Writer
 		}
 		fmt.Fprintln(out)
 	}
+	// configuration notes (a setting the trust rule ignored, a bad value): the one place a caller
+	// that drops stderr, such as the Claude Code mod's status tool, still sees them
+	for _, n := range cnotes {
+		fmt.Fprintf(out, "note:       %s\n", n)
+	}
+	if def, ok := orphanedDefault(root, st.Path()); ok {
+		fmt.Fprintf(out, "note:       an older index is left at %s; the configured database is %s\n", def, st.Path())
+	}
 	return 0
 }
 
@@ -189,17 +197,27 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 	}
 	ctx := context.Background()
 
-	cfg, csrc, _, cerr := loadConfig(cwdRoot())
+	cfg, csrc, cnotes, cerr := loadConfig(cwdRoot())
 	if cerr != nil {
 		add("FAIL", "config", "%v", cerr)
 	} else {
 		files := map[string]bool{}
-		for _, f := range csrc {
-			if f != "default" {
+		for k, f := range csrc {
+			if k != "discovery" && k != "discovery_state" && f != "default" && f != config.DiscoveredSource {
 				files[strings.SplitN(f, "#", 2)[0]] = true
 			}
 		}
-		add("ok", "config", "%d language(s); files read: %s", len(cfg.Languages), joinKeys(files))
+		switch csrc["discovery_state"] {
+		case config.DiscoveryDiscovered:
+			add("ok", "config", "%d language(s) discovered on this machine on each run (nothing written; `code-index config init` writes them for editing): %s", len(cfg.Languages), csrc["discovery"])
+		case config.DiscoveryOff:
+			add("WARN", "config", "no language is indexed: %s", csrc["discovery"])
+		default:
+			add("ok", "config", "%d language(s), nothing discovered; files read: %s", len(cfg.Languages), joinKeys(files))
+		}
+	}
+	for _, n := range cnotes {
+		add("WARN", "config note", "%s", n)
 	}
 
 	if *noIndex {
@@ -228,7 +246,7 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 		return printChecks(checks, out)
 	}
 
-	st, root, err := openExisting()
+	st, root, err := openExisting(errw)
 	if err != nil {
 		add("FAIL", "index", "%v", err)
 		return printChecks(checks, out)
@@ -237,8 +255,21 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 	db := st.DB()
 	ver, _ := st.Meta(ctx, "schema_version")
 	add("ok", "index", "%s (schema %s)", st.Path(), ver)
+	if def, ok := orphanedDefault(root, st.Path()); ok {
+		add("WARN", "orphaned database", "%s exists next to the configured database %s: an older index that paths.db no longer points to (its vectors and summaries are not used; delete it, or move it over the configured one after removing that)", def, st.Path())
+	}
 	if !workspace.InWorkspaceDir(root, st.Path()) {
-		add("ok", "git-ignore", "the database is not under %s/ (CODE_INDEX_DB or paths.db), nothing to ignore", workspace.DirName)
+		if workspace.InRepo(root, st.Path()) {
+			if ig, known := workspace.DBIgnored(root, st.Path()); !known {
+				add("ok", "git-ignore", "the database %s is inside the repo; git-ignore status not checked (%s is not a git repo, or git is unavailable)", st.Path(), root)
+			} else if !ig {
+				add("WARN", "git-ignore", "the database %s is inside the repo and git does not ignore it; `code-index index` adds it (and its lock files) to the repo's info/exclude", st.Path())
+			} else {
+				add("ok", "git-ignore", "the database %s is inside the repo and ignored by git", st.Path())
+			}
+		} else {
+			add("ok", "git-ignore", "the database is not inside the repo (CODE_INDEX_DB or paths.db), nothing to ignore")
+		}
 	} else if ig, known := workspace.GitIgnored(root); !known {
 		add("ok", "git-ignore", "%s/ not checked (%s is not a git repo, or git is unavailable)", workspace.DirName, root)
 	} else if ig {

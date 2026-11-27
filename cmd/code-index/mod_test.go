@@ -21,11 +21,14 @@ const fakeClaudeEnv = "CODE_INDEX_FAKE_CLAUDE_DIR"
 type fakeState struct {
 	Marketplaces map[string]string            `json:"marketplaces"` // name -> directory
 	Plugins      map[string]map[string]string `json:"plugins"`      // id -> options
+	Paths        map[string]string            `json:"paths"`        // id -> install path (where the plugin's files are)
+	Scopes       map[string]string            `json:"scopes"`       // id -> scope, "user" when absent
+	Disabled     map[string]bool              `json:"disabled"`     // id -> disabled
 }
 
 func fakeClaudeMain() bool {
 	dir := os.Getenv(fakeClaudeEnv)
-	if dir == "" {
+	if dir == "" || !strings.HasPrefix(filepath.Base(os.Args[0]), "claude") {
 		return false
 	}
 	args := os.Args[1:]
@@ -56,11 +59,31 @@ func fakeClaudeMain() bool {
 		b, _ := json.Marshal(l)
 		os.Stdout.Write(b)
 	case joined == "plugin list --json":
-		var l []map[string]string
+		var l []map[string]any
 		for id := range st.Plugins {
-			l = append(l, map[string]string{"id": id})
+			e := map[string]any{"id": id, "scope": "user", "enabled": !st.Disabled[id]}
+			if sc := st.Scopes[id]; sc != "" {
+				e["scope"] = sc
+			}
+			if p := st.Paths[id]; p != "" {
+				e["installPath"] = p
+			}
+			l = append(l, e)
 		}
 		b, _ := json.Marshal(l)
+		os.Stdout.Write(b)
+	case len(args) == 4 && args[1] == "configure" && args[3] == "--json":
+		opts, ok := st.Plugins[args[2]]
+		if !ok {
+			return die("fake claude: not installed")
+		}
+		inputs := map[string]string{"binary": "", "auto_index": "true", "guidance": "true"} // the real one reports defaults too
+		var set []string
+		for k, v := range opts {
+			inputs[k] = v
+			set = append(set, k)
+		}
+		b, _ := json.Marshal(map[string]any{"pluginId": args[2], "inputs": inputs, "configured": set})
 		os.Stdout.Write(b)
 	case len(args) == 4 && joined[:len("plugin marketplace add")] == "plugin marketplace add":
 		b, err := os.ReadFile(filepath.Join(args[3], ".claude-plugin", "marketplace.json"))
@@ -104,6 +127,12 @@ func fakeClaudeMain() bool {
 			}
 		}
 		st.Plugins[id] = opts
+		if st.Paths == nil {
+			st.Paths = map[string]string{}
+		}
+		if p := filepath.Join(st.Marketplaces[id[strings.Index(id, "@")+1:]], "plugins", id[:strings.Index(id, "@")]); dirExists(p) {
+			st.Paths[id] = p
+		}
 		save()
 	case len(args) == 3 && args[1] == "update":
 		if _, ok := st.Plugins[args[2]]; !ok {
@@ -123,11 +152,12 @@ func fakeClaudeMain() bool {
 			opts[k] = x
 		}
 		save()
-	case len(args) == 3 && args[1] == "uninstall":
+	case len(args) >= 3 && args[1] == "uninstall":
 		if _, ok := st.Plugins[args[2]]; !ok {
 			return die("fake claude: not installed")
 		}
 		delete(st.Plugins, args[2])
+		delete(st.Paths, args[2])
 		save()
 	default:
 		return die("fake claude: unexpected command: " + joined)
@@ -136,10 +166,13 @@ func fakeClaudeMain() bool {
 	return true
 }
 
+func dirExists(p string) bool { st, err := os.Stat(p); return err == nil && st.IsDir() }
+
 type fakeClaude struct {
 	dir  string // state and log
 	home string
 	xdg  string
+	cfg  string // CLAUDE_CONFIG_DIR: settings.json and skills/
 }
 
 // newFakeClaude puts a fake claude alone on PATH and points HOME and
@@ -147,9 +180,9 @@ type fakeClaude struct {
 func newFakeClaude(t *testing.T) *fakeClaude {
 	t.Helper()
 	root := t.TempDir()
-	f := &fakeClaude{dir: filepath.Join(root, "state"), home: filepath.Join(root, "home"), xdg: filepath.Join(root, "xdg")}
+	f := &fakeClaude{dir: filepath.Join(root, "state"), home: filepath.Join(root, "home"), xdg: filepath.Join(root, "xdg"), cfg: filepath.Join(root, "claude")}
 	bin := filepath.Join(root, "bin")
-	for _, d := range []string{f.dir, f.home, f.xdg, bin} {
+	for _, d := range []string{f.dir, f.home, f.xdg, f.cfg, bin} {
 		os.MkdirAll(d, 0o755)
 	}
 	name := "claude"
@@ -174,6 +207,8 @@ func newFakeClaude(t *testing.T) *fakeClaude {
 	t.Setenv("USERPROFILE", f.home)
 	t.Setenv("LOCALAPPDATA", f.xdg)
 	t.Setenv("XDG_DATA_HOME", f.xdg)
+	t.Setenv("CLAUDE_CONFIG_DIR", f.cfg)
+	t.Setenv("CODE_INDEX_CONFIG", "")
 	t.Setenv(fakeClaudeEnv, f.dir)
 	return f
 }
@@ -208,7 +243,7 @@ func (f *fakeClaude) state(t *testing.T) fakeState {
 func (f *fakeClaude) mutating(calls []string) []string {
 	var m []string
 	for _, c := range calls {
-		if !strings.HasSuffix(c, "list --json") {
+		if !strings.HasSuffix(c, "--json") { // list and configure --json only read
 			m = append(m, c)
 		}
 	}
@@ -346,6 +381,8 @@ func TestInstallModWithoutClaude(t *testing.T) {
 	t.Setenv("USERPROFILE", tmp)
 	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "xdg"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(tmp, "xdg"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmp, "claude"))
+	t.Setenv("CODE_INDEX_CONFIG", "")
 	t.Setenv(fakeClaudeEnv, "")
 	bin := fakeBinary(t)
 	code, out, errw := cli(t, "install-mod", "--binary", bin)

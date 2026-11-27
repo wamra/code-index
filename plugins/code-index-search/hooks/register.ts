@@ -14,6 +14,11 @@ const STATUS = 'mcp__code-index-search__status'
 const REINDEX = 'mcp__code-index-search__reindex'
 const MAX_TEXT = 12000
 
+// The one section the mod adds to the system prompt, only for a session whose directory is in a repo that has a code
+// index or will get one from the automatic run. It says which tool to reach for, nothing else.
+export const GUIDANCE_ID = 'code-index-search:guidance'
+export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X" and "find code that does Y", use the code-index tools first: ${SEARCH}, ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH} (also chunks, status, reindex). Fall back to Grep and Read for raw text, or when a tool reports no index or stale results; call ${REINDEX} when results look stale.`
+
 type Hit = {
   target_kind?: string
   name?: string
@@ -57,6 +62,59 @@ type EditInput = { file_path?: string; notebook_path?: string }
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[cut: ${s.length - n} more characters]` : s)
 
 const one = (s: string | undefined, n: number) => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, n)
+
+// Configuration notes (a setting the binary ignored, a database it moved) are not hidden: the binary prints them as
+// "note: ..." lines on stderr and in `stats --brief`, as "notes" in the probe and as "code-index: note: ..." lines of an
+// automatic run. They reach the model as one compact line at the front of a tool result, once per session per distinct
+// note (the status tool lists them all, so a call to it settles them).
+const board = { seen: new Set<string>(), pending: [] as string[] }
+
+export const resetNotes = () => {
+  board.seen.clear()
+  board.pending.length = 0
+}
+
+export const stderrNotes = (stderr: string | undefined): string[] => [...(stderr ?? '').matchAll(/^note: (.+)$/gm)].map((m) => (m[1] ?? '').trim())
+
+export const statusNotes = (stdout: string | undefined): string[] => [...(stdout ?? '').matchAll(/^code-index: note: (.+)$/gm)].map((m) => (m[1] ?? '').trim())
+
+export function probeNotes(stdout: string): string[] {
+  try {
+    const n = (JSON.parse(stdout) as { notes?: unknown }).notes
+    return Array.isArray(n) ? n.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim()) : []
+  } catch {
+    return []
+  }
+}
+
+// Returns true when it queued a note that this session has not shown.
+export function offerNotes(notes: string[]): boolean {
+  let fresh = false
+  for (const n of notes) {
+    if (n && !board.seen.has(n) && !board.pending.includes(n)) {
+      board.pending.push(n)
+      fresh = true
+    }
+  }
+  return fresh
+}
+
+export function settleNotes(notes: string[]) {
+  for (const n of notes) {
+    board.seen.add(n)
+    const i = board.pending.indexOf(n)
+    if (i >= 0) board.pending.splice(i, 1)
+  }
+}
+
+// "" or "[code-index note: ...]\n": the next note not yet shown.
+export function leadLine(): string {
+  const n = board.pending.shift()
+  if (!n) return ''
+  board.seen.add(n)
+  const more = board.pending.length
+  return `[code-index note: ${one(n, 700)}${more ? ` (+${more} more; the status tool lists them)` : ''}]\n`
+}
 
 // Flags go first and the query after "--", so a query that starts with a dash
 // is never read as a flag.
@@ -144,10 +202,25 @@ async function run($: EngineInterface, bin: string, argv: string[], repo?: strin
     } else {
       r = await $.process.run([bin, ...argv], opts)
     }
-    if (r.exitCode !== 0) return { ok: false as const, text: clip(`code-index exited ${r.exitCode}: ${r.stderr.trim() || r.stdout.trim()}`, MAX_TEXT) }
-    return { ok: true as const, text: r.stdout }
+    const notes = stderrNotes(r.stderr)
+    offerNotes(notes)
+    if (r.exitCode !== 0) return { ok: false as const, text: clip(`code-index exited ${r.exitCode}: ${r.stderr.trim() || r.stdout.trim()}`, MAX_TEXT), notes }
+    return { ok: true as const, text: r.stdout, notes }
   } catch (err) {
-    return { ok: false as const, text: `Could not run '${bin}': ${String(err)}. Set the code-index-search "binary" option to the executable's full path.` }
+    return { ok: false as const, text: `Could not run '${bin}': ${String(err)}. Set the code-index-search "binary" option to the executable's full path.`, notes: [] as string[] }
+  }
+}
+
+// `index --hook --probe` answers {"state":"indexed"|"will_index"|"none"}: it decides from config.json and the repo, runs nothing and
+// calls no model. Anything unreadable (a failed run, bad JSON) counts as "none".
+// With the auto_index option off this mod starts no run, so only an index that already exists counts: "will_index" is a promise
+// the mod would not keep (a user of install-hooks does get the run, but the mod cannot tell).
+export function probeIndexed(stdout: string, autoIndex = true): boolean {
+  try {
+    const state = (JSON.parse(stdout) as { state?: string }).state
+    return state === 'indexed' || (autoIndex && state === 'will_index')
+  } catch {
+    return false
   }
 }
 
@@ -158,13 +231,16 @@ const STATUS_CLEAR_MS = 6000
 
 // Runs argv in the background and resolves with its exit code and stdout. The launcher is tried first and
 // code-index on PATH when it is absent (exit 127) or cannot start, as run() does.
-async function runBackground($: EngineInterface, bin: string, argv: string[], cwd?: string) {
+async function runBackground($: EngineInterface, bin: string, argv: string[], cwd?: string, onText?: (soFar: string) => void) {
   const once = async (full: string[]) => {
     const child = $.process.spawn({ argv: full, ...(cwd ? { cwd } : {}) })
     let text = ''
     let r = await child.next()
     while (!r.done) {
-      if (r.value.stream === 'stdout') text += r.value.text
+      if (r.value.stream === 'stdout') {
+        text += r.value.text
+        onText?.(text)
+      }
       r = await child.next()
     }
     return { code: r.value.code, text }
@@ -175,11 +251,14 @@ async function runBackground($: EngineInterface, bin: string, argv: string[], cw
 }
 
 // The status line shows an automatic run: "indexing" while it works, then what it did; a skip clears it at once.
+const FIRST_INDEX = /building the first index/
+
 function showResult($: EngineInterface, code: number | null, text: string) {
   const line = text.trim().split('\n').pop() ?? ''
   const m = /indexed (\d+) file\(s\)/.exec(line)
-  if (code === 0 && (/^code-index: (deadline|failed:)/.test(line) || /, [1-9]\d* failed\b/.test(line))) $.ui.status('code-index: index is stale (the run stopped early)')
-  else if (code === 0 && m && m[1] !== '0') $.ui.status(`code-index: indexed ${m[1]} file${m[1] === '1' ? '' : 's'}`)
+  if (offerNotes(statusNotes(text)) && code === 0 && !m) $.ui.status('code-index: a configuration note needs attention (the status tool shows it)')
+  else if (code === 0 && (/^code-index: (deadline|failed:)/.test(line) || /, [1-9]\d* failed\b/.test(line))) $.ui.status('code-index: index is stale (the run stopped early)')
+  else if (code === 0 && m && m[1] !== '0') $.ui.status(`code-index: ${FIRST_INDEX.test(text) ? 'built the index, ' : ''}indexed ${m[1]} file${m[1] === '1' ? '' : 's'}`)
   else if (code !== 0) $.ui.status('code-index: index may be stale (the run failed)')
   else return $.ui.status(undefined)
   void $.clock.after(STATUS_CLEAR_MS, () => $.ui.status(undefined))
@@ -210,7 +289,10 @@ export function autoRunner($: EngineInterface, bin: string, enabled: boolean) {
     void (async () => {
       try {
         $.ui.status('code-index: indexing')
-        const r = await runBackground($, bin, ['index', '--hook', '--event', event, '--status'], cwd)
+        // the binary says so on stdout when this run builds the first index of the repo
+        const r = await runBackground($, bin, ['index', '--hook', '--event', event, '--status'], cwd, (t) => {
+          if (FIRST_INDEX.test(t)) $.ui.status('code-index: building the first index')
+        })
         showResult($, r.code, r.text)
       } catch {
         $.ui.status(undefined) // an automatic run never surfaces an error
@@ -234,7 +316,7 @@ async function graph($: EngineInterface, bin: string, cmd: 'callers' | 'callees'
   const r = await run($, bin, graphArgv(cmd, i), i.repo)
   // An empty answer is not an error: the CLI explains on stderr, which run() drops on success.
   const empty = `No ${cmd === 'callees' ? 'callees' : 'callers'} recorded for ${i.symbol}. The call graph may not be indexed: run 'code-index index' in the repo.`
-  return { result: clip(r.ok ? r.text.trim() || empty : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+  return { result: leadLine() + clip(r.ok ? r.text.trim() || empty : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
 }
 
 // Summarizing calls a model, one request per item, so it gets a longer timeout than the read-only tools.
@@ -245,14 +327,21 @@ const REPO = { type: 'string', description: 'Absolute path inside the repo to se
 export const register: Register = (on, options) => {
   const bin = String((options as { binary?: string } | undefined)?.binary || DEFAULT_BIN)
   const autoIndex = (options as { auto_index?: boolean } | undefined)?.auto_index !== false
+  const guidance = (options as { guidance?: boolean } | undefined)?.guidance !== false
   let auto: ReturnType<typeof autoRunner> | undefined
+  // Asked once per session, when the first system prompt is composed, and answered from the cache afterwards.
+  let probe: Promise<boolean> | undefined
+  let sessionCwd: string | undefined
 
   on('session.start', async ($, e, next) => {
     auto = autoRunner($, bin, autoIndex)
+    sessionCwd = e.cwd
+    probe = undefined
+    resetNotes()
     await $.tool.register({
       name: 'search',
       description:
-        "Search the code index of the current repo (<repo>/.Wammy/code.sqlite): functions, classes, methods and files with their signatures, doc comments and, where they have been made, one-line summaries (summary text is searched too). Use it to find where something is defined or which code does a thing, before grepping. Default mode routes identifiers and paths to name search and plain-language questions to semantic search. If the repo has no index, the result says so: run 'code-index index' in the repo with Bash, then search again.",
+        "Find where something is defined, or which code does something, instead of grepping: searches the repo's code index of functions, classes, methods and files and returns each hit with path:line, signature, doc comment and, where made, a one-line summary. Plain-language queries work; identifiers and paths match by name. If the repo has no index the result says so; then use Grep.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -271,7 +360,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'show',
       description:
-        "Show one indexed symbol found by the search tool: kind, file and line range, signature, doc comment, the one-line summary when one has been made, and children. Pass a qualified name, a name, or path:line. Set source to also get the symbol's source lines.",
+        "Open one indexed symbol instead of reading its whole file: returns kind, file and line range, signature, doc comment, summary and children. Pass a qualified name, a name or path:line from a search hit. Set source to also get the symbol's source lines.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -286,7 +375,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'chunks',
       description:
-        "List the indexed chunks of a symbol or a file: the text that is embedded and searched (kind, name, file, signature, doc, the symbols a file contains), with line range and the summary when there is one. Pass a qualified name, a name, path:line, or a file path (the file's own chunk first, then one per symbol). Read-only; the list is bounded (default 10, at most 50, a note says when it was cut).",
+        "List the indexed chunks of a symbol or file: the exact text that search embeds and matches (signature, doc, contained symbols) with line ranges and summaries. Use it to see why a hit ranked, or to scan a file's symbols without reading it. Read-only; at most 50 chunks, a note says when the list was cut.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -301,7 +390,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'summarize',
       description:
-        "Write the one-line summary of ONE named symbol or file into the code index, so later search and show results carry it. This CALLS THE CONFIGURED MODEL (the summarize section of the code-index config: local Ollama by default; a hosted provider such as anthropic, openai or bedrock sends the code of what it summarizes off the machine) and takes a few seconds per item. It is bounded to " + SUMMARIZE_LIMIT + " items per call, only items without a current summary are sent, and the config's per-run and per-day caps apply; a file has several items, so call again to continue. Fails with a message when summarize.enabled is false. Run it only when a summary is wanted; search, show and chunks never call a model.",
+        "Write the one-line summary of ONE symbol or file into the index so later search and show carry it. CALLS THE CONFIGURED MODEL (local Ollama by default; a hosted provider sends the code off the machine), at most " + SUMMARIZE_LIMIT + " items per call, only items without a summary. Use it only when a summary is wanted; fails when summarize is disabled.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -316,21 +405,21 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'callers',
       description:
-        "List who calls a symbol, from the call graph in the code index (the language's extractors: a language server's call hierarchy or references, and exec extractors such as the PowerShell parser or wammybash). One line per call site: path:line, the calling function (or the file for top-level code), and [source confidence reason]: exact is a resolved call, alias went through an alias, candidate may be the call (check it), dynamic cannot be resolved statically; the reason says why. Use it before changing a function, instead of grepping for its name.",
+        "Find who calls a symbol instead of grepping its name: returns resolved call edges, one per call site as path:line, the calling function and [source confidence reason]; exact is resolved, alias went through an alias, candidate needs checking, dynamic cannot be resolved statically. Use it before changing a function.",
       inputSchema: { type: 'object', properties: { symbol: SYMBOL, repo: REPO }, required: ['symbol'] },
       isDeferred: false,
     })
     await $.tool.register({
       name: 'callees',
       description:
-        "List what a function calls, from the call graph in the code index: one line per call site with path:line, the callee and [source confidence reason]. Pass a file path to list the calls made at the top level of that file; dynamic calls (& $var, Invoke-Expression) show their expression with confidence dynamic.",
+        "List what a function calls, from the call graph, instead of reading its body: one line per call site with path:line, the callee and [source confidence reason]. Pass a file path for that file's top-level calls. Dynamic calls (& $var, Invoke-Expression) show their expression with confidence dynamic.",
       inputSchema: { type: 'object', properties: { symbol: SYMBOL, repo: REPO }, required: ['symbol'] },
       isDeferred: false,
     })
     await $.tool.register({
       name: 'impact',
       description:
-        "List the transitive callers of a symbol: everything that could be affected by changing it. One line per call edge, d1 = direct callers, d2 = their callers, and so on (default depth 3, cycles are followed once). Run it before changing a widely used function.",
+        "Find everything a change could affect instead of chasing callers by hand with grep: the transitive callers of a symbol, one line per call edge, d1 direct callers, d2 their callers (default depth 3, up to 10). Run it before changing or removing a widely used function.",
       inputSchema: {
         type: 'object',
         properties: { symbol: SYMBOL, depth: { type: 'number', description: 'Caller levels to follow, 1 to 10 (default 3).' }, repo: REPO },
@@ -341,7 +430,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'path',
       description:
-        "Find the shortest call path FROM one symbol TO another in the call graph of the code index: one line per hop, so you can see how A reaches B (A calls X calls B). Pass qualified names, names or path:line. Answers that there is no path when the graph has none; the graph holds the calls the language's extractors found, so a dynamic call can hide a real path.",
+        "Find how one symbol reaches another instead of tracing calls by hand: the shortest call chain FROM one symbol TO another, one line per hop, or a statement that the graph has no path. Dynamic calls can hide a real path, so no path is a lead, not proof.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -356,14 +445,14 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'status',
       description:
-        "Show the state of the code index of the current repo in a few lines: files, symbols, edges and chunks, summaries done and pending, the embedder, and how many indexed files changed or were deleted on disk since indexing (STALE). Read-only. Check it when search results look out of date; the index refreshes itself at session start and after edits unless automatic indexing is off.",
+        "Check whether the repo's code index exists and is current before trusting or distrusting search results: files, symbols, edges, chunks, summaries, embedder, and how many indexed files changed or were deleted on disk (STALE). Read-only, a few lines. The index refreshes itself unless automatic indexing is off.",
       inputSchema: { type: 'object', properties: { repo: REPO } },
       isDeferred: false,
     })
     await $.tool.register({
       name: 'reindex',
       description:
-        "Re-index the current repo NOW (code-index index): new and changed files are read, deleted ones dropped and the call graph is rebuilt, then the one-line summary is returned. It MAY START LANGUAGE SERVERS (one per configured language, which can take tens of seconds and use memory) and is bounded to " + REINDEX_TIMEOUT_MS / 1000 + " seconds. It does not embed or summarize. Use it only when the index is stale (see the status tool) and does not refresh itself; an unchanged repo returns quickly.",
+        "Re-index the repo NOW when status shows STALE and the index did not refresh itself: reads new and changed files, drops deleted ones, rebuilds the call graph, returns a one-line summary. MAY START LANGUAGE SERVERS (tens of seconds; bounded to " + REINDEX_TIMEOUT_MS / 1000 + " s); never embeds or summarizes.",
       inputSchema: { type: 'object', properties: { repo: REPO } },
       isDeferred: false,
     })
@@ -377,49 +466,71 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // One short section for the sessions that have a code index (or will get one): which tool to reach for. Nothing is added when the
+  // option is off, the probe says no or failed, or the prompt is the one-line --bare prompt.
+  on('prompt.compose', async ($, e, next) => {
+    const r = await next(e)
+    try {
+      if (!guidance || e.traits.includes('bare')) return r
+      probe ??= run($, bin, ['index', '--hook', '--probe'], sessionCwd, 10_000)
+        .then((x) => {
+          if (x.ok) offerNotes(probeNotes(x.text))
+          return x.ok && probeIndexed(x.text, autoIndex)
+        })
+        .catch(() => false)
+      if (!(await probe)) return r
+      if (r.sections.some((x) => x.id === GUIDANCE_ID)) return r
+      return { sections: [...r.sections, { id: GUIDANCE_ID, text: GUIDANCE_TEXT, scope: 'session' as const }] }
+    } catch {
+      return r
+    }
+  })
+
   on('tool.call', { tool: SEARCH }, async ($, e) => {
     const i = e as unknown as SearchInput
     if (typeof i.query !== 'string' || i.query.trim() === '') return { deny: 'query is required.' }
     const r = await run($, bin, searchArgv(i), i.repo)
-    return { result: r.ok ? formatHits(r.text) : r.text, ...(r.ok ? {} : { isError: true as const }) } as never
+    return { result: leadLine() + (r.ok ? formatHits(r.text) : r.text), ...(r.ok ? {} : { isError: true as const }) } as never
   }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: SHOW }, async ($, e) => {
     const i = e as unknown as ShowInput
     if (typeof i.symbol !== 'string' || i.symbol.trim() === '') return { deny: 'symbol is required.' }
     const r = await run($, bin, ['show', ...(i.source ? ['--source'] : []), '--', i.symbol], i.repo)
-    return { result: clip(r.text.trim() || 'No such symbol.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+    return { result: leadLine() + clip(r.text.trim() || 'No such symbol.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
   }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: CHUNKS }, async ($, e) => {
     const i = e as unknown as ChunksInput
     if (typeof i.target !== 'string' || i.target.trim() === '') return { deny: 'target is required.' }
     const r = await run($, bin, chunksArgv(i), i.repo)
-    return { result: clip(r.text.trim() || 'No chunks.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+    return { result: leadLine() + clip(r.text.trim() || 'No chunks.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
   }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: SUMMARIZE }, async ($, e) => {
     const i = e as unknown as SummarizeInput
     if (typeof i.target !== 'string' || i.target.trim() === '') return { deny: 'target is required.' }
     const r = await run($, bin, summarizeArgv(i), i.repo, SUMMARIZE_TIMEOUT_MS)
-    return { result: clip(r.text.trim() || 'No output.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+    return { result: leadLine() + clip(r.text.trim() || 'No output.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
   }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: PATH }, async ($, e) => {
     const i = e as unknown as PathInput
     if (typeof i.from !== 'string' || i.from.trim() === '' || typeof i.to !== 'string' || i.to.trim() === '') return { deny: 'from and to are required.' }
     const r = await run($, bin, pathArgv(i), i.repo)
-    return { result: clip(r.ok ? r.text.trim() || `No call path from ${i.from} to ${i.to}.` : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+    return { result: leadLine() + clip(r.ok ? r.text.trim() || `No call path from ${i.from} to ${i.to}.` : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
   }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: STATUS }, async ($, e) => {
     const r = await run($, bin, STATUS_ARGV, (e as unknown as RepoInput).repo)
+    // stats --brief ends with every configuration note, so none of them needs a lead line afterwards
+    settleNotes(r.notes)
     return { result: clip(r.text.trim() || 'No output.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
   }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: REINDEX }, async ($, e) => {
     const r = await run($, bin, REINDEX_ARGV, (e as unknown as RepoInput).repo, REINDEX_TIMEOUT_MS)
-    return { result: clip(r.text.trim() || 'No output.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+    return { result: leadLine() + clip(r.text.trim() || 'No output.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
   }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
 
   // After a file-editing tool call that succeeded, start an automatic run. The tool's own result is returned unchanged,

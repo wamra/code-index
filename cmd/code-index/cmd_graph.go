@@ -162,7 +162,7 @@ func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer)
 		fmt.Fprintf(errw, "%s: exactly one SYMBOL is required\n", name)
 		return 2
 	}
-	st, root, err := openExisting()
+	st, root, err := openExisting(errw)
 	if err != nil {
 		return fail(errw, "%s: %v", name, err)
 	}
@@ -227,7 +227,7 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 		return 2
 	}
 	d := min(*depth, 25)
-	st, root, err := openExisting()
+	st, root, err := openExisting(errw)
 	if err != nil {
 		return fail(errw, "impact: %v", err)
 	}
@@ -289,7 +289,7 @@ func cmdPath(args []string, out, errw io.Writer) int {
 		fmt.Fprintln(errw, "path: usage: path FROM TO [--json]")
 		return 2
 	}
-	st, root, err := openExisting()
+	st, root, err := openExisting(errw)
 	if err != nil {
 		return fail(errw, "path: %v", err)
 	}

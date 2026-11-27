@@ -100,3 +100,72 @@ func looksBinary(b []byte) bool {
 	}
 	return bytes.IndexByte(b, 0) >= 0
 }
+
+// DefaultCandidateBudget is the number of directory entries HasCandidate looks
+// at before it gives up and answers "none found".
+const DefaultCandidateBudget = 20000
+
+// HasCandidate reports whether root holds at least one file that a run would
+// index (a regular file of a configured language, not ignored, not too large).
+// It walks with the same ignore rules as the indexer, in the same order, and
+// stops at the first hit, so a repo with source near the top costs a few
+// reads. A tree where more than budget entries (<= 0 means
+// DefaultCandidateBudget) are looked at without a hit answers false: the
+// decision stays cheap on a huge tree, and a manual `index` is still possible.
+func HasCandidate(root string, cfg config.Config, budget int) bool {
+	if budget <= 0 {
+		budget = DefaultCandidateBudget
+	}
+	base := &ignore.Set{}
+	base.Add(ignore.Parse("", []byte(strings.Join(cfg.Index.Ignore, "\n"))))
+	seen := 0
+	var visit func(dirRel string, set *ignore.Set) bool
+	visit = func(dirRel string, set *ignore.Set) bool {
+		dirAbs := filepath.Join(root, filepath.FromSlash(dirRel))
+		if data, err := os.ReadFile(filepath.Join(dirAbs, ".gitignore")); err == nil {
+			set = set.Clone()
+			set.Add(ignore.Parse(dirRel, data))
+		}
+		entries, err := os.ReadDir(dirAbs)
+		if err != nil {
+			return false
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+		for _, e := range entries {
+			if seen++; seen > budget {
+				return false
+			}
+			name := e.Name()
+			rel := name
+			if dirRel != "" {
+				rel = dirRel + "/" + name
+			}
+			if e.Type()&fs.ModeSymlink != 0 {
+				continue
+			}
+			if e.IsDir() {
+				if name == ".git" || name == ".Wammy" || set.Ignored(rel, true) {
+					continue
+				}
+				if visit(rel, set) {
+					return true
+				}
+				if seen > budget {
+					return false
+				}
+				continue
+			}
+			if !e.Type().IsRegular() || set.Ignored(rel, false) {
+				continue
+			}
+			if _, ok := cfg.LanguageFor(path.Ext(name)); !ok {
+				continue
+			}
+			if info, err := e.Info(); err == nil && info.Size() <= cfg.Index.MaxFileSize {
+				return true
+			}
+		}
+		return false
+	}
+	return visit("", base)
+}

@@ -147,10 +147,11 @@ func TestHookOutsideARepoDoesNothing(t *testing.T) {
 	if exists(filepath.Join(elsewhere, ".Wammy")) {
 		t.Error("a hook run outside a repo created an index directory")
 	}
-	// a repo that was never indexed is left alone too
+	// a never-indexed repo with no file of a configured language is left alone too
+	// (one with such files gets its first index: hook_autocreate_test.go)
 	repo := realDir(t)
 	os.MkdirAll(filepath.Join(repo, ".git"), 0o755)
-	os.WriteFile(filepath.Join(repo, "a.ps1"), []byte("function A {}\n"), 0o644)
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("text\n"), 0o644)
 	t.Chdir(repo)
 	if code, out, _, _ := reexec(t, "", "index", "--hook", "--status"); code != 0 || !strings.Contains(out, "no index yet") || exists(filepath.Join(repo, ".Wammy")) {
 		t.Errorf("unindexed repo: %d %q", code, out)

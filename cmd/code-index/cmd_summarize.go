@@ -44,7 +44,7 @@ func cmdSummarize(args []string, out, errw io.Writer) int {
 		fmt.Fprintf(errw, "summarize: %v\n", err)
 		return 2
 	}
-	st, root, err := openExisting()
+	st, root, err := openExisting(errw)
 	if err != nil {
 		return fail(errw, "summarize: %v", err)
 	}

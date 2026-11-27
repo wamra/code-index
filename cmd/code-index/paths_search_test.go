@@ -63,7 +63,7 @@ func TestDBFromCentralTopLevel(t *testing.T) {
 	if out := mustOK(t, "stats"); !strings.Contains(out, "Get-Widget") && !strings.Contains(out, "symbols") {
 		t.Errorf("stats:\n%s", out)
 	}
-	if out := mustOK(t, "doctor"); !strings.Contains(out, "ok    index") || !strings.Contains(out, want) || !strings.Contains(out, "not under .Wammy/") {
+	if out := mustOK(t, "doctor"); !strings.Contains(out, "ok    index") || !strings.Contains(out, want) || !strings.Contains(out, "is inside the repo; git-ignore status not checked") {
 		t.Errorf("doctor:\n%s", out)
 	}
 	if out := mustOK(t, "sweep", "--quiet"); !strings.Contains(out, "unchanged") {
@@ -124,11 +124,11 @@ func TestUntrustedRepoFileCannotMoveTheDB(t *testing.T) {
 	if exists(chosen) || !exists(e.dbPath) {
 		t.Fatalf("an untrusted repo file moved the index: chosen=%v default=%v", exists(chosen), exists(e.dbPath))
 	}
-	if !strings.Contains(errw, "ignored paths (a repo file cannot choose where the index is written unless trusted)") ||
+	if !strings.Contains(errw, "ignored paths.db "+jsonQuoted(chosen)+" (a repo file may only name the database with a bare file name") ||
 		!strings.Contains(errw, `repos."`+e.root+`".trust_repo_config`) {
 		t.Errorf("note missing:\n%s", errw)
 	}
-	if _, out, errw := cli(t, "config"); !strings.Contains(errw, "ignored paths") || !strings.Contains(out, `"_db": `+jsonQuoted(e.dbPath)) {
+	if _, out, errw := cli(t, "config"); !strings.Contains(errw, "ignored paths.db") || !strings.Contains(out, `"_db": `+jsonQuoted(e.dbPath)) {
 		t.Errorf("config:\n%s\n%s", out, errw)
 	}
 }
@@ -150,6 +150,8 @@ func TestTrustedRepoFileMovesTheDB(t *testing.T) {
 	}
 }
 
+// .Wammy/ is excluded as a whole only for a database under it; a database elsewhere in the
+// repo gets its own entries (TestInRepoDatabaseIsExcluded).
 func TestGitExcludeOnlyForADBUnderWammy(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
@@ -165,7 +167,7 @@ func TestGitExcludeOnlyForADBUnderWammy(t *testing.T) {
 	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "{root}/other/i.sqlite"}})
 	mustOK(t, "index", e.root, "--quiet")
 	if strings.Contains(exclude(e.root), ".Wammy/") {
-		t.Errorf("a db outside .Wammy/ needs no exclusion:\n%s", exclude(e.root))
+		t.Errorf("a db outside .Wammy/ must not exclude .Wammy/ as a whole:\n%s", exclude(e.root))
 	}
 	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "{root}/.Wammy/sub/i.sqlite"}})
 	mustOK(t, "index", e.root, "--quiet")

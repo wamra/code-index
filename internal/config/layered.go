@@ -5,9 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/wamra/code-index/internal/provider"
+	"github.com/wamra/code-index/internal/workspace"
 )
 
 // RepoPath is the per-repo override file: <root>/.Wammy/config.json.
@@ -36,12 +38,53 @@ type layer struct {
 // extractor (names) and the other non-command language fields, index and search
 // (data only); its paths,
 // extractors, language command/args/env, embed and summarize are dropped, each
-// with a note. For a language that exists in an earlier layer its fields overlay
+// with a note. Its paths.db is kept only when it is a bare file name
+// (workspace.IsBareName: "myindex.sqlite", no separator, no "~", no "{root}"), which
+// can only name a file inside <root>/.Wammy/; any other value is dropped with a note. For a language that exists in an earlier layer its fields overlay
 // that entry field by field. repos and trust_repo_config in the repo's file are
 // always ignored (with a note). Repos entries match by canonical path.
 //
 // The notes are for the user (print them to stderr).
 func LoadLayered(central, root string, getenv func(string) string) (Config, Sources, []string, error) {
+	return LoadLayeredDiscover(central, root, getenv, nil)
+}
+
+// Discovery lets LoadLayeredDiscover fall back to the languages and extractors
+// Discover finds on this machine. Home is the home directory (the PowerShell
+// plugin cache is looked up under it); LookPath nil means exec.LookPath.
+type Discovery struct {
+	Home     string
+	LookPath func(string) (string, error)
+}
+
+// DiscoveredSource is the Sources value of every language and extractor that
+// came from discovery instead of a file.
+const DiscoveredSource = "discovered"
+
+// Values of Sources["discovery_state"], the three cases of the language rule.
+const (
+	DiscoveryDiscovered = "discovered" // no file defines a language: the discovered ones are used
+	DiscoveryConfigured = "configured" // a trusted file defines at least one language: it is the truth
+	DiscoveryOff        = "off"        // a trusted file sets "languages": {}: no language at all
+)
+
+// LoadLayeredDiscover is LoadLayered with zero configuration. When d is not nil
+// the languages are decided by section, not by file:
+//
+//   - a trusted layer (the central file, its repos entry for this repo, or the
+//     repo's own file once trusted) defines at least one language: those are the
+//     languages, nothing is discovered (state "configured");
+//   - otherwise, a trusted layer that has a "languages" key with no entries
+//     (`"languages": {}`) means none: discovery is off (state "off");
+//   - otherwise the languages and extractors that Discover finds are the base
+//     layer, computed now and not written (state "discovered"); an untrusted repo
+//     file's language entries overlay it as they overlay any earlier layer.
+//
+// A central file that has no "languages" key, or no file at all, therefore
+// discovers; a file without languages is not an off switch.
+// Sources["discovery"] holds a sentence for the state and Sources["discovery_state"]
+// the state (both only when d is not nil).
+func LoadLayeredDiscover(central, root string, getenv func(string) string, d *Discovery) (Config, Sources, []string, error) {
 	src := Sources{"paths": "default", "embed": "default", "summarize": "default", "search": "default", "index": "default"}
 	g, gsec, gentries, gfound, err := readFile(central)
 	if err != nil {
@@ -95,12 +138,80 @@ func LoadLayered(central, root string, getenv func(string) string) (Config, Sour
 		}
 		layers = append(layers, l)
 	}
+	// An untrusted repo file may turn automatic runs down (edit -> session -> off), never up:
+	// with auto_create a raised index.auto would let a repo start the first index (and its
+	// language servers) that the central file switched off.
+	cur := DefaultAuto
+	for i, l := range layers {
+		if l.sections["index"] && l.cfg.Index.Auto != "" {
+			if !l.trusted && autoRank(l.cfg.Index.Auto) > autoRank(cur) {
+				notes = append(notes, fmt.Sprintf("%s: ignored index.auto %q (a repo file can only lower index.auto, it is %q)", l.source, l.cfg.Index.Auto, cur))
+				l.cfg.Index.Auto = ""
+				layers[i] = l
+			} else {
+				cur = l.cfg.Index.Auto
+			}
+		}
+	}
+	if d != nil {
+		layers = append(discoveryBase(d, layers, central, gfound, src), layers...)
+	}
 	for _, l := range layers {
 		l.mergeInto(&merged, src)
 	}
 	merged.TrustRepoConfig = trusted
 	finish(&merged, getenv)
 	return merged, src, notes, nil
+}
+
+// discoveryBase decides the language rule (see LoadLayeredDiscover) over the
+// layers that exist, records the state and its sentence in src, and returns the
+// discovered layer to put under them (nil unless the state is "discovered").
+func discoveryBase(d *Discovery, layers []layer, central string, gfound bool, src Sources) []layer {
+	var definer, none string
+	n := 0
+	for _, l := range layers {
+		if !l.trusted || !l.sections["languages"] {
+			continue
+		}
+		if len(l.cfg.Languages) > 0 {
+			n += len(l.cfg.Languages)
+			if definer == "" {
+				definer = l.source
+			}
+		} else if none == "" {
+			none = l.source
+		}
+	}
+	switch {
+	case definer != "":
+		src["discovery_state"] = DiscoveryConfigured
+		src["discovery"] = fmt.Sprintf("%s defines languages: they are used and nothing is discovered (to use the discovered ones, remove the \"languages\" key)", definer)
+		return nil
+	case none != "":
+		src["discovery_state"] = DiscoveryOff
+		src["discovery"] = fmt.Sprintf("%s sets \"languages\": {}: discovery is off and no language is indexed (remove the key to discover, or add languages)", none)
+		return nil
+	}
+	why := fmt.Sprintf("%s has no \"languages\" key", central)
+	if !gfound {
+		why = fmt.Sprintf("there is no config file at %s", central)
+	}
+	langs, exs := Discover(d.Home, d.LookPath)
+	src["discovery_state"] = DiscoveryDiscovered
+	src["discovery"] = fmt.Sprintf("%s: the languages and extractors below were discovered on this machine just now and nothing was written; `code-index config init` writes them to that file for editing", why)
+	return []layer{{DiscoveredSource, Config{Languages: langs, Extractors: exs}, map[string]bool{}, true}}
+}
+
+// autoRank orders the values of index.auto: off < session < edit (an unknown value ranks as edit).
+func autoRank(a string) int {
+	switch a {
+	case AutoOff:
+		return 0
+	case AutoSession:
+		return 1
+	}
+	return 2
 }
 
 // mergeInto applies l over c, recording sources.
@@ -137,6 +248,9 @@ func (l layer) mergeInto(c *Config, src Sources) {
 		}
 		if c.Index.AutoSummarize == nil {
 			c.Index.AutoSummarize = prev.AutoSummarize
+		}
+		if c.Index.AutoCreate == nil {
+			c.Index.AutoCreate = prev.AutoCreate
 		}
 	}
 	for n, lang := range l.cfg.Languages {
@@ -187,15 +301,23 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 	}
 	const cmds = "a repo file cannot define commands unless trusted"
 	const dest = "a repo file cannot choose where source is sent unless trusted"
-	const where = "a repo file cannot choose where the index is written unless trusted"
+	const where = `a repo file may only name the database with a bare file name such as "myindex.sqlite", which is kept in .Wammy/; a path needs trust`
 	out := l
 	out.sections = map[string]bool{}
 	for k, v := range l.sections {
 		out.sections[k] = v
 	}
 	if l.sections["paths"] {
-		drop("paths", where)
-		out.sections["paths"], out.cfg.Paths = false, Paths{}
+		// a bare file name can only land inside <root>/.Wammy/; it is kept unless
+		// .Wammy itself is a symlink (then it could land anywhere)
+		switch name := l.cfg.Paths.DB; {
+		case !workspace.IsBareName(name) || workspace.CheckDBName(name) != nil:
+			drop("paths.db "+strconv.Quote(name), where)
+			out.sections["paths"], out.cfg.Paths = false, Paths{}
+		case isSymlink(filepath.Dir(l.source)):
+			drop("paths.db "+strconv.Quote(name), "the .Wammy directory of this repo is a symbolic link, so the name could place the database anywhere")
+			out.sections["paths"], out.cfg.Paths = false, Paths{}
+		}
 	}
 	if l.sections["embed"] {
 		drop("embed", dest)
@@ -214,6 +336,12 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 		if l.cfg.Index.AutoSummarize != nil {
 			drop("index.auto_summarize", spend)
 			out.cfg.Index.AutoSummarize = nil
+		}
+		// An untrusted file may turn the first automatic index off, never on:
+		// "true" cannot override a central "false".
+		if l.cfg.Index.AutoCreate != nil && *l.cfg.Index.AutoCreate {
+			drop("index.auto_create true", "a repo file can only switch automatic index creation off")
+			out.cfg.Index.AutoCreate = nil
 		}
 	}
 	out.cfg.Extractors = nil
@@ -236,6 +364,12 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 		out.cfg.Languages[n] = lang
 	}
 	return out, notes, gate
+}
+
+// isSymlink reports whether path is a symbolic link.
+func isSymlink(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode()&os.ModeSymlink != 0
 }
 
 func sortedKeys[V any](m map[string]V) []string {
@@ -293,6 +427,9 @@ func (c Config) validateRepos() error {
 		e := c.Repos[key]
 		if len(e.Repos) > 0 {
 			return fmt.Errorf("repos.%q.repos is not allowed (a repos entry cannot hold repos)", key)
+		}
+		if err := workspace.ValidateDB(e.Paths.DB); err != nil {
+			return fmt.Errorf("repos.%q.%w", key, err)
 		}
 		if err := e.Search.validate(fmt.Sprintf("repos.%q.", key)); err != nil {
 			return err

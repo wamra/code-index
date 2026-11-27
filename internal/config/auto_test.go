@@ -59,9 +59,9 @@ func TestAutoEnvOverridesFile(t *testing.T) {
 }
 
 func TestSearchAndAutoLayering(t *testing.T) {
-	central := `{"search":{"embed_timeout_ms":500,"max_terms":8},"index":{"auto":"session","auto_debounce_ms":1000,"auto_embed":true,"auto_summarize":true},
+	central := `{"search":{"embed_timeout_ms":500,"max_terms":8},"index":{"auto":"edit","auto_debounce_ms":1000,"auto_embed":true,"auto_summarize":true},
 		"repos":{"@ROOT@":{"search":{"max_terms":4},"index":{"auto_debounce_ms":2000}}}}`
-	cp, root := layeredSetup(t, central, `{"search":{"embed_timeout_ms":900},"index":{"auto":"edit","auto_deadline_s":7}}`)
+	cp, root := layeredSetup(t, central, `{"search":{"embed_timeout_ms":900},"index":{"auto":"session","auto_deadline_s":7}}`)
 	c, src, notes, err := LoadLayered(cp, root, env(nil))
 	if err != nil {
 		t.Fatal(err)
@@ -74,10 +74,10 @@ func TestSearchAndAutoLayering(t *testing.T) {
 	if !strings.Contains(src["search"], "config.json") || strings.Contains(src["search"], "#repos") {
 		t.Errorf("search source: %v", src)
 	}
-	// index: the repo file (untrusted) sets auto and deadline; the repos entry's
+	// index: the repo file (untrusted) lowers auto and sets the deadline; the repos entry's
 	// debounce and the central auto_embed survive because the later layers leave them out
 	x := r.Index
-	if x.Auto != "edit" || x.AutoDeadlineS != 7 || x.AutoDebounceMS != 2000 || !*x.AutoEmbed || !*x.AutoSummarize {
+	if x.Auto != "session" || x.AutoDeadlineS != 7 || x.AutoDebounceMS != 2000 || !*x.AutoEmbed || !*x.AutoSummarize {
 		t.Errorf("index: %+v", x)
 	}
 	if len(notes) != 0 {

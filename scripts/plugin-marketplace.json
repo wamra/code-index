@@ -3,6 +3,6 @@
   "owner": { "name": "wamra" },
   "metadata": { "description": "code-index mod with the binaries bundled; this branch is the marketplace and the plugin" },
   "plugins": [
-    { "name": "code-index-search", "source": "./", "description": "Search, show, chunks, summarize, callers, callees, impact, path, status and reindex tools for the model over a repo's code index, automatic index refresh, and a /code command. Binaries for macOS, Linux and Windows are bundled." }
+    { "name": "code-index-search", "source": "./", "description": "Search, show, chunks, summarize, callers, callees, impact, path, status and reindex tools for the model over a repo's code index, automatic first index and refresh, a /code command, the code-search skill and the code-navigator agent. Binaries for macOS, Linux and Windows are bundled." }
   ]
 }

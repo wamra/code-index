@@ -6,15 +6,16 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/wamra/code-index/skills"
+	codeindex "github.com/wamra/code-index"
 )
 
-// skillsDir is the Claude Code skills directory: --dir, else <home>/.claude/skills.
+// skillsDir is the Claude Code skills directory: --dir, else skills inside
+// Claude Code's settings folder ($CLAUDE_CONFIG_DIR, else ~/.claude).
 func skillsDir(flagDir string) string {
 	if flagDir != "" {
 		return flagDir
 	}
-	return filepath.Join(homeDir(), ".claude", "skills")
+	return filepath.Join(claudeDir(), "skills")
 }
 
 func cmdInstallSkill(args []string, out, errw io.Writer) int {
@@ -32,7 +33,11 @@ func cmdInstallSkill(args []string, out, errw io.Writer) int {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return fail(errw, "install-skill: %v", err)
 	}
-	if err := os.WriteFile(target, skills.CodeSearch, 0o644); err != nil {
+	body, err := codeindex.Mod.ReadFile(codeindex.SkillPath)
+	if err != nil {
+		return fail(errw, "install-skill: %v", err)
+	}
+	if err := os.WriteFile(target, body, 0o644); err != nil {
 		return fail(errw, "install-skill: %v", err)
 	}
 	fmt.Fprintf(out, "skill installed: %s\n", target)

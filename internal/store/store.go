@@ -201,3 +201,33 @@ func (s *Store) SetMeta(ctx context.Context, key, value string) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
 	return err
 }
+
+// CheckpointForMove prepares the existing database at path to be renamed: it
+// folds the WAL into the main file (PRAGMA wal_checkpoint(TRUNCATE)), reads
+// meta.root (the repo the index was built for, "" when unset) and closes the
+// connection. Nothing is created or migrated: a missing or unreadable database,
+// or a checkpoint that is busy because another process has the database open,
+// is an error.
+func CheckpointForMove(path string) (root string, err error) {
+	setupCompilationCache()
+	q := url.Values{}
+	q.Add("mode", "rw")
+	q.Add("_pragma", "busy_timeout(3000)")
+	db, err := sql.Open("sqlite3", dsn(path, q))
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	var busy, logFrames, done int
+	if err := db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &done); err != nil {
+		return "", err
+	}
+	if busy != 0 {
+		return "", fmt.Errorf("the database is in use by another process (checkpoint busy)")
+	}
+	var v sql.NullString
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key='root'`).Scan(&v); err != nil && err != sql.ErrNoRows {
+		return "", fmt.Errorf("not an index database: %w", err)
+	}
+	return v.String, nil
+}

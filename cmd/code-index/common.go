@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 
 	"github.com/wamra/code-index/internal/config"
 	"github.com/wamra/code-index/internal/provider"
@@ -19,6 +20,16 @@ func homeDir() string {
 	}
 	return h
 }
+
+// lookPath finds the language servers and extractors that zero-configuration
+// discovery probes for; tests replace it so that a run does not depend on what
+// is installed on the machine.
+var lookPath = exec.LookPath
+
+// discovery is the zero-configuration fallback: while no config file defines a
+// language (and none sets "languages": {}) the effective languages are what config
+// init would write for this machine.
+func discovery() *config.Discovery { return &config.Discovery{Home: homeDir(), LookPath: lookPath} }
 
 // configPath is the global config file.
 func configPath() string { return config.Path(homeDir(), os.Getenv) }
@@ -38,7 +49,7 @@ func cwdRoot() string {
 // <root>/.Wammy/config.json merged (config.LoadLayered). The notes say what the
 // trust rule ignored; callers that print them use printNotes.
 func loadConfig(root string) (config.Config, config.Sources, []string, error) {
-	c, src, notes, err := config.LoadLayered(configPath(), root, os.Getenv)
+	c, src, notes, err := config.LoadLayeredDiscover(configPath(), root, os.Getenv, discovery())
 	if err != nil {
 		return config.Config{}, nil, nil, err
 	}
@@ -74,23 +85,33 @@ func newEmbedder(cfg config.Config, st *store.Store) (provider.Embedder, error) 
 
 // dbFor is the index database of the repo at root: CODE_INDEX_DB, else paths.db
 // of the layered config (so a repo file's paths count only when the repo is
-// trusted), else <root>/.Wammy/code.sqlite. Only the files are read, not
-// validated, so a mistake elsewhere in the config cannot move the database; a
-// file that is not valid JSON is an error.
-func dbFor(root string) (string, error) {
-	c, _, _, err := config.LoadLayered(configPath(), root, os.Getenv)
+// trusted, or when it is a bare file name), else <root>/.Wammy/code.sqlite. Only
+// the files are read, not validated, so a mistake elsewhere in the config cannot
+// move the database; a file that is not valid JSON is an error, and so is a
+// paths.db bare name that cannot be a file name. When the configured database
+// does not exist yet and the repo has one at the default location, that one is
+// moved there (adoptDefaultDB). cfgNotes are what the trust rule ignored, mv.Notes
+// what the move did or refused; callers print them (printNotes).
+func dbFor(root string) (db string, cfgNotes []string, mv adoption, err error) {
+	c, _, cfgNotes, err := config.LoadLayered(configPath(), root, os.Getenv)
 	if err != nil {
-		return "", err
+		return "", nil, adoption{}, err
 	}
-	return workspace.DBPath(root, homeDir(), c.Paths.DB, os.Getenv), nil
+	if err := workspace.ValidateDB(c.Paths.DB); err != nil {
+		return "", cfgNotes, adoption{}, fmt.Errorf("config %s: %w", configPath(), err)
+	}
+	db = workspace.DBPath(root, homeDir(), c.Paths.DB, os.Getenv)
+	return db, cfgNotes, adoptDefaultDB(root, db), nil
 }
 
 // openExisting opens the index of the repo that contains the working
 // directory (found by walking up to the nearest .git; its database is dbFor) and
-// returns the repo root.
-func openExisting() (*store.Store, string, error) {
+// returns the repo root. Config notes and the notes of a database move go to errw.
+func openExisting(errw io.Writer) (*store.Store, string, error) {
 	root := cwdRoot()
-	p, err := dbFor(root)
+	p, cfgNotes, mv, err := dbFor(root)
+	printNotes(errw, cfgNotes)
+	printNotes(errw, mv.Notes)
 	if err != nil {
 		return nil, "", err
 	}

@@ -37,6 +37,7 @@ func cmdIndex(args []string, out, errw io.Writer) int {
 	stdinHook := fs.Bool("stdin-hook", false, "with --hook: read the Claude Code hook JSON from stdin (cwd, event, edited file)")
 	event := fs.String("event", eventSession, "with --hook: what triggered the run, session or edit (--stdin-hook takes it from the hook JSON)")
 	status := fs.Bool("status", false, "with --hook: print one status line on stdout")
+	probe := fs.Bool("probe", false, "with --hook: decide only, run nothing; print {\"state\":\"indexed|will_index|none\",\"reason\":...} (will_index: an automatic run would build the first index)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil && hookArgsPresent(args) {
 		return 0 // a hook must never fail the host
@@ -46,14 +47,14 @@ func cmdIndex(args []string, out, errw io.Writer) int {
 		return 0
 	}
 	if err != nil || len(pos) > 1 {
-		fmt.Fprintln(errw, "index: usage: index [PATH] [--embed] [--summarize] [--force] [--no-edges] [--quiet] | index --hook [--stdin-hook] [--event session|edit] [--status] [PATH]")
+		fmt.Fprintln(errw, "index: usage: index [PATH] [--embed] [--summarize] [--force] [--no-edges] [--quiet] | index --hook [--stdin-hook] [--event session|edit] [--status] [--probe] [PATH]")
 		return 2
 	}
 	if *hook {
-		return cmdIndexHook(pos, *stdinHook, *event, *status, out, errw)
+		return cmdIndexHook(pos, *stdinHook, *event, *status, *probe, out, errw)
 	}
-	if *stdinHook || *status {
-		fmt.Fprintln(errw, "index: --stdin-hook and --status need --hook")
+	if *stdinHook || *status || *probe {
+		fmt.Fprintln(errw, "index: --stdin-hook, --status and --probe need --hook")
 		return 2
 	}
 	target := "."
@@ -64,9 +65,14 @@ func cmdIndex(args []string, out, errw io.Writer) int {
 		return fail(errw, "index: %s is not a directory", target)
 	}
 	root := workspace.Root(target)
-	db, err := dbFor(root)
+	db, _, mv, err := dbFor(root)
+	printNotes(errw, mv.Notes)
 	if err != nil {
 		return fail(errw, "index: %v", err)
+	}
+	if mv.Transient {
+		// the older index is busy: creating a new one next to it would make the orphan permanent
+		return fail(errw, "index: not creating %s while the index at the default location is in use", db)
 	}
 	st, err := store.Open(db)
 	if err != nil {
@@ -79,6 +85,10 @@ func cmdIndex(args []string, out, errw io.Writer) int {
 		} else if p != "" {
 			fmt.Fprintf(out, "added %s/ to %s\n", workspace.DirName, p)
 		}
+	} else if p, added, err := workspace.EnsureDBExcluded(root, db); err != nil {
+		fmt.Fprintf(errw, "index: could not exclude the database from git: %v\n", err)
+	} else if p != "" {
+		fmt.Fprintf(out, "added the database and its lock files (%d entries) to %s\n", len(added), p)
 	}
 	return runIndex(st, root, *force, *doEmbed, *doSummarize, *quiet, *noEdges, out, errw)
 }
@@ -93,7 +103,7 @@ func cmdSweep(args []string, out, errw io.Writer) int {
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
-	st, root, err := openExisting()
+	st, root, err := openExisting(errw)
 	if err != nil {
 		return fail(errw, "sweep: %v", err)
 	}
@@ -102,13 +112,16 @@ func cmdSweep(args []string, out, errw io.Writer) int {
 }
 
 func runIndex(st *store.Store, root string, force, doEmbed, doSummarize, quiet, noEdges bool, out, errw io.Writer) int {
-	cfg, _, notes, err := loadConfig(root)
+	cfg, csrc, notes, err := loadConfig(root)
 	printNotes(errw, notes)
 	if err != nil {
 		return fail(errw, "index: %v", err)
 	}
 	if len(cfg.Languages) == 0 {
-		return fail(errw, "index: no languages configured in %s; run `code-index config init`", configPath())
+		if csrc["discovery_state"] == config.DiscoveryOff {
+			return fail(errw, "index: no languages: %s", csrc["discovery"])
+		}
+		return fail(errw, "index: no languages configured in %s and none discovered on this machine; run `code-index config init` or add them under \"languages\"", configPath())
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()

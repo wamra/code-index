@@ -15,7 +15,8 @@ import (
 // version is set at release time with -ldflags "-X main.version=...".
 var version = ""
 
-func cmdVersion(_ []string, out, _ io.Writer) int {
+// versionString is the version `code-index version` prints.
+func versionString() string {
 	v := version
 	if v == "" {
 		v = "dev"
@@ -23,7 +24,11 @@ func cmdVersion(_ []string, out, _ io.Writer) int {
 			v = bi.Main.Version
 		}
 	}
-	fmt.Fprintln(out, "code-index", v)
+	return v
+}
+
+func cmdVersion(_ []string, out, _ io.Writer) int {
+	fmt.Fprintln(out, "code-index", versionString())
 	return 0
 }
 
@@ -53,6 +58,7 @@ func init() {
 		"install-skill": {cmdInstallSkill, "install-skill [--dir SKILLS_DIR] [--dry-run]   (writes the code-search skill, default ~/.claude/skills)"},
 		"install-hooks": {cmdInstallHooks, "install-hooks [--settings PATH] [--binary PATH] [--dry-run] [--uninstall]   (Claude Code command hooks that run `index --hook`, for use without the mod)"},
 		"install-mod":   {cmdInstallMod, "install-mod [--dir DIR] [--binary PATH] [--dry-run] [--uninstall]   (installs the Claude Code mod: search tools and /code; needs claude on PATH)"},
+		"setup":         {cmdSetup, "setup [--no-mod] [--no-skill] [--write-config] [--dry-run] [--binary PATH]   (make this machine converge to one code-index, one plugin copy, one skill, one trigger; what the installer scripts run)"},
 		"version":       {cmdVersion, "version"},
 	}
 }

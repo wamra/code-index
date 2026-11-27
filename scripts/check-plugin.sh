@@ -11,7 +11,15 @@ for t in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64.exe win
 done
 [ -f "$OUT/bin/code-index" ] || fail "missing the launcher"
 [ -z "$(find "$OUT/bin" -type f ! -perm -u+x)" ] || fail "a file in bin/ is not executable"
-for f in .claude-plugin/plugin.json hooks/hooks.json hooks/register.ts; do [ -f "$OUT/$f" ] || fail "missing $f"; done
+for f in .claude-plugin/plugin.json hooks/hooks.json hooks/register.ts skills/code-search/SKILL.md agents/code-navigator.md; do [ -f "$OUT/$f" ] || fail "missing $f"; done
+# the skill and the agent need a name and a description in their frontmatter; the agent also its tool list
+for f in skills/code-search/SKILL.md agents/code-navigator.md; do
+  [ "$(sed -n 1p "$OUT/$f")" = "---" ] || fail "$f has no frontmatter"
+  head="$(sed -n '2,/^---$/p' "$OUT/$f")"
+  for k in name description; do printf '%s\n' "$head" | grep -q "^$k: ." || fail "$f frontmatter has no $k"; done
+done
+sed -n '2,/^---$/p' "$OUT/agents/code-navigator.md" | grep -q "^tools: ." || fail "agents/code-navigator.md has no tools list"
+[ "$(wc -l < "$OUT/skills/code-search/SKILL.md")" -le 120 ] || fail "SKILL.md is longer than 120 lines"
 # The tree is its own marketplace (entry source "./") and pins no version anywhere, so the
 # plugin branch commit is the version and every rebuild is an update. Its marketplace name
 # must differ from "code-index", the one `code-index install-mod` registers.
@@ -34,6 +42,10 @@ grep -q "\"binary\"" "$OUT/.claude-plugin/plugin.json" || fail "plugin.json has 
 for tool in search show callers callees impact path status reindex; do
   grep -q "mcp__${name}__${tool}" "$OUT/hooks/register.ts" || fail "register.ts does not match a tool named mcp__${name}__${tool}"
 done
+# the system-prompt guidance hook and the option that switches it off
+grep -q "'prompt.compose'" "$OUT/hooks/register.ts" || fail "register.ts does not register a prompt.compose hook"
+grep -q "index', '--hook', '--probe'" "$OUT/hooks/register.ts" || fail "register.ts does not probe the binary for the guidance"
+grep -q "\"guidance\"" "$OUT/.claude-plugin/plugin.json" || fail "plugin.json has no guidance option"
 mod="$(sed -n 's/.*"modules": *\[ *"\.\/\([^"]*\)".*/\1/p' "$OUT/hooks/hooks.json")"
 [ -n "$mod" ] && [ -f "$OUT/hooks/$mod" ] || fail "hooks.json modules do not resolve"
 # With no bundled binary and nothing on PATH the launcher must exit 127, not loop or hang.

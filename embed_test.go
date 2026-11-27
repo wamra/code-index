@@ -93,3 +93,32 @@ func TestEmbeddedModIsConsistent(t *testing.T) {
 		}
 	}
 }
+
+// The skill and the agent ship inside the plugin: the embedded copy (what
+// install-mod writes) has them, with the frontmatter Claude Code needs, and
+// SkillPath is the same file as the one in the tree.
+func TestEmbeddedModHasSkillAndAgent(t *testing.T) {
+	for p, keys := range map[string][]string{
+		SkillPath: {"name: code-search", "description: "},
+		"plugins/" + PluginName + "/agents/code-navigator.md": {"name: code-navigator", "description: ", "tools: ", "model: "},
+	} {
+		b, err := Mod.ReadFile(p)
+		if err != nil {
+			t.Errorf("%s is not embedded: %v", p, err)
+			continue
+		}
+		head, _, ok := strings.Cut(strings.TrimPrefix(string(b), "---\n"), "\n---\n")
+		if !strings.HasPrefix(string(b), "---\n") || !ok {
+			t.Errorf("%s has no frontmatter", p)
+			continue
+		}
+		for _, k := range keys {
+			if !strings.Contains(head, k) {
+				t.Errorf("%s: frontmatter lacks %q", p, k)
+			}
+		}
+	}
+	if b, _ := Mod.ReadFile(SkillPath); strings.Count(string(b), "\n") > 120 {
+		t.Error("the skill is longer than 120 lines")
+	}
+}

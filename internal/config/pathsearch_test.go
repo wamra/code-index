@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -81,7 +82,7 @@ func TestUntrustedRepoFileKeepsSearchDropsPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	fix := `define it in ` + cp + ` under repos."` + root + `", or set repos."` + root + `".trust_repo_config to true`
-	want := r + ": ignored paths (a repo file cannot choose where the index is written unless trusted); " + fix
+	want := r + ": ignored paths.db " + strconv.Quote(root+"/elsewhere.sqlite") + " (a repo file may only name the database with a bare file name such as \"myindex.sqlite\", which is kept in .Wammy/; a path needs trust); " + fix
 	if len(notes) != 1 || notes[0] != want {
 		t.Errorf("notes = %q\nwant %q", notes, want)
 	}

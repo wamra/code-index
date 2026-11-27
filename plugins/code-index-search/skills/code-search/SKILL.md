@@ -1,0 +1,53 @@
+---
+name: code-search
+description: Navigate a codebase through its code index instead of grepping. Use when asked "where is X defined", "who calls X", "what does X call", "call graph", "impact of changing X", "what breaks if I change", "find the function that does Y", "how does X reach Y", "navigate this codebase", "unfamiliar repo", or "where should I start". Returns symbols with signatures, doc comments and summaries, and resolved call edges with a confidence, which text search cannot give.
+---
+
+# code-search
+
+`code-index` keeps one SQLite index per repo (where it lives is configurable: `code-index config` shows it as `_db`): every symbol with kind, qualified name, `path:line`, signature and doc comment, plus the call graph. It refreshes itself and a git repo with source files gets its first index automatically; nothing has to be set up.
+
+Tools: with the code-index-search plugin the model has `mcp__code-index-search__search`, `show`, `chunks`, `summarize`, `callers`, `callees`, `impact`, `path`, `status` and `reindex` (same suffixes). Without it, run the same commands with Bash: `code-index search "..."`, `code-index show SYMBOL`, and so on. The recipes use the short names.
+
+## Recipes
+
+**Where is X defined / find code that does Y**
+1. `search` with the identifier, a path fragment, or a plain-language description. An identifier-shaped query ranks the definition first; a description goes to semantic or full-text search (the `route:` line says which). Narrow with `kind` (function, class, method, file), `lang`, `path`.
+2. `show` the best hit by qualified name or `path:line`; set `source` to get its lines. Read the file only when `show` is not enough.
+
+**Who calls X / what does X call**
+- `callers SYMBOL` lists call sites as `path:line  caller  [source confidence reason]`; `callees SYMBOL` lists what it calls (a file path lists that file's top-level calls).
+- `exact` is a resolved call, `alias` went through an alias, `candidate` may be the call (check it), `dynamic` only has the expression text. Treat `candidate` as a lead, `exact` as a fact.
+- Two functions share a name: pass `path:line` (the bare name lists the candidates).
+
+**What breaks if I change X (before a refactor)**
+- `impact SYMBOL` gives the transitive callers, d1 direct, d2 their callers (depth 3 by default, up to 10). Then `show` the d1 callers that matter and read only those. Run it before changing a widely used function.
+
+**How does A reach B**
+- `path FROM TO` prints the shortest call chain, one hop per line, or says there is none. A dynamic call can hide a real path, so a "no path" answer is a lead, not proof.
+
+**Orient in an unfamiliar repo**
+- `status` for the size of the index, then `search` with `kind: file` and a topic word, `chunks` on a file to see its symbols, `callees` on its entry point. For a wide question (blast radius, tracing a flow) hand it to the code-navigator agent, which keeps the tool output out of the main conversation.
+
+**Chunks and summaries**
+- `chunks TARGET` shows the text that is embedded and searched for a symbol or file (a file's own chunk first), with its summary when one exists.
+- `summarize TARGET` CALLS THE CONFIGURED MODEL (a hosted provider sends the code off the machine). Use it only when a summary is wanted, on one symbol or file at a time. `search`, `show`, `chunks`, `callers`, `callees`, `impact`, `path` and `status` never call a model.
+
+## Fresh or stale
+
+- A hit marked `[file changed since indexing]` (`[stale: modified]` in the CLI) has moved: read the file before trusting the line number.
+- `status` shows how many indexed files changed or were deleted since indexing. If it says STALE and the index did not refresh itself, run `reindex` (CLI: `code-index sweep`). It may start language servers, so do not call it in a loop.
+- The index refreshes at session start and after edits unless `index.auto` is off or the plugin option `auto_index` is false.
+
+## When to use Grep or Read instead
+
+- Raw text: a string literal, an error message, a config key, a TODO, a regex.
+- A language or file type with no configured extractor, or code the index does not hold (generated, vendored, ignored files).
+- A tool says the repo has no index (a non-git directory, or no file of a configured language), or `status` shows the index is stale and `reindex` fails.
+- An empty `callers` answer means no edge was recorded, not that nothing calls it: dynamic calls, other languages and files an extractor did not analyze are invisible. Grep the name when it matters.
+
+## Limits
+
+- Edges come from the language's extractors (a language server's call hierarchy or references; exec extractors such as the PowerShell parser or `wammybash`). Built-in cmdlets and external commands are not in the graph.
+- A call site maps to the innermost function, method or class that contains it; top-level code has the file as caller.
+- `code-index doctor` checks the config, the extractors, the index and what keeps it fresh; `code-index config` shows the effective configuration (values marked discovered come from the tools found on this machine).

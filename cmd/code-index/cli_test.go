@@ -440,7 +440,7 @@ func TestInstallSkill(t *testing.T) {
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmp, "claude"))
-	want := filepath.Join(tmp, ".claude", "skills", "code-search", "SKILL.md")
+	want := filepath.Join(tmp, "claude", "skills", "code-search", "SKILL.md") // under CLAUDE_CONFIG_DIR, where Claude Code reads skills
 	if out := mustOK(t, "install-skill", "--dry-run"); !strings.Contains(out, want) {
 		t.Errorf("dry run: %s", out)
 	}
@@ -466,3 +466,17 @@ func TestInstallSkill(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// fakeLookPath stands in for exec.LookPath in the tests: only the names listed
+// (comma separated) in CODE_INDEX_TEST_FOUND exist, so zero-configuration
+// discovery never depends on what is installed on the machine running them.
+func fakeLookPath(name string) (string, error) {
+	for _, f := range strings.Split(os.Getenv("CODE_INDEX_TEST_FOUND"), ",") {
+		if f != "" && f == name {
+			return "/fake/" + name, nil
+		}
+	}
+	return "", exec.ErrNotFound
+}
+
+func init() { lookPath = fakeLookPath }

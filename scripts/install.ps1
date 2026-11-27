@@ -1,32 +1,90 @@
-# Install code-index from a local checkout on Windows (PowerShell).
-# Builds the binary with Go, puts it in $env:LOCALAPPDATA\code-index\bin,
-# writes a starter config when none exists, installs the code-search skill and
-# the code-index-search mod (model tools and /code in Claude Code), then runs
-# doctor.
-# UNTESTED on Windows: written and cross-compile-checked on macOS only.
-param([string]$BinDir = (Join-Path $env:LOCALAPPDATA 'code-index\bin'), [switch]$NoSkill, [switch]$NoMod)
+# Install or upgrade code-index on Windows (PowerShell), from a release archive or a checkout.
+# The script only obtains the binary (code-index.exe next to it in a release archive, -Binary FILE,
+# or a build with Go) and swaps it into -BinDir ($env:LOCALAPPDATA\code-index\bin by default).
+# Everything else is decided by `code-index setup`, the same command install.sh runs, so a re-run
+# converges instead of installing things twice: one plugin copy, one code-search skill, one trigger
+# for the automatic runs, no config file unless -WriteConfig. A second run right after the first
+# prints "setup: no changes".
+# UNTESTED on Windows: written and parse-checked on macOS only.
+#
+# Usage: install.ps1 [-Binary FILE] [-BinDir DIR] [-NoSkill] [-NoMod] [-WriteConfig] [-DryRun]
+param(
+  [string]$Binary = '',
+  [string]$BinDir = (Join-Path $env:LOCALAPPDATA 'code-index\bin'),
+  [switch]$NoSkill, [switch]$NoMod, [switch]$WriteConfig, [switch]$DryRun
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-if (-not (Get-Command go -ErrorAction SilentlyContinue)) { throw 'Go is required to build from source: https://go.dev/dl/' }
-New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-$exe = Join-Path $BinDir 'code-index.exe'
-$version = 'dev'
-$described = git -C $root describe --tags --always --dirty 2>$null
-if ($LASTEXITCODE -eq 0 -and $described) { $version = $described }
-$env:CGO_ENABLED = '0'
-Push-Location $root
-try { go build -ldflags "-s -w -X main.version=$version" -o $exe ./cmd/code-index } finally { Pop-Location }
-& $exe version
-if ($env:Path -notlike "*$BinDir*") { Write-Host "NOTE: add $BinDir to your PATH." }
-$config = $env:CODE_INDEX_CONFIG
-if (-not $config) { $config = Join-Path $env:USERPROFILE '.config\code-index\config.json' }
-if (-not (Test-Path $config)) { & $exe config init }
-if (-not $NoSkill) { & $exe install-skill }
-if (-not $NoMod) {
-  # Writes the marketplace, registers it with claude and installs the plugin with this binary;
-  # repeatable. Exits non-zero when claude is not on PATH (files are still written, commands printed).
-  & $exe install-mod --binary $exe
-  if ($LASTEXITCODE -ne 0) { Write-Host 'NOTE: the code-index-search mod is not installed; fix the cause above and run: code-index install-mod' }
+$target = Join-Path $BinDir 'code-index.exe'
+
+# Archive layout: the script and the binary share a directory.
+if (-not $Binary) {
+  $next = Join-Path $PSScriptRoot 'code-index.exe'
+  if (Test-Path -LiteralPath $next) { $Binary = $next }
 }
-& $exe doctor
-Write-Host 'Next: cd <repo>; code-index index'
+$tmp = $null
+try {
+  if ($Binary) {
+    if (-not (Test-Path -LiteralPath $Binary -PathType Leaf)) { throw "binary not found: $Binary" }
+    $src = $Binary
+  } else {
+    if (-not (Get-Command go -ErrorAction SilentlyContinue)) { throw 'Go is required to build from source (or use a release archive): https://go.dev/dl/' }
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('code-index-' + [System.Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    $src = Join-Path $tmp 'code-index.exe'
+    $version = 'dev'
+    $described = git -C $root describe --tags --always --dirty 2>$null
+    if ($LASTEXITCODE -eq 0 -and $described) { $version = $described }
+    Write-Host '== building code-index'
+    $env:CGO_ENABLED = '0'
+    Push-Location $root
+    try { go build -ldflags "-s -w -X main.version=$version" -o $src ./cmd/code-index } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw 'go build failed' }
+  }
+
+  # What is installed now: its version, and whether it is byte-identical to the new binary.
+  $oldVersion = ''
+  $identical = $false
+  if (Test-Path -LiteralPath $target -PathType Leaf) {
+    try {
+      $line = (& $target version 2>$null | Select-Object -First 1)
+      if ($LASTEXITCODE -eq 0 -and $line) { $oldVersion = ($line -split '\s+')[1] }
+    } catch { $oldVersion = '' }
+    if ((Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash) { $identical = $true }
+  }
+
+  $runner = $src
+  if (-not $DryRun) {
+    New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+    if (-not $identical) {
+      # a running code-index.exe cannot be overwritten but can be renamed away
+      Copy-Item -LiteralPath $src -Destination "$target.new" -Force
+      if (Test-Path -LiteralPath $target) { Move-Item -LiteralPath $target -Destination "$target.old" -Force }
+      Move-Item -LiteralPath "$target.new" -Destination $target -Force
+      Remove-Item -LiteralPath "$target.old" -Force -ErrorAction SilentlyContinue
+    }
+    $runner = $target
+  }
+
+  $setupArgs = @('setup', '--binary', $target, "--previous-version=$oldVersion")
+  if ($identical) { $setupArgs += '--previous-identical' }
+  if ($NoSkill) { $setupArgs += '--no-skill' }
+  if ($NoMod) { $setupArgs += '--no-mod' }
+  if ($WriteConfig) { $setupArgs += '--write-config' }
+  if ($DryRun) { $setupArgs += '--dry-run' }
+  Write-Host '== setup'
+  & $runner @setupArgs
+  $rc = $LASTEXITCODE
+
+  if (-not $DryRun) {
+    Write-Host '== health check (configuration, language servers, embedder, duplicates)'
+    & $target doctor --no-index
+    Write-Host 'Next: cd <repo>; code-index index    (embeddings: code-index index --embed)'
+  }
+  exit $rc
+} finally {
+  if ($tmp) {
+    Remove-Item -LiteralPath (Join-Path $tmp 'code-index.exe') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+  }
+}

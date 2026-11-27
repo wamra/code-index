@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/wamra/code-index/internal/provider"
+	"github.com/wamra/code-index/internal/workspace"
 )
 
 // DefaultMaxFileSize is index.max_file_size when unset (bytes).
@@ -52,9 +53,11 @@ type Language struct {
 // DefaultDB is paths.db when unset: the index database of a repo.
 const DefaultDB = "{root}/.Wammy/code.sqlite"
 
-// Paths is the "paths" section. An empty value means the default; a leading "~"
-// is the home directory, "{root}" the repo root and a relative value is
-// relative to the repo root. CODE_INDEX_DB overrides db.
+// Paths is the "paths" section. An empty value means the default. A bare name
+// (no path separator, not "~", no "{root}": "myindex.sqlite") is a file inside
+// <root>/.Wammy/. Any other value is a path: a leading "~" is the home
+// directory, "{root}" the repo root and a relative value is relative to the repo
+// root. CODE_INDEX_DB overrides db and is always read as a path.
 type Paths struct {
 	DB string `json:"db,omitempty"` // the index database of the repo
 }
@@ -144,6 +147,9 @@ type Index struct {
 	AutoEmbed      *bool    `json:"auto_embed,omitempty"`       // automatic runs also embed (default false)
 	AutoSummarize  *bool    `json:"auto_summarize,omitempty"`   // automatic runs also summarize (default false)
 	AutoDeadlineS  int      `json:"auto_deadline_s,omitempty"`  // wall-clock bound of one automatic run
+	// AutoCreate lets an automatic run build the index of a git repo that has
+	// none yet (default true). An untrusted repo file can only switch it off.
+	AutoCreate *bool `json:"auto_create,omitempty"`
 }
 
 // resolved fills the defaults of the index section.
@@ -162,6 +168,10 @@ func (x Index) resolved() Index {
 	}
 	if x.AutoDeadlineS == 0 {
 		x.AutoDeadlineS = DefaultAutoDeadlineS
+	}
+	if x.AutoCreate == nil {
+		t := true
+		x.AutoCreate = &t
 	}
 	f := false
 	if x.AutoEmbed == nil {
@@ -263,7 +273,7 @@ func readFile(path string) (c Config, sections map[string]bool, entrySections ma
 // effective values. found reports whether the file existed.
 //
 // Environment, applied over the file: CODE_INDEX_EMBED_{PROVIDER,MODEL,BASE_URL},
-// CODE_INDEX_SUMMARIZE_{PROVIDER,MODEL,BASE_URL} and CODE_INDEX_AUTO (index.auto).
+// CODE_INDEX_SUMMARIZE_{PROVIDER,MODEL,BASE_URL} CODE_INDEX_AUTO (index.auto) and CODE_INDEX_AUTO_CREATE (index.auto_create).
 func Load(path string, getenv func(string) string) (c Config, found bool, err error) {
 	c, _, _, found, err = readFile(path)
 	if err != nil {
@@ -302,6 +312,14 @@ func applyEnv(c *Config, getenv func(string) string) {
 	set(&c.Summarize.Model, "CODE_INDEX_SUMMARIZE_MODEL")
 	set(&c.Summarize.BaseURL, "CODE_INDEX_SUMMARIZE_BASE_URL")
 	set(&c.Index.Auto, "CODE_INDEX_AUTO")
+	switch strings.ToLower(getenv("CODE_INDEX_AUTO_CREATE")) {
+	case "0", "false", "off", "no":
+		f := false
+		c.Index.AutoCreate = &f
+	case "1", "true", "on", "yes":
+		t := true
+		c.Index.AutoCreate = &t
+	}
 }
 
 // EmbedEnabled reports whether an embedder is configured and switched on.
@@ -352,6 +370,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Index.validate(""); err != nil {
+		return err
+	}
+	if err := workspace.ValidateDB(c.Paths.DB); err != nil {
 		return err
 	}
 	if err := c.validateExtractors(); err != nil {
@@ -476,7 +497,9 @@ func (c Config) out(comment string) out {
 // Effective renders the resolved config as JSON. API keys are never read:
 // only the NAME of the key variable is shown, with whether it is set. src
 // says which file each section came from. db is the resolved index database of
-// the current repo (shown as "_db"; paths.db shows the setting itself).
+// the current repo (shown as "_db"; paths.db shows the setting itself). When the
+// loader ran with discovery, "_languages" says which case applies: discovered,
+// configured or off (see LoadLayeredDiscover).
 func Effective(c Config, src Sources, getenv func(string) string, db string) []byte {
 	r := c.Resolved()
 	state := func(name string) string {
@@ -490,6 +513,12 @@ func Effective(c Config, src Sources, getenv func(string) string, db string) []b
 	}
 	o := r.out("")
 	src = effectiveSources(r, src, o.Extractors)
+	langs := ""
+	if d, ok := src["discovery"]; ok {
+		langs = src["discovery_state"] + ": " + d
+	}
+	delete(src, "discovery")
+	delete(src, "discovery_state")
 	b, _ := json.MarshalIndent(struct {
 		Sources Sources `json:"_sources"`
 		out
@@ -499,7 +528,8 @@ func Effective(c Config, src Sources, getenv func(string) string, db string) []b
 		SummarizeCap string `json:"_summarize_daily_cap"`
 		RepoConfig   string `json:"_repo_config"`
 		DB           string `json:"_db"`
-	}{src, o, state(r.Embed.APIKeyEnv), state(r.Summarize.APIKeyEnv), capText(r.Embed.DailyCap), capText(r.Summarize.DailyCap), repoTrust(r, src), db}, "", "  ")
+		Languages    string `json:"_languages,omitempty"`
+	}{src, o, state(r.Embed.APIKeyEnv), state(r.Summarize.APIKeyEnv), capText(r.Embed.DailyCap), capText(r.Summarize.DailyCap), repoTrust(r, src), db, langs}, "", "  ")
 	return append(b, '\n')
 }
 
@@ -524,7 +554,7 @@ func capText(f func() (int, string)) string {
 }
 
 // InitComment is the "_comment" of the file written by `config init`.
-const InitComment = "code-index configuration. embed: provider \"ollama\", \"openai\" (any OpenAI-compatible server) or \"bedrock\"; set enabled to true to build and use embeddings (without them everything works through full-text search). api_key_env is the NAME of an environment variable holding the API key, never the key itself. summarize: the model that writes the one-line summaries of functions and chunks that `code-index summarize` (and `index --summarize`) store; nothing is summarized unless one of them runs. Same provider fields as embed plus enabled, max_tokens, temperature, max_items_per_run (model calls in one run, 0 = no limit), max_items_per_day (UTC day; 0 = 2000 for a hosted provider, unlimited for a local one, negative = unlimited), max_input_chars (default 8000) and kinds (function, chunk; default both). Hosted providers (anthropic, bedrock, openai on a public URL) send source code off the machine. languages: one entry per language, with its extensions (they must include the dot) and the extractor(s) that give its symbols and call edges, in run order. extractors: the definitions the languages name; type \"lsp\" is a language server (argv is the command line), type \"exec\" is a subprocess that prints JSON-lines records ({root}, {listFile} and {embedded:NAME} are replaced in argv); powershell-ast is built in. The older shape (a language with command, args, env) is still read. index.ignore: path or glob patterns skipped in addition to .gitignore; index.max_file_size in bytes. paths.db: the index database (default {root}/.Wammy/code.sqlite; ~ is the home directory, {root} the repo root, a relative path is relative to the repo root). search: default_k (hits when --k is not given), rrf_k (rank-fusion constant), candidate_multiplier and min_candidates (candidates per search leg: the multiplier times k, at least min_candidates), path_filter_multiplier and path_filter_max (vector candidates widened while --path filters afterwards), embed_timeout_ms (how long a query waits for its embedding before falling back to full text, default 3000) and max_terms (query terms used for full-text matching, default 24); 0 means the default. index.auto keeps the index current without running `index` yourself: \"off\", \"session\" (a run at session start) or \"edit\" (also after file edits; default), started by the Claude Code mod or by `code-index install-hooks` through `index --hook`; auto_debounce_ms (minimum gap between automatic runs for one repo, default 10000), auto_deadline_s (wall-clock bound of one automatic run, default 120), auto_embed and auto_summarize (default false: automatic runs also embed / summarize; a repo's own file cannot set them unless trusted). A manual `index` ignores these keys. repos: settings for one repo, keyed by its root path, same shape as this file (trust_repo_config true also lets that repo's own .Wammy/config.json define extractors and commands; otherwise it can only set language extensions, extractor names, index and search; its paths are ignored). Environment overrides: CODE_INDEX_CONFIG, CODE_INDEX_DB, CODE_INDEX_AUTO, CODE_INDEX_{EMBED,SUMMARIZE}_{PROVIDER,MODEL,BASE_URL}."
+const InitComment = "code-index configuration. embed: provider \"ollama\", \"openai\" (any OpenAI-compatible server) or \"bedrock\"; set enabled to true to build and use embeddings (without them everything works through full-text search). api_key_env is the NAME of an environment variable holding the API key, never the key itself. summarize: the model that writes the one-line summaries of functions and chunks that `code-index summarize` (and `index --summarize`) store; nothing is summarized unless one of them runs. Same provider fields as embed plus enabled, max_tokens, temperature, max_items_per_run (model calls in one run, 0 = no limit), max_items_per_day (UTC day; 0 = 2000 for a hosted provider, unlimited for a local one, negative = unlimited), max_input_chars (default 8000) and kinds (function, chunk; default both). Hosted providers (anthropic, bedrock, openai on a public URL) send source code off the machine. languages: one entry per language, with its extensions (they must include the dot) and the extractor(s) that give its symbols and call edges, in run order. extractors: the definitions the languages name; type \"lsp\" is a language server (argv is the command line), type \"exec\" is a subprocess that prints JSON-lines records ({root}, {listFile} and {embedded:NAME} are replaced in argv); powershell-ast is built in. The older shape (a language with command, args, env) is still read. index.ignore: path or glob patterns skipped in addition to .gitignore; index.max_file_size in bytes. paths.db: the index database (default {root}/.Wammy/code.sqlite). A bare file name such as \"myindex.sqlite\" (no path separator) is a file inside the repo's .Wammy/ directory; any other value is a path: ~ is the home directory, {root} the repo root, a relative path is relative to the repo root. CODE_INDEX_DB is always read as a path. Changing it moves an existing index of the repo from the default location to the new one. search: default_k (hits when --k is not given), rrf_k (rank-fusion constant), candidate_multiplier and min_candidates (candidates per search leg: the multiplier times k, at least min_candidates), path_filter_multiplier and path_filter_max (vector candidates widened while --path filters afterwards), embed_timeout_ms (how long a query waits for its embedding before falling back to full text, default 3000) and max_terms (query terms used for full-text matching, default 24); 0 means the default. index.auto keeps the index current without running `index` yourself: \"off\", \"session\" (a run at session start) or \"edit\" (also after file edits; default), started by the Claude Code mod or by `code-index install-hooks` through `index --hook`; auto_debounce_ms (minimum gap between automatic runs for one repo, default 10000), auto_deadline_s (wall-clock bound of one automatic run, default 120), auto_embed and auto_summarize (default false: automatic runs also embed / summarize; a repo's own file cannot set them unless trusted) and auto_create (default true: an automatic run in a git repo that has no index yet and has files of a configured language builds it; a repo's own file can only set it to false). A manual `index` ignores these keys. repos: settings for one repo, keyed by its root path, same shape as this file (trust_repo_config true also lets that repo's own .Wammy/config.json define extractors and commands; otherwise it can only set language extensions, extractor names, index and search; its paths.db is ignored unless it is a bare file name). Environment overrides: CODE_INDEX_CONFIG, CODE_INDEX_DB, CODE_INDEX_AUTO, CODE_INDEX_AUTO_CREATE (true or false), CODE_INDEX_{EMBED,SUMMARIZE}_{PROVIDER,MODEL,BASE_URL}."
 
 // KnownServers are the language server commands `config init` looks for on PATH.
 var KnownServers = []struct {

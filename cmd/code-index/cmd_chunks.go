@@ -41,7 +41,7 @@ func cmdChunks(args []string, out, errw io.Writer) int {
 		return 2
 	}
 	n := min(*limit, maxChunkLimit)
-	st, root, err := openExisting()
+	st, root, err := openExisting(errw)
 	if err != nil {
 		return fail(errw, "chunks: %v", err)
 	}

@@ -141,7 +141,7 @@ func hookDir(in hookInput, dir string) string {
 // stdout unless asked (--status), never prompts and exits 0 whatever happens,
 // except for an invalid configuration (exit 1: the one failure the user must
 // see; a run that merely failed or hit its deadline is a note on stderr).
-func cmdIndexHook(pos []string, stdinHook bool, event string, status bool, out, errw io.Writer) (code int) {
+func cmdIndexHook(pos []string, stdinHook bool, event string, status, probe bool, out, errw io.Writer) (code int) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(errw, "index --hook: panic: %v\n%s", r, debug.Stack())
@@ -197,8 +197,21 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status bool, out, 
 		fmt.Fprintf(errw, "index --hook: %v\n", err)
 		return 1
 	}
+	dbPath := workspace.DBPath(root, homeDir(), cfg.Paths.DB, os.Getenv)
+	// --probe decides only and runs nothing: it never moves a database, it only counts an adoptable default as an index
+	var mv adoption
+	if !probe {
+		mv = adoptDefaultDB(root, dbPath)
+		notes = append(notes, mv.Notes...)
+	}
 	for _, n := range notes {
 		fmt.Fprintf(errw, "index --hook: note: %s\n", n)
+		say("note: %s", n)
+	}
+	_, statErr := os.Stat(dbPath)
+	hasIndex := statErr == nil || (probe && adoptable(root, dbPath))
+	if probe {
+		return hookProbe(root, cfg, hasIndex, notes, out)
 	}
 	switch {
 	case cfg.Index.Auto == config.AutoOff:
@@ -207,10 +220,20 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status bool, out, 
 		return skip("index.auto is %q: edits start no run", config.AutoSession)
 	case len(cfg.Languages) == 0:
 		return skip("no languages configured")
+	case mv.Transient:
+		return skip("the index at the default location could not be moved to %s yet (it is in use); not creating a new one next to it", dbPath)
 	}
-	dbPath := workspace.DBPath(root, homeDir(), cfg.Paths.DB, os.Getenv)
-	if _, err := os.Stat(dbPath); err != nil {
-		return skip("%s has no index yet (run `code-index index` there once)", root)
+	creating := false
+	if !hasIndex {
+		if why := noAutoCreate(root, cfg); why != "" {
+			return skip("%s has no index yet (%s; run `code-index index` there to build it)", root, why)
+		}
+		// the one place an automatic run makes a directory in a repo: the database's
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+			fmt.Fprintf(errw, "index --hook: %v\n", err)
+			return 0
+		}
+		creating = true
 	}
 
 	// auto.lock serializes the decision (debounce check and state write) and
@@ -272,6 +295,21 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status bool, out, 
 		return 0
 	}
 	defer store1.Close()
+	if creating {
+		// same as a manual `index`: keep .Wammy/ (or a database elsewhere in the repo) out of git (only .git/info/exclude is written)
+		if workspace.InWorkspaceDir(root, dbPath) {
+			if p, err := workspace.EnsureExcluded(root); err != nil {
+				fmt.Fprintf(errw, "index --hook: could not exclude %s/ from git: %v\n", workspace.DirName, err)
+			} else if p != "" {
+				fmt.Fprintf(errw, "index --hook: note: added %s/ to %s\n", workspace.DirName, p)
+			}
+		} else if p, added, err := workspace.EnsureDBExcluded(root, dbPath); err != nil {
+			fmt.Fprintf(errw, "index --hook: could not exclude the database from git: %v\n", err)
+		} else if p != "" {
+			fmt.Fprintf(errw, "index --hook: note: added the database and its lock files (%d entries) to %s\n", len(added), p)
+		}
+		say("building the first index of %s", root)
+	}
 
 	res, err := indexer.Run(ctx, store1, cfg, indexer.Options{Root: root})
 	switch {
@@ -315,6 +353,69 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status bool, out, 
 	}
 	finish(outcome, summary)
 	say("%s", summary)
+	return 0
+}
+
+// noAutoCreate says why an automatic run must not build the first index of the
+// repo at root, or "" when it may: index.auto_create is on, root is a git
+// repo that is neither the home directory nor a filesystem root, and the repo
+// holds at least one file of a configured language (a bounded walk that stops
+// at the first one, see indexer.HasCandidate).
+func noAutoCreate(root string, cfg config.Config) string {
+	switch {
+	case !*cfg.Index.AutoCreate:
+		return "index.auto_create is off"
+	case !workspace.IsGitRepo(root):
+		return "not a git repository"
+	case filepath.Dir(root) == root:
+		return "the repo root is a filesystem root"
+	case sameDir(root, homeDir()):
+		return "the repo root is the home directory"
+	case !indexer.HasCandidate(root, cfg, 0):
+		return "no file of a configured language"
+	}
+	return ""
+}
+
+// sameDir reports whether a and b are the same directory.
+func sameDir(a, b string) bool {
+	ca, cb := a, b
+	if r, err := filepath.EvalSymlinks(a); err == nil {
+		ca = r
+	}
+	if r, err := filepath.EvalSymlinks(b); err == nil {
+		cb = r
+	}
+	return filepath.Clean(ca) == filepath.Clean(cb)
+}
+
+// hookProbe is `index --hook --probe`: it prints whether the repo has an index
+// or an automatic run would build one, and runs nothing. notes are the config
+// notes (what the trust rule ignored, a database move), so that a caller that
+// drops stderr still sees them.
+func hookProbe(root string, cfg config.Config, hasIndex bool, notes []string, out io.Writer) int {
+	state, reason := "none", ""
+	switch {
+	case hasIndex:
+		state = "indexed"
+	case cfg.Index.Auto == config.AutoOff:
+		reason = "index.auto is off and the repo has no index"
+	case len(cfg.Languages) == 0:
+		reason = "no languages configured"
+	default:
+		if why := noAutoCreate(root, cfg); why != "" {
+			reason = why
+		} else {
+			state = "will_index"
+		}
+	}
+	b, _ := json.Marshal(struct {
+		State  string   `json:"state"`
+		Reason string   `json:"reason,omitempty"`
+		Root   string   `json:"root"`
+		Notes  []string `json:"notes,omitempty"`
+	}{state, reason, root, notes})
+	fmt.Fprintf(out, "%s\n", b)
 	return 0
 }
 

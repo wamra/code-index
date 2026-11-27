@@ -16,7 +16,7 @@ for t in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows
   exe=code-index; [ "$os" = windows ] && exe=code-index.exe
   ( cd "$ROOT" && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$stage/$exe" ./cmd/code-index )
   cp "$ROOT/LICENSE" "$ROOT/README.md" "$stage/"
-  cp "$ROOT/skills/code-search/SKILL.md" "$stage/SKILL.md"
+  cp "$ROOT/plugins/code-index-search/skills/code-search/SKILL.md" "$stage/SKILL.md"
   if [ "$os" = windows ]; then cp "$ROOT/scripts/install.ps1" "$stage/"; else cp "$ROOT/scripts/install.sh" "$stage/"; chmod 0755 "$stage/install.sh"; fi
   if [ "$os" = windows ]; then ( cd "$OUT" && zip -qr "$name.zip" "$name" ); else tar -C "$OUT" -czf "$OUT/$name.tar.gz" "$name"; fi
   rm -rf "$stage"

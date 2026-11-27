@@ -28,28 +28,62 @@ falls back to names and full text.
 **macOS, Linux:**
 
 ```
-scripts/install.sh              # builds, installs to ~/.local/bin, writes a starter config, adds the skill and the mod, runs doctor
+scripts/install.sh              # builds, installs to ~/.local/bin, sets up the mod (or keeps the plugin you have), runs doctor
 cd <repo> && code-index index   # index a repo
 ```
 
-Flags: `--bin-dir DIR`, `--no-skill`, `--no-mod`. The installer writes the global config
-only when none exists.
+The same command installs and upgrades, and it never installs a thing twice. Flags: `--bin-dir DIR`,
+`--binary FILE` (install this binary instead of building), `--no-skill`, `--no-mod`, `--write-config`,
+`--dry-run` (print the plan, change nothing). The script only gets the binary and swaps it in
+atomically; the rest is `code-index setup` (below), which `install.ps1` runs too.
 
-**Windows (PowerShell):** `scripts\install.ps1` (`-BinDir`, `-NoSkill`, `-NoMod`).
+**Windows (PowerShell):** `scripts\install.ps1` (`-BinDir`, `-Binary`, `-NoSkill`, `-NoMod`,
+`-WriteConfig`, `-DryRun`). From a release archive it installs the `code-index.exe` next to it.
 
-**By hand:** `go build -o code-index ./cmd/code-index`, then
-`code-index config init` and `code-index install-skill`.
+**By hand:** `go build -o code-index ./cmd/code-index`, then `code-index setup`
+(or the single steps: `code-index install-skill`, `install-mod`, `install-hooks`, `config init`).
+
+**`code-index setup [--no-mod] [--no-skill] [--write-config] [--dry-run] [--binary PATH]`** makes the
+machine converge to exactly one of each and prints one line per item (`binary`, `plugin`, `skill`,
+`hooks`, `config`), then `setup: no changes` when a run changed nothing:
+
+- **Binary.** `upgraded X → Y`, `already at Y` or `installed Y` (the scripts pass the previous version in).
+  It warns when another `code-index` comes first on PATH.
+- **Plugin.** `code-index-search` from any marketplace this project publishes counts. Neither installed:
+  `install-mod` as before. Only the local one (`code-index-search@code-index`): refreshed only when
+  the marketplace files, its registration or the mod's `binary` option differ; a `binary` option that
+  pointed at another binary that still exists is repointed, with a warning. The GitHub one
+  (`code-index-search@code-index-plugin`) installed: it is the plugin in use, it updates through
+  `claude plugin update`, and no local marketplace is registered. Both installed: the local copy is
+  uninstalled (its marketplace and directory are removed only when they are the ones `install-mod` wrote).
+  `--no-mod` leaves plugins alone. Without `claude` on PATH the plugin step is skipped and reported, and
+  the exit status is still 0.
+- **Skill.** With a plugin that carries the skill, the standalone `~/.claude/skills/code-search/SKILL.md`
+  (under `$CLAUDE_CONFIG_DIR` when set) is redundant and is removed, with its directory when that is
+  empty, but only when the file is byte-identical to a version of the skill this project shipped (the
+  digests are in `cmd/code-index/skillknown.go`); an edited file is kept and named in a note.
+  Without a plugin the standalone skill is installed or refreshed (an edited one is not overwritten).
+  `--no-skill` leaves it alone.
+- **Hooks.** With the plugin's automatic runs on (option `auto_index`), the command hooks `install-hooks`
+  wrote are removed from `settings.json` (nothing else in the file changes). Without a plugin nothing is
+  added; `install-hooks` stays a manual choice.
+- **Config.** No file is written unless `--write-config`, and an existing file is never modified:
+  languages are discovered on every run while no file defines any, and a starter file would pin them.
+
+`doctor` flags what is left doubled: two plugin copies, the plugin plus the standalone skill, the
+plugin plus the command hooks.
 
 **Release archives:** `scripts/build-release.sh` writes archives for macOS,
 Linux and Windows (amd64, arm64) with checksums into `dist/`.
 
 `code-index install-skill [--dir SKILLS_DIR]` writes the `code-search` skill to
-`~/.claude/skills/code-search/SKILL.md`; it tells Claude Code when to use
+`~/.claude/skills/code-search/SKILL.md` (`$CLAUDE_CONFIG_DIR/skills/...` when that is set; the plugin carries
+the same skill, so `setup` does not install it next to the plugin); it tells Claude Code when to use
 `code-index search`, `show` and the call-graph commands.
 
 **Tools inside Claude Code:** `code-index install-mod [--dir DIR] [--binary PATH] [--dry-run] [--uninstall]`
 installs the `code-index-search` mod with nothing but the binary: `search`, `show`,
-`chunks`, `summarize`, `callers`, `callees`, `impact`, `path`, `status` and `reindex` tools the model calls directly, a `/code` command, and automatic index refresh (see
+`chunks`, `summarize`, `callers`, `callees`, `impact`, `path`, `status` and `reindex` tools the model calls directly, a `/code` command, the `code-search` skill, the `code-navigator` agent, and automatic first index and refresh (see
 [Keeping the index current](#keeping-the-index-current))
 ([plugins/code-index-search](plugins/code-index-search/README.md)). The mod is embedded in the
 binary. The command writes it as a marketplace to
@@ -61,12 +95,12 @@ code-index binary, `--dry-run` prints the files and the `claude` commands and ch
 `--uninstall` uninstalls the plugin, removes the marketplace and deletes the directory (only a
 directory whose `.claude-plugin/marketplace.json` is named `code-index`). When `claude` is not on
 PATH the files are still written, the commands are printed and the exit status is 1. The installer
-scripts run `install-mod` unless `--no-mod` / `-NoMod` is given.
+scripts run it through `code-index setup`, which skips it when the GitHub plugin is installed.
 
 The binary is self-contained (no CGO).
 
-**Claude Code plugin with the binaries bundled (no separate install):** CI builds
-the `plugin` branch from every push to `main`: the `code-index-search` mod plus the
+**Claude Code plugin with the binaries bundled (the one-command install):** CI builds
+the `plugin` branch from every push to `main`: the `code-index-search` plugin plus the
 `code-index` binary for macOS, Linux and Windows (amd64, arm64), and a launcher that
 runs the bundled binary and falls back to `code-index` on PATH. The branch is also a
 marketplace named `code-index-plugin`. One command adds it and installs the plugin:
@@ -77,13 +111,49 @@ claude plugin install code-index-search --marketplace <owner>/<repo>#plugin
 
 (or `claude plugin marketplace add <owner>/<repo>#plugin`, then
 `claude plugin install code-index-search@code-index-plugin`). The repository is
-`wamra/code-index` today. Restart Claude Code afterwards. The plugin cannot
+`wamra/code-index` today. The plugin cannot
 read the repository unless the machine has git access to it: the repo is private, so
 `git clone` over SSH or an HTTPS credential (`gh auth login && gh auth setup-git`) must
 already work. Without the `#plugin` ref you get the folder plugin from `main`, which has no
 binaries and needs `code-index` on PATH. Use it, as
 `code-index-search@code-index` from `marketplace add <owner>/<repo>`, when developing the mod.
 The plugin and `code-index install-mod` are two installs of the same mod: use one.
+
+Restart Claude Code and that is all: there is no `config init`, no first `index`, no
+`install-skill` and no option to set. (`claude plugin install` prints "3 userConfig options not yet set": `claude` prints that for
+any declared option, defaults included; ignore it, the defaults apply.) What happens by itself:
+
+- **Languages.** Discovery follows the `languages` section, not the file. While no config file
+  defines a language (no file at all, or a file without a `languages` key, such as one that only
+  sets `paths`), the languages and extractors are discovered on this machine on every run (the
+  language servers and `wammybash` on PATH, PowerShell Editor Services when `pwsh` and its
+  plugin script are present): the same set `config init` would write, computed in memory,
+  nothing written. A trusted layer that defines at least one language (the central file, its
+  `repos` entry for the repo, or the repo's own file once the repo is trusted) is the truth: nothing is
+  discovered and nothing is mixed in. `"languages": {}` there (also in a `repos` entry or a trusted
+  repo file) means none. The one thing that still mixes: an untrusted repo file's `languages`
+  entries overlay the discovered ones, as they overlay the central file's.
+  `code-index config` (field `_languages`) and `doctor` say which of the three cases applies:
+  `discovered`, `configured` or `off`.
+- **First index.** The automatic run at session start builds the index of a git repo that has
+  none, when the repo holds at least one file of a configured language. It never does so in a
+  non-git directory, in the home directory or a filesystem root, or in a repo with no such file.
+- **Refresh.** The same run refreshes the index at session start and after edits.
+- **The model finds the tools.** In a repo that has an index (or will get one), one short
+  paragraph in the system prompt names the tools and says to prefer them to Grep for
+  "where is X defined", "who calls X", "what breaks if I change X"; the tool descriptions say what
+  they replace; the `code-search` skill carries the recipes; the `code-navigator` agent
+  (read-only, small model) takes the wide questions and keeps the tool output out of the conversation.
+
+Turn each off:
+
+| automatic thing | off switch |
+| --- | --- |
+| discovery | `"languages": {}` in the central file (an explicit empty section means none), or define the languages you want; a file without a `languages` key does not switch it off |
+| first index | `index.auto_create: false` in `config.json` (a repo's own file may set only `false`), or `CODE_INDEX_AUTO_CREATE=0` |
+| all automatic runs (first index and refresh) | `index.auto: off`, `CODE_INDEX_AUTO=off`, or the plugin option `auto_index` false |
+| the system-prompt paragraph | the plugin option `guidance` false |
+
 
 ## Upgrading
 
@@ -107,12 +177,25 @@ about 90 MB per update.
 
 **Release archive or `install.sh`.** Tagged releases (`v*`) carry one archive per platform and
 `checksums.txt` on the GitHub releases page. Unpack it and run `install.sh` (`install.ps1` on
-Windows), or copy the `code-index` binary over the old one; `code-index version` prints the
-tag. Then run `code-index install-mod` to refresh the mod (it is embedded in the binary and
-updates the marketplace and plugin it registered; skip it if you use the plugin above).
+Windows); `code-index version` prints the tag. An upgrade says what it did
+(`binary: upgraded v0.4.0 → v0.5.0`), refreshes the local mod only when something differs, leaves a
+GitHub plugin alone, and removes what the new version makes redundant: a standalone skill the plugin
+now carries (when it is an unedited copy of ours), the command hooks the plugin's automatic runs
+replace, and the local plugin copy when the GitHub one is installed too. Run it twice and the
+second run prints `setup: no changes`. `scripts/install.sh --dry-run` shows the plan first. If you
+copy a new binary over the old one by hand instead, run `code-index setup`.
 
-**Source checkout.** `git pull`, then `scripts/install.sh` (it rebuilds, installs and refreshes
-the skill and the mod) or `go build -o code-index ./cmd/code-index` and `code-index install-mod`.
+**Source checkout.** `git pull`, then `scripts/install.sh` (it rebuilds, swaps the binary in and runs
+`code-index setup`), or `go build -o code-index ./cmd/code-index` and `code-index setup`.
+
+**Behaviour changes in 0.5.0 (zero configuration).** Two defaults changed for upgraders.
+(1) With no `~/.config/code-index/config.json`, `index`, `config` and the automatic runs now use
+the discovered languages instead of having none; a machine that has a config file is not
+affected only when it defines languages (0.5.0 shipped with "a file, even `{}`, is the truth"; a file without a `languages` key now discovers too, so that a file written only to set `paths` does not switch discovery off, and `"languages": {}` is the off switch). (2) `index --hook` now builds the index of a git repo
+that has none (it used to skip it). Both are on by default; the table under Install lists the
+switches (`index.auto_create: false`, `index.auto: off`, a config file). The plugin gains the
+`guidance` option (default on), the `code-search` skill and the `code-navigator` agent. `install-skill` still works and now
+writes the same file the plugin ships (the plugin's copy is `code-index-search:code-search`).
 
 **Your indexes.** Nothing to migrate by hand. An old index opens as before and its schema
 migrates itself on open. When a release changes an extractor or a language's extractor
@@ -146,6 +229,13 @@ Services when `pwsh` is installed and a Claude Code plugin ships a
 `wammybash` is on `PATH` the bash language uses it alone (its function records
 give the symbols and its calls name the file they go to); a
 `bash-language-server` is then left out. Edit the file for anything else.
+
+You do not have to run `config init`: while no config file exists, the effective
+configuration is exactly this discovered set, computed on every run and never written
+(`config` marks it `discovered`; `doctor` says so). `config init` just materialises it for
+editing; from then on the file's languages are the truth. A file without a `languages` key
+discovers as if there were no file (`paths` alone is a normal thing to write), and
+`"languages": {}` means none.
 
 A language lists its `extensions` and the **extractors** that serve it, and the
 `extractors` section defines them:
@@ -221,9 +311,14 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
   | `max_input_chars` | `8000` | the input of one item (header plus source) is cut to this, keeping the first three quarters and the last quarter |
   | `max_items_per_run` | `0` (no limit) | model calls in one run; `--limit` can only lower it |
   | `max_items_per_day` | `0` = `2000` for a hosted provider, unlimited for a local one; negative = unlimited | model calls per UTC day, counted in the index across all runs |
-- `paths.db`: the index database (default `{root}/.Wammy/code.sqlite`). `~` is the
-  home directory, `{root}` the repo root (the placeholder the extractor `argv`
-  uses), and a relative value is relative to the repo root.
+- `paths.db`: the index database (default `{root}/.Wammy/code.sqlite`). A **bare name**
+  (no `/` or `\`, not `~`, no `{root}`: `"myindex.sqlite"`) is a file inside the repo's
+  `.Wammy/` directory (`<root>/.Wammy/myindex.sqlite`). Anything else is a **path**: `~` is the
+  home directory, `{root}` the repo root (the placeholder the extractor `argv` uses), and a
+  relative value is relative to the repo root. A bare name must be a usable file name on every
+  platform (not empty, `.` or `..`, none of `< > : " | ? *` or control characters, not ending in a
+  space or a dot, not a Windows device name such as `NUL`); anything else is a configuration
+  error. See [Renaming or moving the database](#renaming-or-moving-the-database).
 - `search`: `default_k` (hits when `--k` is not given, default 10), `rrf_k` (the
   reciprocal-rank-fusion constant, 60), `candidate_multiplier` (3) and
   `min_candidates` (30): each search leg fetches `candidate_multiplier` times the
@@ -243,8 +338,9 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
   [Keeping the index current](#keeping-the-index-current); a manual `index` or
   `sweep` ignores them.
 - Environment: `CODE_INDEX_CONFIG` (the config file's own location, the only
-  setting that lives outside it), `CODE_INDEX_DB` (overrides `paths.db`; `~` and
-  `{root}` work, a relative value is relative to the working directory),
+  setting that lives outside it), `CODE_INDEX_DB` (overrides `paths.db`; always read as a path, never as a
+  name: `~` and `{root}` work, a relative value is relative to the working directory, and
+  `CODE_INDEX_DB=myindex.sqlite` means `./myindex.sqlite`, unlike `paths.db`),
   `CODE_INDEX_EMBED_{PROVIDER,MODEL,BASE_URL}` and
   `CODE_INDEX_SUMMARIZE_{PROVIDER,MODEL,BASE_URL}` (override the same keys of
   `embed` and `summarize`), `CODE_INDEX_AUTO` (`off`, `session` or `edit`:
@@ -317,9 +413,11 @@ read through an allowlist:
   language, `embed` and `summarize`, `index.auto_embed` and `index.auto_summarize`
   (a repo file cannot make automatic runs spend money or compute; `index.auto`,
   `auto_debounce_ms`, `auto_deadline_s`, `ignore` and `max_file_size` stay allowed),
-  and `paths` (a repo file cannot choose where
-  the index is written unless trusted: it could point the database at any file
-  you can write).
+  and `paths.db` unless it is a bare file name (a repo file cannot choose where the index
+  is written unless trusted: a path could point the database at any file you can write; a
+  bare name such as `"myindex.sqlite"` can only name a file inside `.Wammy/`, so it is kept,
+  as long as `.Wammy` is not a symbolic link; see
+  [Renaming or moving the database](#renaming-or-moving-the-database)).
 
 A name left pointing at an extractor defined nowhere is a validation error that
 carries the fix: define it in the central file under `repos."<root>"`, or set
@@ -327,6 +425,45 @@ carries the fix: define it in the central file under `repos."<root>"`, or set
 repo's file are ignored with a note, so a repo cannot trust itself. With the
 repo trusted, its file behaves as before: it may define extractors and commands,
 so trust only repositories you have read (see `extractors/README.md`, section 4).
+
+## Renaming or moving the database
+
+The setting is `paths.db`. Pick where it goes:
+
+- **Central file, all repos** (`~/.config/code-index/config.json`): `"paths": {"db": "myindex.sqlite"}`.
+  A bare name is a file in each repo's own `.Wammy/` directory, so every repo gets its
+  `<repo>/.Wammy/myindex.sqlite`. A path with a separator is relative to the repo root
+  (`"cache/idx.sqlite"`, `".Wammy/other.sqlite"`), or absolute / `~/...` / `{root}/...`. An absolute
+  path in the top level is the same file for every repo, so give one repo its own entry instead.
+- **One repo from the central file**: `"repos": {"/abs/path/to/repo": {"paths": {"db": "..."}}}` (same
+  rules; a `repos` entry replaces the top level's `paths`).
+- **The repo's own `.Wammy/config.json`**: `"paths": {"db": "myindex.sqlite"}` works with no trust
+  entry, **for a bare name only** (it can only land inside `.Wammy/`). A path, `~`, `{root}` or an
+  absolute value is ignored with a note unless the repo is trusted
+  (`repos."<root>".trust_repo_config: true` in the central file). The note appears on stderr, in
+  `stats --brief` and `doctor`, in the probe and the automatic-run status of the mod, and in front of
+  the first tool result of a Claude Code session.
+- **`CODE_INDEX_DB`**: overrides all of the above for the processes that see it. It is read as a
+  path, never as a name (`CODE_INDEX_DB=x.sqlite` is `./x.sqlite`, relative to the working directory).
+
+What happens to an existing index: when `paths.db` points at a database that does not exist and the
+repo has one at the default `<root>/.Wammy/code.sqlite`, the first command that opens the index
+(`search`, `stats`, `index`, the automatic run, ...) moves it there, once, with a note, so its symbols,
+call graph, vectors and summaries survive. It checkpoints the WAL and takes the run locks first, moves
+`-wal`/`-shm` along if present, and creates the target directory. It refuses, leaves everything
+as it was and says why when: a run holds one of the locks (`index.lock`, `auto.lock`, `embed.lock`,
+`summarize.lock`), the target already exists (never overwritten), the target directory cannot
+be created, the file cannot be renamed (another volume), the database is in use or not a valid
+index, or it records another repo as its root. Only the default location of the same repo is ever a
+source, and `CODE_INDEX_DB` never triggers a move. When both databases exist nothing is moved and `doctor`
+reports the old one as orphaned. The lock and state files stay where the configured database is.
+
+To see the effective path: `code-index config` and read `_db` (and `_sources.paths` for the file
+it came from).
+
+Behaviour change from v0.4.0: before, `"paths": {"db": "myindex.sqlite"}` meant `<repo root>/myindex.sqlite`
+(untracked files in `git status`). It now means `<root>/.Wammy/myindex.sqlite`; write `"./myindex.sqlite"`
+for the old place.
 
 ## Where the index lives
 
@@ -339,7 +476,7 @@ finds the database by walking up from the working directory, so `search` works
 from any subdirectory. `CODE_INDEX_DB` overrides the location.
 
 Known limit: outside a git repo, the root of a directory is found by looking for
-an existing `.Wammy/code.sqlite`. With `paths.db` or `CODE_INDEX_DB` pointing
+an existing `.Wammy/code.sqlite`. With `paths.db` (a bare name included) or `CODE_INDEX_DB` pointing
 elsewhere that marker does not exist, so from a subdirectory of a non-git
 workspace the subdirectory itself becomes the root. Run `index` and the other
 commands from the workspace directory there (a git repo is not affected).
@@ -347,13 +484,16 @@ commands from the workspace directory there (a git repo is not affected).
 - `.Wammy/` is created with mode 0700 and never indexed.
 - In a git repo, `index` appends `.Wammy/` to the repo's `info/exclude` (the
   real git dir, also for worktrees) unless git already ignores it, and prints a
-  line when it does, but only when the database lives under `.Wammy/`; with
-  `paths.db` or `CODE_INDEX_DB` elsewhere nothing is added. `.gitignore` is never
-  edited. `doctor` reports whether `.Wammy/` is ignored (or that the database is
-  not under it).
+  line when it does, when the database lives under `.Wammy/`. A database elsewhere
+  inside the repo (`paths.db` such as `cache/idx.sqlite`) gets its own entries instead:
+  the database file, its `-wal` and `-shm`, and the lock and state files next to it
+  (`index.lock`, `auto.lock`, `auto.json`, `embed.lock`, `summarize.lock`), anchored at the
+  repo root, so `git status` stays clean. A database outside the repo needs nothing.
+  Only `.git/info/exclude` is written, once (entries git already ignores are not
+  repeated), and `.gitignore` is never edited. `doctor` reports whether the database is ignored.
 - The WAL is checkpointed on exit, so `.Wammy` holds the database file alone
   (plus `-wal`/`-shm` while a command runs) and a cloud-synced repo is safe.
-  Lock files (`index.lock`, `embed.lock`, `summarize.lock`) sit next to the database wherever it is. The wasm compile cache lives in the user cache
+  Lock files (`index.lock`, `embed.lock`, `summarize.lock`) and the automatic-run files (`auto.lock`, `auto.json`) sit next to the database wherever it is. The wasm compile cache lives in the user cache
   directory (`code-index/wazero`), not in the repo.
 
 ## Commands
@@ -374,6 +514,7 @@ code-index stats [--brief]
 code-index vacuum                             checkpoint and VACUUM the database under the run locks
 code-index doctor
 code-index config [init [--force]]
+code-index setup [--no-mod] [--no-skill] [--write-config] [--dry-run] [--binary PATH]
 code-index install-skill [--dir SKILLS_DIR]
 code-index install-mod [--dir DIR] [--binary PATH] [--dry-run] [--uninstall]
 code-index install-hooks [--settings PATH] [--binary PATH] [--dry-run] [--uninstall]
@@ -398,7 +539,7 @@ when both or neither is.
 
 - **The mod** (`install-mod`) starts the run in the background at session start and after
   a successful `Edit`, `Write` or `NotebookEdit`, without delaying the turn, and shows
-  `indexing` / `indexed N files` on the status line. Its option `auto_index` (default on)
+  `indexing` / `building the first index` / `indexed N files` on the status line. Its option `auto_index` (default on)
   turns that off.
 - **`install-hooks`** is the same for people without the mod. It adds two entries to
   `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`, or `--settings PATH`):
@@ -417,9 +558,20 @@ at once when another automatic or manual run holds it, prints nothing on stdout 
 SessionStart hook's stdout would reach the model; `--status` prints one line for a
 caller that wants it), never prompts, and exits 0 whatever happens, with a note on
 stderr (a bad `--event` or flag, or two paths, is a note and exit 0 too). The one exception is an invalid configuration (exit 1: a hook that cannot
-read your config is something you should see). It only refreshes a repo that already has an
-index (run `code-index index` there once); outside one it does nothing. When nothing
-changed it is a stat of every file, no language server starts.
+read your config is something you should see). It refreshes a repo that has an index and, with
+`index.auto_create` on (the default), builds the first index of a git repo that has none, under
+the guard rails below; anywhere else it does nothing. When nothing changed it is a stat of every
+file, no language server starts. `index --hook --probe` prints `{"state":"indexed|will_index|none"}` for the
+directory and runs nothing (the plugin uses it to decide whether to tell the model about the index).
+
+**First index.** Only when all hold: `index.auto` is not `off` (and, for an edit, is `edit`),
+`index.auto_create` is on, at least one language is configured or discovered, the repo root contains `.git`
+and is not the home directory or a filesystem root, and a bounded walk (the indexer's ignore rules,
+stops at the first hit, gives up after 20000 entries) finds a file of a configured language. It then makes the
+database directory (nothing else in the repo), appends `.Wammy/` to `.git/info/exclude` like a manual
+`index`, and runs under the same lock, debounce and `auto_deadline_s`. An interrupted first run leaves a database that opens and
+the next run completes it. It never embeds or summarizes unless `auto_embed` / `auto_summarize` are on.
+A language server then runs on the repo's files, as it already did for refreshes.
 
 | key (`index.`) | default | meaning |
 | --- | --- | --- |
@@ -427,12 +579,13 @@ changed it is a stat of every file, no language server starts.
 | `auto_debounce_ms` | `10000` | the least time between automatic runs of one repo, from the end of the last one. The state is `auto.json` next to the database, so it holds across processes |
 | `auto_deadline_s` | `120` | wall-clock bound of one automatic run; past it the run stops, what finished is kept and the next run continues (a language server that does not answer is shut down gracefully first, which can add about 8 seconds per such server: 5 s wait for its reply, then a kill) |
 | `auto_embed` | `false` | also embed pending chunks (needs `embed` configured; its daily cap applies) |
+| `auto_create` | `true` | an automatic run builds the first index of a git repo that has none. `CODE_INDEX_AUTO_CREATE` (true/false) overrides it |
 | `auto_summarize` | `false` | also summarize (needs `summarize.enabled`; the per-run and per-day caps and the lock apply unchanged, and a hosted provider still sends source off the machine) |
 
-All five can be set in the central file, in a `repos` entry or in the repo's own file, and
+All six can be set in the central file, in a `repos` entry or in the repo's own file, and
 `config` shows them. **Trust:** `auto_embed` and `auto_summarize` spend money or compute, so an
-untrusted repo file cannot set them (they are dropped with a note, like `embed`); `auto`,
-`auto_debounce_ms`, `auto_deadline_s`, `ignore` and `max_file_size` stay allowed there. A manual `index` and
+untrusted repo file cannot set them (they are dropped with a note, like `embed`); `auto` (it can only be lowered: edit to session to off; a raise is dropped with a note),
+`auto_debounce_ms`, `auto_deadline_s`, `ignore` and `max_file_size` stay allowed there. `auto_create` follows one rule: an untrusted repo file may set it to `false` but cannot set it to `true` (the line is dropped with a note), so it can never override a central `false`; a trusted repo file may set either. A manual `index` and
 `sweep` are not affected by any of these keys. With the mod, a trigger that arrives during a run is remembered and runs once more afterwards; with `install-hooks`, an edit that lands while a run is in progress returns on `auto.lock` and is picked up by the next trigger. An edit that arrives inside the debounce window is
 not dropped: the call waits out the rest of the window (holding the lock, so other callers still
 return at once) and then runs once for all of them, unless the rest is longer than
@@ -598,6 +751,11 @@ Real`. `go test ./internal/indexer -run '^$' -bench RunSynthetic -cpuprofile
 cpu.out` profiles an index run over 2000 generated files.
 
 ## Smoke test
+
+The installer is tested without a network and without a real `claude`: `cmd/code-index/setup_test.go`
+runs `setup` against a fake `claude` (the test binary, with a state file) in temp `HOME`, `XDG_DATA_HOME`
+and `CLAUDE_CONFIG_DIR`, and `cmd/code-index/installsh_test.go` runs `scripts/install.sh` twice that way
+and asserts the second run changes nothing (not on Windows).
 
 `scripts/smoke.sh` checks the consumer path on a clean Docker image that has
 only Claude Code: add this repo as a marketplace, install the

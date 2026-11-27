@@ -17,7 +17,7 @@ func cmdVacuum(args []string, out, errw io.Writer) int {
 	if pos, err := parseInterspersed(fs, args); err != nil || len(pos) != 0 {
 		return 2
 	}
-	st, _, err := openExisting()
+	st, _, err := openExisting(errw)
 	if err != nil {
 		return fail(errw, "vacuum: %v", err)
 	}
