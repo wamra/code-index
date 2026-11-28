@@ -329,6 +329,11 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
 - `embed`: providers `ollama`, `openai` (any OpenAI-compatible server) and
   `bedrock`. Embeddings are off unless `enabled` is true or a provider/model is
   given. `api_key_env` names an environment variable; keys are never printed.
+  `summaries` (default `true`) also embeds the summaries (see Summaries) so that
+  `search` finds code by what its summary says; `false` embeds chunks only and
+  leaves summary vectors that already exist out of search. Like the rest of the
+  `embed` section, a repo's own `.index/config.json` cannot set it unless the repo
+  is trusted; a `repos` entry of the central file can.
 - `summarize`: the model that writes the one- or two-sentence summaries of
   functions and chunks (see Summaries). Providers `ollama` (default, model
   `gemma4:e4b`), `openai` (any OpenAI-compatible server), `anthropic` (default
@@ -686,8 +691,28 @@ code-index summarize [TARGET] [--kind function|chunk|all] [--limit N] [--force] 
 - Use. `show SYMBOL` prints `summary:` and `--json` has `summary`; each `search` hit
   prints its summary under the signature and `--json` hits have `summary`; the summary
   text is full-text searchable (table `summary_fts`, with the `fts` and `hybrid` modes and the
-  `fts` fallback of `auto`; it is not embedded); `stats` counts done, pending and failed per
-  kind and `doctor` reports the summarizer like the embedder.
+  `fts` fallback of `auto`) and, when an embedder is configured, embedded too (below); `stats`
+  counts done, pending and failed per kind, then the summary vectors (`vectors: embedded N,
+  pending N, failed N`), and `doctor` reports the summarizer like the embedder and warns while
+  summary vectors are pending.
+- Semantic search. `index --embed` (also `sweep --embed`, and the automatic runs with
+  `index.auto_embed`) embeds, after the chunks, every summary that is done, still describes a
+  chunk and has no vector for the current embedder (config `embed.summaries`, default `true`).
+  A vector is stored once per summary, in `summary_vec`, under the summary's content key (table
+  `summary_embeds` records the key and the embed fingerprint), so a summary shared by several
+  symbols or chunks is embedded once and survives a re-index like the summary itself. It is
+  made again when the summary text changes, and all of them are made again when the embedder
+  changes (same rule as chunk vectors); a summary the embedder refuses is parked as failed.
+  The embed cost guards cover it: `embed.enabled`, the `embed.max_items_per_day` cap (chunks
+  and summaries count together), and the `embed.lock` file. `search` embeds the query once and adds a leg to the
+  vector search: the nearest summary vectors, mapped to the symbols and files whose chunks
+  carry that summary, fused by reciprocal rank with the chunk vector leg (and, in `hybrid`
+  mode, the full-text legs). The route then reads `vector+summaries` or `hybrid
+  (fts+vector+summaries)`. The leg is left out silently when no summary has a vector, when
+  `embed.summaries` is false, and with the rest of the vector search when the embedder is
+  off, unreachable or slower than `search.embed_timeout_ms`. A database made by an earlier
+  release opens as it is (the table is added on open) and only the summaries are embedded on
+  the next `index --embed`; no chunk is re-embedded.
 - `code-index chunks TARGET [--limit N] [--json]` prints the indexed chunks of a symbol,
   a file or `path:line`: kind, name, file and line range, the text that is embedded and
   searched, and the summary. A file lists its own chunk first, then one per symbol. At

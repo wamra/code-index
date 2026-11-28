@@ -100,6 +100,7 @@ func cmdStats(args []string, out, errw io.Writer) int {
 		for _, c := range counts {
 			fmt.Fprintf(out, "  %-9s  done %d, pending %d, failed %d\n", c.Kind+":", c.Done, c.Pending, c.Failed)
 		}
+		fmt.Fprintf(out, "  %-9s  %s\n", "vectors:", summaryVectors(ctx, st))
 	}
 	efp, _ := st.Meta(ctx, "embed_fingerprint")
 	dims, _ := st.VecDims(ctx)
@@ -138,6 +139,7 @@ func statsBrief(ctx context.Context, st *store.Store, root string, out io.Writer
 		}
 		fmt.Fprintf(out, "summaries:  done %d, pending %d, failed %d\n", done, pending, failed)
 	}
+	fmt.Fprintf(out, "sum. vecs:  %s\n", summaryVectors(ctx, st))
 	if efp, _ := st.Meta(ctx, "embed_fingerprint"); efp == "" {
 		fmt.Fprintln(out, "embedder:   none recorded")
 	} else {
@@ -388,6 +390,17 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 		} else {
 			add("ok", "embeddings", "no chunks pending")
 		}
+		switch {
+		case !cfg.EmbedSummaries():
+			add("ok", "summary vectors", "off (embed.summaries is false): summaries are searched by full text only")
+		default:
+			emb2, pend2, fail2, _ := store.SummaryEmbedCounts(ctx, db, fp)
+			if pend2 > 0 {
+				add("WARN", "summary vectors", "%d embedded, %d pending, %d failed; run `code-index index --embed`", emb2, pend2, fail2)
+			} else {
+				add("ok", "summary vectors", "%d embedded, none pending, %d failed", emb2, fail2)
+			}
+		}
 		capN, src := cfg.Embed.DailyCap()
 		usedToday, _ := store.UsageToday(ctx, db, store.UsageEmbed, time.Now())
 		if capN == 0 {
@@ -516,4 +529,15 @@ func languageCheck(cfg config.Config, root, lang string) (level, detail string) 
 		return "WARN", d
 	}
 	return "ok", strings.Join(found, "; ")
+}
+
+// summaryVectors describes how many summaries have a vector made by the
+// embedder recorded in the index (embedded, pending, failed).
+func summaryVectors(ctx context.Context, st *store.Store) string {
+	fp, _ := st.Meta(ctx, "embed_fingerprint")
+	emb, pend, failed, err := store.SummaryEmbedCounts(ctx, st.DB(), fp)
+	if err != nil {
+		return "unknown: " + err.Error()
+	}
+	return fmt.Sprintf("embedded %d, pending %d, failed %d", emb, pend, failed)
 }

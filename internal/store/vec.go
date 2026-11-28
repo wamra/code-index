@@ -39,7 +39,8 @@ func (s *Store) EnsureVec(ctx context.Context, dims int) error {
 		return err
 	}
 	if stored == dims {
-		return nil
+		_, err := s.db.ExecContext(ctx, CreateSummaryVecSQL(dims)) // a database embedded before summaries had vectors
+		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -56,8 +57,14 @@ func (s *Store) EnsureVec(ctx context.Context, dims int) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE chunks SET embedded_at=NULL, embed_fingerprint=NULL`); err != nil {
 			return err
 		}
+		if err := dropSummaryVectors(ctx, tx, true); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, CreateChunkVecSQL(dims)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, CreateSummaryVecSQL(dims)); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO meta(key, value) VALUES('vec_dims', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, strconv.Itoa(dims)); err != nil {
@@ -66,7 +73,7 @@ func (s *Store) EnsureVec(ctx context.Context, dims int) error {
 	return tx.Commit()
 }
 
-// ResetVectors empties chunk_vec and the vector stash and marks every chunk pending.
+// ResetVectors empties chunk_vec, summary_vec and the vector stash and marks every chunk pending.
 func (s *Store) ResetVectors(ctx context.Context) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -77,6 +84,9 @@ func (s *Store) ResetVectors(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM chunk_vec`); err != nil {
 			return err
 		}
+	}
+	if err := dropSummaryVectors(ctx, tx, false); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM vec_stash`); err != nil {
 		return err

@@ -184,8 +184,11 @@ func runEmbed(ctx context.Context, st *store.Store, cfg config.Config, out, errw
 		return fail(errw, "embed: no embedder configured (set embed.enabled or embed.provider/model in %s); full-text search works without it", configPath())
 	}
 	cap, _ := cfg.Embed.DailyCap()
-	n, err := embed.Drain(ctx, st, emb, embed.Opts{MaxPerDay: cap})
-	fmt.Fprintf(out, "embedded %d chunk(s) with %s\n", n, emb.Fingerprint())
+	res, err := embed.DrainAll(ctx, st, emb, embed.Opts{MaxPerDay: cap, Summaries: cfg.EmbedSummaries()})
+	fmt.Fprintf(out, "embedded %d chunk(s) with %s\n", res.Chunks, emb.Fingerprint())
+	if res.Summaries > 0 {
+		fmt.Fprintf(out, "embedded %d summary(ies)\n", res.Summaries)
+	}
 	switch {
 	case err == nil:
 		return 0

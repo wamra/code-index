@@ -38,6 +38,8 @@ type Opts struct {
 	Path string
 	// Embedder is nil when none is configured.
 	Embedder provider.Embedder
+	// NoSummaryVectors turns off the summary vector leg (config embed.summaries false).
+	NoSummaryVectors bool
 	// Root is the workspace root, used for the stale marker ("" disables it).
 	Root string
 	// Tuning is the "search" config section; zero fields mean the defaults.
@@ -126,8 +128,11 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 		if !vecOK {
 			return nil, "", fmt.Errorf("%w: %s", ErrNoVectors, vecWhy)
 		}
-		ranked, err = vectorLeg(ctx, db, o.Embedder, q, n, o)
-		route = "vector"
+		var legs [][]cand
+		legs, err = vectorLegs(ctx, db, o.Embedder, q, n, o)
+		if err == nil {
+			ranked, route = fuse(o.Tuning.RRFK, legs), vectorRoute(legs)
+		}
 	case ModeHybrid:
 		var legs [][]cand
 		var l []cand
@@ -137,15 +142,19 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 		legs = append(legs, l)
 		route = "hybrid (fts"
 		if vecOK {
-			if l, err = vectorLeg(ctx, db, o.Embedder, q, n, o); err != nil {
+			var vl [][]cand
+			if vl, err = vectorLegs(ctx, db, o.Embedder, q, n, o); err != nil {
 				if !isDown(err) {
 					return nil, "", err
 				}
 				warn(o, "%s", embedWarning(err, "skipping the vector leg"))
 				err = nil
 			} else {
-				legs = append(legs, l)
+				legs = append(legs, vl...)
 				route += "+vector"
+				if len(vl) > 1 {
+					route += "+summaries"
+				}
 			}
 		} else if o.Embedder != nil {
 			warn(o, "skipping the vector leg: %s", vecWhy)
@@ -164,9 +173,10 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 			}
 		}
 		if vecOK {
-			ranked, err = vectorLeg(ctx, db, o.Embedder, q, n, o)
+			var legs [][]cand
+			legs, err = vectorLegs(ctx, db, o.Embedder, q, n, o)
 			if err == nil {
-				route = "vector"
+				ranked, route = fuse(o.Tuning.RRFK, legs), vectorRoute(legs)
 				break
 			}
 			if !isDown(err) {
@@ -470,9 +480,29 @@ func chunksToTargets(ctx context.Context, db *sql.DB, chunks []cand) ([]cand, er
 	return out, nil
 }
 
-// vectorLeg embeds q and runs a KNN over chunk_vec; kind and lang filters run
-// inside the KNN through the metadata columns, the path filter afterwards.
-func vectorLeg(ctx context.Context, db *sql.DB, e provider.Embedder, q string, n int, o Opts) ([]cand, error) {
+// fuse merges the vector legs: one leg is returned as it is (its cosine
+// scores), several are fused by reciprocal rank like every other set of legs.
+func fuse(rrfK int, legs [][]cand) []cand {
+	if len(legs) == 1 {
+		return legs[0]
+	}
+	return rrf(rrfK, legs...)
+}
+
+// vectorRoute names the route of the vector legs.
+func vectorRoute(legs [][]cand) string {
+	if len(legs) > 1 {
+		return "vector+summaries"
+	}
+	return "vector"
+}
+
+// vectorLegs embeds q once and returns the legs that need the vector: the KNN
+// over chunk_vec and, when summary vectors exist for this embedder, the KNN over
+// summary_vec mapped back to the chunks the summaries describe. The summary leg
+// is left out, without a message, when it is switched off, when no summary has a
+// vector or when it fails: only a failing chunk leg or embedder is an error.
+func vectorLegs(ctx context.Context, db *sql.DB, e provider.Embedder, q string, n int, o Opts) ([][]cand, error) {
 	wait := time.Duration(o.Tuning.EmbedTimeoutMS) * time.Millisecond
 	ectx, cancel := context.WithTimeout(ctx, wait)
 	v, err := embed.Query(ectx, e, q)
@@ -484,6 +514,20 @@ func vectorLeg(ctx context.Context, db *sql.DB, e provider.Embedder, q string, n
 		}
 		return nil, err
 	}
+	chunks, err := chunkVecLeg(ctx, db, v, n, o)
+	if err != nil {
+		return nil, err
+	}
+	legs := [][]cand{chunks}
+	if sums := summaryVecLeg(ctx, db, v, e.Fingerprint(), n, o); len(sums) > 0 {
+		legs = append(legs, sums)
+	}
+	return legs, nil
+}
+
+// chunkVecLeg runs a KNN over chunk_vec; kind and lang filters run inside the
+// KNN through the metadata columns, the path filter afterwards.
+func chunkVecLeg(ctx context.Context, db *sql.DB, v []float32, n int, o Opts) ([]cand, error) {
 	knn := knnCandidates(o.Tuning, n, o.Path != "")
 	sqlText := `SELECT rowid, distance FROM chunk_vec WHERE embedding MATCH ? AND k = ?`
 	args := []any{embed.VecBytes(v), knn}
@@ -514,6 +558,55 @@ func vectorLeg(ctx context.Context, db *sql.DB, e provider.Embedder, q string, n
 		return nil, err
 	}
 	return chunksToTargets(ctx, db, chunks)
+}
+
+// summaryVecLeg is the KNN over summary_vec (vectors made with embedder
+// fingerprint fp), mapped to the chunks that carry each summary (they share its
+// content key), nearest summary first, then to their symbols and files. The
+// kind, lang and path filters run on the mapped rows, so the KNN is widened
+// when one is set. nil when there is nothing to add.
+func summaryVecLeg(ctx context.Context, db *sql.DB, v []float32, fp string, n int, o Opts) []cand {
+	if o.NoSummaryVectors {
+		return nil
+	}
+	var have int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM summary_embeds WHERE embed_fingerprint = ? AND embedded_at <> 'failed'`, fp).Scan(&have); err != nil || have == 0 {
+		return nil
+	}
+	knn := knnCandidates(o.Tuning, n, o.Path != "" || o.Kind != "" || o.Lang != "")
+	args := []any{embed.VecBytes(v), knn, fp}
+	where := filters(o, "COALESCE(s.kind, c.target_kind)", &args)
+	args = append(args, n)
+	rows, err := db.QueryContext(ctx, `WITH knn AS (SELECT rowid, distance FROM summary_vec WHERE embedding MATCH ? AND k = ?)
+SELECT c.id, knn.distance
+FROM knn JOIN summary_embeds e ON e.summary_id = knn.rowid AND e.embed_fingerprint = ? AND e.embedded_at <> 'failed'
+JOIN summaries m ON m.id = e.summary_id AND m.status = 'ok'
+JOIN chunks c ON c.summary_key = m.content_key JOIN files f ON f.id = c.file_id
+LEFT JOIN symbols s ON c.target_kind = 'symbol' AND s.id = c.target_id
+WHERE 1 = 1`+where+`
+ORDER BY knn.distance, c.id LIMIT ?`, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var chunks []cand
+	for rows.Next() {
+		var c cand
+		var d float64
+		if err := rows.Scan(&c.id, &d); err != nil {
+			return nil
+		}
+		c.score = 1 - d
+		chunks = append(chunks, c)
+	}
+	if rows.Err() != nil {
+		return nil
+	}
+	out, err := chunksToTargets(ctx, db, chunks)
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 // chunkFTSLeg and nameLeg already apply every filter in SQL; the vector leg's

@@ -218,3 +218,53 @@ func TestSummaryFailKeepsAnOlderSummaryAndCountsAttempts(t *testing.T) {
 		t.Errorf("attempts after success = %d", a)
 	}
 }
+
+// A database made before summary vectors existed (schema-v1.sql plus embedded
+// chunks) opens with the summary_embeds table added, keeps its embedded chunks and
+// vectors as they were, and gets summary_vec the next time an embedder of the
+// same size runs (EnsureVec). Nothing is invalidated.
+func TestOpenAddsSummaryVectorsWithoutInvalidatingChunks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.sqlite")
+	old, err := os.ReadFile("testdata/schema-v1.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", dsn(path, url.Values{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(old)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO files(id, path, lang, sha256) VALUES (1, 'a.sh', 'bash', 'x');
+		INSERT INTO chunks(id, target_kind, target_id, file_id, text, text_sha256, embed_fingerprint, embedded_at) VALUES (1, 'file', 1, 1, 'file a.sh', 'h', 'fp1', '2026-01-01T00:00:00Z');
+		INSERT INTO meta(key, value) VALUES ('embed_fingerprint', 'fp1'), ('vec_dims', '4')`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='summary_embeds'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the old schema must not have summary_embeds (n=%d err=%v)", n, err)
+	}
+	db.Close()
+
+	for i := 0; i < 2; i++ {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		if err := st.DB().QueryRow(`SELECT count(*) FROM pragma_table_info('summary_embeds')`).Scan(&n); err != nil || n != 4 {
+			t.Fatalf("open %d: summary_embeds columns = %d err=%v", i, n, err)
+		}
+		var fp, at string
+		if err := st.DB().QueryRow(`SELECT embed_fingerprint, embedded_at FROM chunks WHERE id=1`).Scan(&fp, &at); err != nil || fp != "fp1" || at != "2026-01-01T00:00:00Z" {
+			t.Fatalf("open %d: the embedded chunk was invalidated: %q %q %v", i, fp, at, err)
+		}
+		if v, _ := st.Meta(context.Background(), "embed_fingerprint"); v != "fp1" {
+			t.Fatalf("open %d: meta embed_fingerprint = %q", i, v)
+		}
+		if HasTable(context.Background(), st.DB(), "summary_vec") {
+			t.Fatalf("open %d: summary_vec must wait for EnsureVec", i)
+		}
+		st.Close()
+	}
+}

@@ -119,3 +119,17 @@ CREATE TABLE IF NOT EXISTS vec_stash (
   embedding BLOB NOT NULL,
   PRIMARY KEY (file_id, text_sha256)
 ) WITHOUT ROWID;
+
+-- Which summaries have a vector, and for which embedder. summary_id is
+-- summaries.id and the rowid of summary_vec (created by store.EnsureVec once the
+-- embedding size is known, like chunk_vec). Summaries are content-addressed and
+-- keep their id when a file is re-indexed, so a vector stays valid for as long as
+-- the summary text and the embed fingerprint do. embedded_at is 'failed' for a
+-- summary the embedder refused (no vector row). The row goes when the summary
+-- text changes or the summary is pruned.
+CREATE TABLE IF NOT EXISTS summary_embeds (
+  summary_id INTEGER PRIMARY KEY,
+  content_key TEXT NOT NULL,
+  embed_fingerprint TEXT NOT NULL,
+  embedded_at TEXT NOT NULL
+);

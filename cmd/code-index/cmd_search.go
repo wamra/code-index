@@ -51,7 +51,7 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 	}
 	hits, route, err := search.Run(context.Background(), st, strings.Join(pos, " "), search.Opts{
 		Mode: *mode, K: limit, Tuning: cfg.Search, Kind: *kind, Lang: *lang, Path: *pathSub,
-		Embedder: emb, Root: root,
+		Embedder: emb, Root: root, NoSummaryVectors: !cfg.EmbedSummaries(),
 		Warn: func(m string) { fmt.Fprintf(errw, "search: warning: %s\n", m) },
 	})
 	if err != nil {
