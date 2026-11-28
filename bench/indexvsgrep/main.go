@@ -96,6 +96,7 @@ func run() error {
 	topK := flag.Int("read-top-k", readTopK, "files the grep strategy reads for definition and concept questions")
 	before := flag.Int("read-before", readBefore, "lines above the anchor in a read window")
 	after := flag.Int("read-after", readAfter, "lines below the anchor in a read window")
+	embedModel := flag.String("embed-model", "", "turn the embedder on with this local Ollama model (index --embed, search uses vectors); off by default, which is the baseline")
 	flag.Parse()
 	if *repo == "" {
 		return fmt.Errorf("--repo is required")
@@ -151,6 +152,11 @@ func run() error {
 		"CODE_INDEX_DB="+db,
 		"CODE_INDEX_CONFIG="+filepath.Join(work, "no-such-config.json"),
 		"CODE_INDEX_AUTO=off")
+	indexArgs := []string{"index", "."}
+	if *embedModel != "" {
+		environ = append(environ, "CODE_INDEX_EMBED_PROVIDER=ollama", "CODE_INDEX_EMBED_MODEL="+*embedModel)
+		indexArgs = []string{"index", "--embed", "."}
+	}
 
 	rgPath, rgErr := exec.LookPath("rg")
 	useRG := rgErr == nil && !*noRG
@@ -177,7 +183,7 @@ func run() error {
 
 	if *dbPath == "" {
 		start := time.Now()
-		out, _, code := env.execOnce(environ, bin, "index", ".")
+		out, _, code := env.execOnce(environ, bin, indexArgs...)
 		rep.IndexSecs = time.Since(start).Seconds()
 		if code != 0 {
 			return fmt.Errorf("code-index index failed (exit %d):\n%s", code, out)

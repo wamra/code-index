@@ -35,9 +35,10 @@ type Agg struct {
 	// IndexSmaller counts questions where the index output is smaller in bytes;
 	// IndexRecallGE where the index recall is at least grep's; GrepRecallGT where
 	// grep's recall is higher.
-	IndexSmaller  int `json:"index_fewer_bytes"`
-	IndexRecallGE int `json:"index_recall_ge_grep"`
-	GrepRecallGT  int `json:"grep_recall_gt_index"`
+	IndexSmaller   int `json:"index_fewer_bytes"`
+	IndexSmallerGO int `json:"index_fewer_bytes_than_grep_only"`
+	IndexRecallGE  int `json:"index_recall_ge_grep"`
+	GrepRecallGT   int `json:"grep_recall_gt_index"`
 }
 
 var kindOrder = []string{"definition", "callers", "impact", "concept", "all"}
@@ -104,6 +105,9 @@ func Aggregate(rs []Result) map[string]*Agg {
 			}
 			if r.Index.Bytes < r.Grep.Bytes {
 				n.IndexSmaller++
+			}
+			if r.Index.Bytes < r.Grep.GrepOnly.Bytes {
+				n.IndexSmallerGO++
 			}
 			if r.Index.Score.Recall >= r.Grep.Score.Recall {
 				n.IndexRecallGE++
@@ -225,14 +229,14 @@ func WriteMarkdown(w io.Writer, r *Report) {
 		row("index + reads", a.IndexReads)
 	}
 	fmt.Fprint(w, "\n### Head to head, per kind\n\n")
-	fmt.Fprintln(w, "| kind | n | index output smaller | index recall >= grep | grep recall > index | items found grep / index / expected | questions with recall 0: grep / index |")
-	fmt.Fprintln(w, "|---|---|---|---|---|---|---|")
+	fmt.Fprintln(w, "| kind | n | index output smaller than grep + reads | index output smaller than grep output only | index recall >= grep | grep recall > index | items found grep / index / expected | questions with recall 0: grep / index |")
+	fmt.Fprintln(w, "|---|---|---|---|---|---|---|---|")
 	for _, k := range kindOrder {
 		a := r.Kinds[k]
 		if a == nil {
 			continue
 		}
-		fmt.Fprintf(w, "| %s | %d | %d | %d | %d | %d / %d / %d | %d / %d |\n", k, a.Grep.Questions, a.IndexSmaller, a.IndexRecallGE, a.GrepRecallGT,
+		fmt.Fprintf(w, "| %s | %d | %d | %d | %d | %d | %d / %d / %d | %d / %d |\n", k, a.Grep.Questions, a.IndexSmaller, a.IndexSmallerGO, a.IndexRecallGE, a.GrepRecallGT,
 			a.Grep.Found, a.Index.Found, a.Grep.Expected, a.Grep.Empty, a.Index.Empty)
 	}
 	fmt.Fprint(w, "\n### Results per question\n\n")
