@@ -652,3 +652,57 @@ func (f *failingEmbedder) Embed(ctx context.Context, texts []string, prefix stri
 	f.calls++
 	return nil, provider.ErrDown
 }
+
+func TestEmbedTimeoutFallsBackToFullTextInEveryRepo(t *testing.T) {
+	srv := embedtest.New(64, "fake")
+	defer srv.Close()
+	srv.Delay.Store(int64(400 * 1e6)) // 400 ms, far over the 30 ms the search allows
+	e := newPeerEnv(t)
+	e.central["embed"] = map[string]any{"provider": "ollama", "base_url": srv.URL, "model": "fake", "dims": 64, "doc_prefix": "", "query_prefix": ""}
+	e.central["search"] = map[string]any{"embed_timeout_ms": 30}
+	e.write(t)
+	fp := provider.Fingerprint("ollama", "fake", 64, "")
+	cur, peer := e.repo(t, "cur"), e.repo(t, "peer")
+	seed(t, cur, "", widgets("A", 2), fp)
+	seed(t, peer, "", widgets("B", 2), fp)
+	t.Chdir(cur)
+	for _, mode := range []string{"auto", "hybrid"} {
+		code, out, errw := cli(t, "search", "widget helper", "--mode", mode, "--json", "--peer", peer)
+		if code != 0 {
+			t.Fatalf("%s: exit %d\n%s", mode, code, errw)
+		}
+		var r jsonOut
+		if err := json.Unmarshal([]byte(out), &r); err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Hits) != 4 || strings.Contains(errw, "skipped") {
+			t.Errorf("%s: a slow embedder must not cost the peer its hits: %d hits\n%s", mode, len(r.Hits), errw)
+		}
+		if !strings.Contains(errw, "peer peer: the embedder timed out") {
+			t.Errorf("%s: the peer's note must say why:\n%s", mode, errw)
+		}
+	}
+}
+
+func TestVectorModeSkipsMismatchedPeerWithOneReason(t *testing.T) {
+	srv := embedtest.New(64, "fake")
+	defer srv.Close()
+	e := newPeerEnv(t)
+	e.central["embed"] = map[string]any{"provider": "ollama", "base_url": srv.URL, "model": "fake", "dims": 64, "doc_prefix": "", "query_prefix": ""}
+	e.write(t)
+	fp := provider.Fingerprint("ollama", "fake", 64, "")
+	cur, other := e.repo(t, "cur"), e.repo(t, "other")
+	seed(t, cur, "", widgets("A", 2), fp)
+	seed(t, other, "", widgets("C", 2), provider.Fingerprint("ollama", "someone-else", 64, ""))
+	t.Chdir(cur)
+	code, out, errw := cli(t, "search", "widget helper", "--mode", "vector", "--json", "--peer", other)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, errw)
+	}
+	if strings.Count(errw, "peer other") != 1 || !strings.Contains(errw, "skipped: embedded with") || strings.Contains(errw, "searched without") {
+		t.Errorf("one note, with the reason:\n%s", errw)
+	}
+	if strings.Contains(out, `"repo"`) {
+		t.Errorf("only the current repo was searched:\n%s", out)
+	}
+}

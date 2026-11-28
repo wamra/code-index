@@ -266,7 +266,6 @@ func OpenReadOnly(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
 	for _, probe := range readProbes {
 		rows, err := db.Query(probe)
 		if err != nil {
@@ -295,22 +294,19 @@ var readProbes = []string{
 // SQLite creates the -shm and -wal files when a reader opens a write-ahead-log
 // database that has none, so:
 //
-//   - no -wal (or an empty one) and no -shm: nobody has it open, so it is opened
-//     "immutable" (no locks, no side files);
-//   - both -wal and -shm exist: a writer (or a crashed one) left them, and a
+//   - no -wal, or an empty one: everything is in the main file, so it is opened
+//     "immutable" (no locks, no side files; a leftover -shm is not looked at);
+//   - a non-empty -wal and its -shm: a writer (or a crashed one) left them, and a
 //     plain read-only open uses them and creates nothing;
-//   - anything else would make SQLite create a file, which is refused.
+//   - a non-empty -wal without -shm would make SQLite create one, which is refused.
 func readOnlyMode(path string) (string, error) {
 	wal, shm := path+"-wal", path+"-shm"
 	wfi, werr := os.Stat(wal)
-	_, serr := os.Stat(shm)
-	hasWal := werr == nil
-	hasShm := serr == nil
-	switch {
-	case !hasShm && (!hasWal || wfi.Size() == 0):
+	if werr != nil || wfi.Size() == 0 {
 		return "immutable", nil
-	case hasWal && hasShm:
+	}
+	if _, err := os.Stat(shm); err == nil {
 		return "ro", nil
 	}
-	return "", fmt.Errorf("it has an incomplete write-ahead log (%s, %s); open it once with code-index in its repo", filepath.Base(wal), filepath.Base(shm))
+	return "", fmt.Errorf("it has a write-ahead log without its shared-memory file (%s, %s); open it once with code-index in its repo", filepath.Base(wal), filepath.Base(shm))
 }

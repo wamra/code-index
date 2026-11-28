@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wamra/code-index/internal/config"
 	"github.com/wamra/code-index/internal/provider"
@@ -216,7 +217,13 @@ func (o *onceEmbedder) Embed(ctx context.Context, texts []string, prefix string)
 	if r, ok := o.res[key]; ok {
 		return r.v, r.err
 	}
+	start := time.Now()
 	v, err := o.Embedder.Embed(ctx, texts, prefix)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// search gives the query this long; a repeat of the failure must read as the
+		// same timeout (search treats it as "no embedder", not as a failure)
+		err = &search.EmbedTimeoutError{After: time.Since(start).Round(time.Millisecond)}
+	}
 	o.res[key] = onceResult{v, err}
 	return v, err
 }
@@ -289,6 +296,11 @@ func searchPeers(ctx context.Context, cur *store.Store, curRoot string, roots []
 			// the query is embedded with the current repo's embedder; a peer
 			// embedded by another model has vectors that embedder cannot search
 			if fp, _ := st.Meta(ctx, "embed_fingerprint"); fp != "" && fp != shared.Fingerprint() {
+				if o.Mode == search.ModeVector {
+					st.Close()
+					fmt.Fprintf(errw, "search: peer %s skipped: embedded with %q, the query embedder is %q, and --mode vector needs the same\n", label, fp, shared.Fingerprint())
+					continue
+				}
 				fmt.Fprintf(errw, "search: warning: peer %s: embedded with %q, the query embedder is %q; searched without the vector leg\n", label, fp, shared.Fingerprint())
 				po.Embedder = nil
 			}
