@@ -295,9 +295,10 @@ A language lists its `extensions` and the **extractors** that serve it, and the
       "symbols": true
     }
   },
-  "paths": { "db": "{root}/.index/code.db" },
+  "paths": { "db": "{root}/.index/code.db", "peers": [] },
   "search": { "default_k": 10, "rrf_k": 60, "candidate_multiplier": 3, "min_candidates": 30,
-              "path_filter_multiplier": 5, "path_filter_max": 1000, "embed_timeout_ms": 3000, "max_terms": 24 },
+              "path_filter_multiplier": 5, "path_filter_max": 1000, "embed_timeout_ms": 3000, "max_terms": 24,
+              "include_peers": false },
   "embed": { "provider": "ollama", "model": "embeddinggemma", "enabled": true },
   "index": { "ignore": ["node_modules", "dist"], "max_file_size": 1048576,
              "auto": "edit", "auto_debounce_ms": 10000, "auto_deadline_s": 120,
@@ -355,6 +356,12 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
   platform (not empty, `.` or `..`, none of `< > : " | ? *` or control characters, not ending in a
   space or a dot, not a Windows device name such as `NUL`); anything else is a configuration
   error. See [Renaming or moving the database](#renaming-or-moving-the-database).
+- `paths.peers`: other repo roots whose indexes `search` may also read (default none). Each entry is
+  an absolute path or starts with `~/`; a relative path is a configuration error. See
+  [Searching several repos](#searching-several-repos). It is honoured from the central file and from
+  a `repos` entry, never from a repo's own file unless that repo is trusted. A layer that sets
+  `paths` without `peers` keeps the list of the layer below, and `"peers": []` clears it.
+  `CODE_INDEX_PEERS` replaces the list.
 - `search`: `default_k` (hits when `--k` is not given, default 10), `rrf_k` (the
   reciprocal-rank-fusion constant, 60), `candidate_multiplier` (3) and
   `min_candidates` (30): each search leg fetches `candidate_multiplier` times the
@@ -365,7 +372,9 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
   its embedding before the search falls back to full text (the route is shown as
   usual and a note says the embedder timed out; `--mode vector` fails instead);
   `max_terms` (24): the most query terms used for full-text matching (the name
-  leg and the chunk leg). 0 or unset means the default; a negative value is an
+  leg and the chunk leg); `include_peers` (`false`): search the `paths.peers` repos too without
+  `--peers` (`--peers=false` turns it off for one call; a repo's own file cannot turn it on unless
+  trusted). 0 or unset means the default; a negative value is an
   error. The BM25 column weights, the stop-word list and the minimum term lengths
   are not settings.
 - `index.ignore`: `.gitignore`-style patterns on top of the `.gitignore` files
@@ -379,7 +388,8 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
   `CODE_INDEX_DB=myindex.sqlite` means `./myindex.sqlite`, unlike `paths.db`),
   `CODE_INDEX_EMBED_{PROVIDER,MODEL,BASE_URL}` and
   `CODE_INDEX_SUMMARIZE_{PROVIDER,MODEL,BASE_URL}` (override the same keys of
-  `embed` and `summarize`), `CODE_INDEX_OLLAMA` (one address for both base URLs while the provider is `ollama`; the specific `*_BASE_URL` variables win), `CODE_INDEX_AUTO` (`off`, `session` or `edit`:
+  `embed` and `summarize`), `CODE_INDEX_PEERS` (`paths.peers`: entries separated by the OS path-list
+  separator, `:` or `;` on Windows; replaces the list from the files), `CODE_INDEX_OLLAMA` (one address for both base URLs while the provider is `ollama`; the specific `*_BASE_URL` variables win), `CODE_INDEX_AUTO` (`off`, `session` or `edit`:
   overrides `index.auto`, for one shell or one hook command),
   `CODE_INDEX_CPUPROFILE` (write a CPU profile of the run to this file; read it
   with `go tool pprof -top code-index FILE`).
@@ -387,8 +397,8 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
 **Rule.** Everything is configured in this one file; the only thing outside it is
 the file's own location (`CODE_INDEX_CONFIG`). Environment variables override the
 file, and command-line flags (`--k`) override both. `code-index config` prints
-the effective values with the defaults filled in, and `_db`, the database path
-for the current repo.
+the effective values with the defaults filled in, `_db`, the database path
+for the current repo, and `_peers`, the `paths.peers` list with `~` expanded.
 
 ### Per-repo configuration
 
@@ -449,7 +459,8 @@ read through an allowlist:
   language, `embed` and `summarize`, `index.auto_embed` and `index.auto_summarize`
   (a repo file cannot make automatic runs spend money or compute; `index.auto`,
   `auto_debounce_ms`, `auto_deadline_s`, `ignore` and `max_file_size` stay allowed),
-  and `paths.db` unless it is a bare file name (a repo file cannot choose where the index
+  `paths.peers` and `search.include_peers` (a cloned repo cannot make the tool read other
+  directories), and `paths.db` unless it is a bare file name (a repo file cannot choose where the index
   is written unless trusted: a path could point the database at any file you can write; a
   bare name such as `"myindex.sqlite"` can only name a file inside `.index/`, so it is kept,
   as long as `.index` is not a symbolic link; see
@@ -541,6 +552,7 @@ code-index sweep [--embed] [--summarize] [--force] [--no-edges]          re-inde
 code-index summarize [TARGET] [--kind function|chunk|all] [--limit N] [--force] [--dry-run] [--quiet]
 code-index chunks TARGET [--limit 20] [--json]   the indexed chunks of a symbol or file, with summaries
 code-index search QUERY [--mode auto|vector|fts|hybrid] [--kind K] [--lang L] [--path SUBSTR] [--k N] [--json]
+                          [--peers] [--peer DIR]...   also search paths.peers / these repos (read-only)
 code-index show SYMBOL [--source] [--json]    qualified name, name or path:line
 code-index callers SYMBOL [--json]            who calls SYMBOL
 code-index callees SYMBOL [--json]            what SYMBOL calls (a file path: its top-level calls)
@@ -563,6 +575,51 @@ names and paths; anything else goes to the vector index when embeddings exist,
 and to full-text search over the symbol text otherwise. Each hit shows kind,
 qualified name, `path:line`, signature, and a `[stale: ...]` marker when the
 file changed since it was indexed, and the summary when it has one.
+
+### Searching several repos
+
+`code-index search QUERY --peers` searches the current repo and every repo listed in `paths.peers`;
+`--peer DIR` (repeatable, `~/` and relative paths accepted on the command line) adds a repo for
+that call only, on top of `--peers` or alone. `search.include_peers: true` makes `--peers` the
+default. With neither, `search` reads the current repo only, exactly as before.
+
+```json
+{ "paths": { "peers": ["~/dev/shared-lib", "/work/api"] }, "search": { "include_peers": true } }
+```
+
+- **Finding a peer's index.** The layered configuration is evaluated for the peer's root, so its own
+  `paths.db` (its `repos` entry, or a bare name in its own file) decides where its database is.
+  `CODE_INDEX_DB` names the current repo's database and is not applied to peers.
+- **Read-only.** A peer's database is opened read-only and nothing is created, migrated, moved or
+  adopted there: no `.Wammy` to `.index` rename, no `code.sqlite` to `code.db` rename, no schema
+  migration, no lock or state file, no WAL or shared-memory file. A peer that nobody has open is read
+  immutable; one that another process has open is read through its existing WAL. A peer that is
+  missing, has no index at the place its configuration names, has an index made by an older release
+  (one that `index` would migrate), or has a write-ahead log without its shared-memory file is
+  skipped with one line on stderr (`search: peer NAME skipped: ...`); the search still succeeds.
+  Run `index` or `search` inside that repo once to bring it up to date. The peer's own errors during
+  the search are skipped the same way; an error in the current repo is still an error.
+- **Merging.** Each repo runs the usual search and returns its ranked list (`--k` hits at most). The
+  lists are merged by reciprocal-rank fusion with `search.rrf_k`: a hit at rank r in its repo scores
+  `1/(rrf_k + r + 1)`, so the merge interleaves the repos by rank. Raw scores are not compared,
+  because they are not on one scale: depending on the route a score is a name-match rank, BM25 (which
+  depends on that index's own term statistics) or a cosine similarity. A tie (the same rank in two
+  repos) goes to the current repo, then to the peers in order of their canonical path, so the same
+  call always gives the same list. `--k` applies to the merged list, and the shown score is the
+  fused score, comparable only inside one call (`--json` keeps the repo's own score as
+  `repo_score`). A hit found in two repos (two checkouts of one project) appears twice.
+- **Embedding.** The query is embedded once, with the current repo's embedder, and shared by every
+  index it is searched in. A peer whose index was embedded with another model or setting (its stored
+  fingerprint differs) is searched without the vector leg, with a note.
+- **Output.** When more than one repo was searched, text hits end with `(repo: LABEL)` and the
+  `route:` line lists each repo's route; `--json` hits carry `repo` and `root`, and the result has a
+  `repos` list. The label is the base name of the root, with parent directories added when two repos
+  share one (`one/proj`, `two/proj`). Paths stay relative to their own repo root. If no peer could
+  be searched, the output is the one of a single repo.
+- **`show`, `callers` and the other commands** act on the repo of the working directory and take no
+  peer option: run them with the peer as the working directory (`cd ~/dev/shared-lib && code-index
+  show SYMBOL`). They open that repo's index normally, as they always do, which can migrate an old
+  one.
 
 ## Keeping the index current
 
