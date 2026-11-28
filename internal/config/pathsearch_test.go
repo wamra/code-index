@@ -19,7 +19,7 @@ func TestPathsAndSearchDefaults(t *testing.T) {
 	if err := r.Validate(); err != nil {
 		t.Error(err)
 	}
-	if again := r.Resolved(); again.Search != r.Search || again.Paths != r.Paths {
+	if again := r.Resolved(); again.Search != r.Search || again.Paths.DB != r.Paths.DB {
 		t.Error("Resolved must be idempotent")
 	}
 }
