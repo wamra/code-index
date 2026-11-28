@@ -275,7 +275,7 @@ test('the summarize tool runs one bounded summarize of the named target, with a 
 
   const tool = registered.find((t) => t.name === 'summarize')
   expect(tool?.description).toContain('CALLS THE CONFIGURED MODEL')
-  expect(registered.map((t) => t.name)).toEqual(['search', 'show', 'chunks', 'summarize', 'callers', 'callees', 'impact', 'path', 'status', 'reindex'])
+  expect(registered.map((t) => t.name)).toEqual(['search', 'show', 'chunks', 'summarize', 'callers', 'callees', 'impact', 'map', 'path', 'status', 'reindex'])
 
   const ok = await $.tool.call({ tool: 'mcp__code-index-search__summarize', target: 'Get-Widget', repo: '/work/repo' })
   expect(seen).toEqual([['summarize', '--limit', '5', '--quiet', '--', 'Get-Widget']])
@@ -630,7 +630,7 @@ test('every tool description is short, and the lookup tools say what they replac
   } as never)
   on('process.run', () => OK_RESULT('{"state":"none"}'))
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
-  expect(registered.map((t) => t.name).sort()).toEqual(['callees', 'callers', 'chunks', 'impact', 'path', 'reindex', 'search', 'show', 'status', 'summarize'])
+  expect(registered.map((t) => t.name).sort()).toEqual(['callees', 'callers', 'chunks', 'impact', 'map', 'path', 'reindex', 'search', 'show', 'status', 'summarize'])
   for (const t of registered) {
     const words = (t.description ?? '').split(/\s+/).length
     expect(words).toBeLessThanOrEqual(62)
@@ -1000,4 +1000,98 @@ test('Bash: an errored result gets the hint with its flag and content unchanged;
   expect(err.context?.[0]).toContain('"parseConfig"')
   const den = await bash($ as never, 'rg denied')
   expect(JSON.stringify(den)).toBe(JSON.stringify({ deny: 'no' }))
+})
+
+// map, impact --diff, search --peers and the /code additions.
+function cliKit(on: (...a: never[]) => unknown, seen: (readonly string[])[], stdout = 'ok', registered?: unknown[]) {
+  const o2 = on as unknown as (name: string, fn: unknown) => unknown
+  o2('process.run', (_: unknown, e: { argv: readonly string[] }) => {
+    seen.push(e.argv.slice(4))
+    return OK(stdout)
+  })
+  o2('tool.register', (_: unknown, e: unknown) => {
+    registered?.push(e)
+    return { value: { tool: 'x' } }
+  })
+  o2('command.register', () => ({ value: { command: 'code' } }))
+  o2('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+}
+const call = ($: { tool: { call: (a: never) => Promise<unknown> } }, tool: string, input: object) =>
+  $.tool.call({ tool: 'mcp__code-index-search__' + tool, ...input } as never) as Promise<{ result?: unknown; deny?: string; isError?: boolean }>
+
+test('the map tool runs map with only the options given, bounded, and passes the output through', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  cliKit(on as never, seen, 'map: 10 symbols\n\nC1  core  [5 symbols, 2 files]')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const out = await call($ as never, 'map', {})
+  expect(String(out.result)).toContain('C1  core')
+  await call($ as never, 'map', { limit: 500, resolution: 1.5, exact: true, repo: '/work/repo' })
+  await call($ as never, 'map', { limit: 0, exact: false })
+  expect(seen).toEqual([['map'], ['map', '--limit', '50', '--resolution', '1.5', '--exact'], ['map', '--limit', '1']])
+  for (const bad of [0, -1, Number.NaN, 'big']) expect((await call($ as never, 'map', { resolution: bad })).deny).toContain('resolution')
+  expect(seen.length).toBe(3)
+})
+
+test('impact has three shapes: a symbol, the uncommitted changes (diff HEAD) and everything since a ref', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  cliKit(on as never, seen, 'impact --diff HEAD: 1 changed file(s)')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await call($ as never, 'impact', { symbol: 'Get-Widget' })
+  await call($ as never, 'impact', { diff: 'HEAD' })
+  await call($ as never, 'impact', { diff: 'main', depth: 2, limit: 5, exact: true })
+  await call($ as never, 'impact', { diff: 'HEAD~3', limit: 1000 })
+  expect(seen).toEqual([
+    ['impact', '--depth', '3', '--', 'Get-Widget'],
+    ['impact', '--depth', '3', '--diff=HEAD'],
+    ['impact', '--depth', '2', '--exact', '--limit', '5', '--diff=main'],
+    ['impact', '--depth', '3', '--limit', '100', '--diff=HEAD~3'],
+  ])
+})
+
+test('impact refuses a symbol together with diff, neither, limit without diff and a ref that could be an option, and runs nothing', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  cliKit(on as never, seen)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const both = await call($ as never, 'impact', { symbol: 'A', diff: 'HEAD' })
+  expect(both.deny).toContain('not both')
+  expect((await call($ as never, 'impact', {})).deny).toContain('diff')
+  expect((await call($ as never, 'impact', { symbol: ' ', diff: ' ' })).deny).toContain('diff')
+  expect((await call($ as never, 'impact', { symbol: 'A', limit: 3 })).deny).toContain('limit')
+  for (const ref of ['--exec=x', '-p', 'a b', 'true']) expect((await call($ as never, 'impact', { diff: ref })).deny).toContain('git ref')
+  expect(seen.length).toBe(0)
+})
+
+test('an empty impact diff answer explains itself', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  cliKit(on as never, seen, '')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(String((await call($ as never, 'impact', { diff: 'HEAD' })).result)).toContain('against HEAD')
+})
+
+test('search passes --peers only when peers is true and offers no peer directory', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  const registered: { name?: string; inputSchema: { properties: Record<string, unknown> } }[] = []
+  cliKit(on as never, seen, HITS, registered)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await call($ as never, 'search', { query: 'widget', peers: true })
+  await call($ as never, 'search', { query: 'widget', peers: false })
+  await call($ as never, 'search', { query: 'widget', peers: 'yes', peer: '/etc' })
+  expect(seen[0]).toEqual(['search', '--json', '--k', '10', '--peers', '--', 'widget'])
+  expect(seen[1]).toEqual(['search', '--json', '--k', '10', '--', 'widget'])
+  expect(seen[2]).toEqual(['search', '--json', '--k', '10', '--', 'widget'])
+  const props = registered.find((t) => t.name === 'search')?.inputSchema.properties ?? {}
+  expect(Object.keys(props)).toContain('peers')
+  expect(Object.keys(props).some((k) => k === 'peer')).toBe(false)
+})
+
+test('/code map and /code diff [REF] run map and impact --diff', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  cliKit(on as never, seen, 'out')
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const run = (args: string) => $.command.run({ command: 'code', args } as never) as Promise<{ text?: string }>
+  expect((await run('map')).text).toBe('out')
+  await run('diff')
+  await run('diff main')
+  expect((await run('diff --exec=x')).text).toContain('git ref')
+  expect(seen).toEqual([['map'], ['impact', '--depth', '3', '--diff=HEAD'], ['impact', '--depth', '3', '--diff=main']])
 })

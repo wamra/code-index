@@ -7,12 +7,12 @@ description: Navigate a codebase through its code index instead of grepping. Use
 
 `code-index` keeps one SQLite index per repo (where it lives is configurable: `code-index config` shows it as `_db`): every symbol with kind, qualified name, `path:line`, signature and doc comment, plus the call graph. It refreshes itself and a git repo with source files gets its first index automatically; nothing has to be set up.
 
-Tools: with the code-index-search plugin the model has `mcp__code-index-search__search`, `show`, `chunks`, `summarize`, `callers`, `callees`, `impact`, `path`, `status` and `reindex` (same suffixes). Without it, run the same commands with Bash: `code-index search "..."`, `code-index show SYMBOL`, and so on. The recipes use the short names.
+Tools: with the code-index-search plugin the model has `mcp__code-index-search__search`, `show`, `chunks`, `summarize`, `callers`, `callees`, `impact`, `map`, `path`, `status` and `reindex` (same suffixes). Without it, run the same commands with Bash: `code-index search "..."`, `code-index show SYMBOL`, and so on. The recipes use the short names.
 
 ## Recipes
 
 **Where is X defined / find code that does Y**
-1. `search` with the identifier, a path fragment, or a plain-language description. An identifier-shaped query ranks the definition first; a description goes to semantic or full-text search (the `route:` line says which). Narrow with `kind` (function, class, method, file), `lang`, `path`.
+1. `search` with the identifier, a path fragment, or a plain-language description. An identifier-shaped query ranks the definition first; a description goes to semantic or full-text search (the `route:` line says which). Narrow with `kind` (function, class, method, file), `lang`, `path`. `peers: true` also searches the peer repos listed in the config (read-only; the tool takes no directory).
 2. `show` the best hit by qualified name or `path:line`; set `source` to get its lines. Read the file only when `show` is not enough.
 
 **Who calls X / what does X call**
@@ -23,17 +23,18 @@ Tools: with the code-index-search plugin the model has `mcp__code-index-search__
 
 **What breaks if I change X (before a refactor)**
 - `impact SYMBOL` gives the transitive callers, d1 direct, d2 their callers (depth 3 by default, up to 10). Then `show` the d1 callers that matter and read only those. Run it before changing a widely used function.
-- `impact --diff` (CLI only) lists the changed symbols of the git diff with their callers, tagged the same way; `--exact` applies there too. `map` groups the symbols into subsystems from every call edge; `map --exact` uses only exact ones.
+- Before committing, or to see what your edits break: `impact` with `diff: "HEAD"` (the uncommitted changes) or `diff: "main"` (everything since that ref). It lists the changed symbols with their callers, tagged the same way, and `limit` bounds the call sites per symbol. Pass `symbol` or `diff`, never both (the tool refuses). CLI: `impact --diff` and `impact --diff=REF`.
+- `map` is the orientation view, see below.
 
 **How does A reach B**
 - `path FROM TO` prints the shortest call chain, one hop per line, or says there is none. A dynamic call can hide a real path, so a "no path" answer is a lead, not proof.
 
 **Orient in an unfamiliar repo**
-- `status` for the size of the index, then `search` with `kind: file` and a topic word, `chunks` on a file to see its symbols, `callees` on its entry point. For a wide question (blast radius, tracing a flow) hand it to the code-navigator agent, which keeps the tool output out of the main conversation.
+- `map` first: the subsystems of the repo (communities of symbols from the call graph, with their main directory, files and links) and its most-connected symbols (hubs). `limit`, `resolution` (larger gives more, smaller communities) and `exact` tune it. Then `status` for the size of the index, `search` with `kind: file` and a topic word, `chunks` on a file to see its symbols, `callees` on its entry point. For a wide question (blast radius, tracing a flow) hand it to the code-navigator agent, which keeps the tool output out of the main conversation.
 
 **Chunks and summaries**
 - `chunks TARGET` shows the text that is embedded and searched for a symbol or file (a file's own chunk first), with its summary when one exists.
-- `summarize TARGET` CALLS THE CONFIGURED MODEL (a hosted provider sends the code off the machine). Use it only when a summary is wanted, on one symbol or file at a time. `search`, `show`, `chunks`, `callers`, `callees`, `impact`, `path` and `status` never call a model.
+- `summarize TARGET` CALLS THE CONFIGURED MODEL (a hosted provider sends the code off the machine). Use it only when a summary is wanted, on one symbol or file at a time. `search`, `show`, `chunks`, `callers`, `callees`, `impact`, `map`, `path` and `status` never call a model.
 
 ## Fresh or stale
 

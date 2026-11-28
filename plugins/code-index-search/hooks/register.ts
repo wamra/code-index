@@ -11,13 +11,14 @@ const CHUNKS = 'mcp__code-index-search__chunks'
 const SUMMARIZE = 'mcp__code-index-search__summarize'
 const PATH = 'mcp__code-index-search__path'
 const STATUS = 'mcp__code-index-search__status'
+const MAP = 'mcp__code-index-search__map'
 const REINDEX = 'mcp__code-index-search__reindex'
 const MAX_TEXT = 12000
 
 // The one section the mod adds to the system prompt, only for a session whose directory is in a repo that has a code
 // index or will get one from the automatic run. It says which tool to reach for, nothing else.
 export const GUIDANCE_ID = 'code-index-search:guidance'
-export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X" and "find code that does Y", use the code-index tools first: ${SEARCH}, ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH} (also chunks, status, reindex). Fall back to Grep and Read for raw text, or when a tool reports no index or stale results; call ${REINDEX} when results look stale.`
+export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X (or my uncommitted diff: impact with diff)" and "find code that does Y", use the code-index tools first: ${SEARCH}, ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH} (also map: first overview; chunks, status, reindex). Fall back to Grep and Read for raw text, or when a tool reports no index or stale results; call ${REINDEX} when results look stale.`
 
 // The nudge: when the model calls Grep or Glob for what looks like one identifier, the call runs unchanged and the model reads
 // one short line after its result (the `context` of the tool.call result). At most NUDGE_CAP_DEFAULT per session unless the
@@ -219,12 +220,17 @@ type SearchInput = {
   lang?: string
   path?: string
   k?: number
+  peers?: boolean
   repo?: string
 }
 
 type ShowInput = { symbol: string; source?: boolean; repo?: string }
 
 type GraphInput = { symbol: string; depth?: number; exact?: boolean; repo?: string }
+
+type ImpactInput = { symbol?: string; diff?: string; depth?: number; limit?: number; exact?: boolean; repo?: string }
+
+type MapInput = { limit?: number; resolution?: number; exact?: boolean; repo?: string }
 
 type ChunksInput = { target: string; limit?: number; repo?: string }
 
@@ -302,6 +308,7 @@ function searchArgv(i: SearchInput): string[] {
   if (i.kind) argv.push('--kind', i.kind)
   if (i.lang) argv.push('--lang', i.lang)
   if (i.path) argv.push('--path', i.path)
+  if (i.peers === true) argv.push('--peers')
   argv.push('--', i.query)
   return argv
 }
@@ -336,6 +343,41 @@ function graphArgv(cmd: 'callers' | 'callees' | 'impact', i: GraphInput): string
   if (i.exact === true) argv.push('--exact')
   argv.push('--', i.symbol)
   return argv
+}
+
+// "impact" has three shapes: a symbol (as before), the uncommitted changes (diff "HEAD") and everything since a ref (diff REF).
+// The CLI spells the diff forms --diff=REF and rejects a SYMBOL beside them and --limit without them; the tool refuses those
+// here with a message instead of running them. A ref is passed attached (--diff=REF), never as a separate word, and may not
+// start with a dash, so it cannot be read as an option by the CLI or by git.
+export function impactArgv(i: ImpactInput): { argv: string[] } | { refuse: string } {
+  const hasSymbol = typeof i.symbol === 'string' && i.symbol.trim() !== ''
+  const hasDiff = typeof i.diff === 'string' && i.diff.trim() !== ''
+  if (hasSymbol && hasDiff) return { refuse: 'Pass either symbol (callers of one symbol) or diff (callers of the changed symbols of a git diff), not both.' }
+  if (!hasSymbol && !hasDiff) return { refuse: 'Pass symbol, or diff: "HEAD" for the uncommitted changes, or a git ref such as "main" for everything since it.' }
+  const argv: string[] = ['impact', '--depth', String(Math.min(Math.max(Math.trunc(i.depth ?? 3) || 3, 1), 10))]
+  if (i.exact === true) argv.push('--exact')
+  if (hasSymbol) {
+    if (i.limit !== undefined) return { refuse: 'limit applies only with diff.' }
+    argv.push('--', i.symbol as string)
+    return { argv }
+  }
+  const ref = (i.diff as string).trim()
+  if (ref.startsWith('-') || /\s/.test(ref) || ref === 'true') return { refuse: `diff must be a git ref such as "HEAD" or "main" (got "${one(ref, 60)}").` }
+  if (i.limit !== undefined) argv.push('--limit', String(Math.min(Math.max(Math.trunc(i.limit) || 1, 1), 100)))
+  argv.push(`--diff=${ref}`)
+  return { argv }
+}
+
+// "map" prints the orientation view: communities, directory groups and hubs. Numbers are bounded here; a bad resolution is refused.
+export function mapArgv(i: MapInput): { argv: string[] } | { refuse: string } {
+  const argv: string[] = ['map']
+  if (i.limit !== undefined) argv.push('--limit', String(Math.min(Math.max(Math.trunc(i.limit) || 1, 1), 50)))
+  if (i.resolution !== undefined) {
+    if (typeof i.resolution !== 'number' || !Number.isFinite(i.resolution) || i.resolution <= 0) return { refuse: 'resolution must be a number greater than 0.' }
+    argv.push('--resolution', String(i.resolution))
+  }
+  if (i.exact === true) argv.push('--exact')
+  return { argv }
 }
 
 // "chunks" takes a symbol, a file path or path:line after "--" like the other tools; the number of chunks is bounded here
@@ -498,6 +540,25 @@ async function graph($: EngineInterface, bin: string, cmd: 'callers' | 'callees'
   return { result: leadLine() + clip(r.ok ? r.text.trim() || empty : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
 }
 
+async function impact($: EngineInterface, bin: string, e: unknown) {
+  const i = e as ImpactInput
+  const a = impactArgv(i)
+  if ('refuse' in a) return { deny: a.refuse }
+  const r = await run($, bin, a.argv, i.repo)
+  const empty = i.diff
+    ? `No callers recorded for the changed symbols against ${i.diff.trim()}: no changes, or none in an indexed symbol, or the call graph may not be indexed.`
+    : `No callers recorded for ${i.symbol}. The call graph may not be indexed: run 'code-index index' in the repo.`
+  return { result: leadLine() + clip(r.ok ? r.text.trim() || empty : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+}
+
+async function mapTool($: EngineInterface, bin: string, e: unknown) {
+  const i = e as MapInput
+  const a = mapArgv(i)
+  if ('refuse' in a) return { deny: a.refuse }
+  const r = await run($, bin, a.argv, i.repo)
+  return { result: leadLine() + clip(r.ok ? r.text.trim() || 'No map: the index is empty.' : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+}
+
 // Summarizing calls a model, one request per item, so it gets a longer timeout than the read-only tools.
 const SUMMARIZE_TIMEOUT_MS = 300_000
 
@@ -574,6 +635,7 @@ export const register: Register = (on, options) => {
           lang: { type: 'string', description: "Only this language, as named in the config, for example 'powershell'." },
           path: { type: 'string', description: 'Only files whose path contains this text.' },
           k: { type: 'number', description: 'Hits to return, 1 to 30 (default 10).' },
+          peers: { type: 'boolean', description: 'Also search the peer repos the config lists (read-only). Default false: this repo only.' },
           repo: REPO,
         },
         required: ['query'],
@@ -643,11 +705,32 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'impact',
       description:
-        "Find everything a change could affect instead of chasing callers by hand with grep: the transitive callers of a symbol, one line per call edge, d1 direct callers, d2 their callers (default depth 3, up to 10). Run it before changing or removing a widely used function.",
+        "Find everything a change could affect instead of chasing callers by hand with grep: transitive callers, one line per call edge (d1 direct; depth 3 default, max 10). Give symbol, or diff for the changed symbols of a git diff (\"HEAD\" = uncommitted, a ref = since it). Run before changing a widely used function or committing.",
       inputSchema: {
         type: 'object',
-        properties: { symbol: SYMBOL, depth: { type: 'number', description: 'Caller levels to follow, 1 to 10 (default 3).' }, exact: EXACT, repo: REPO },
-        required: ['symbol'],
+        properties: {
+          symbol: { ...SYMBOL, description: SYMBOL.description + ' Not with diff.' },
+          diff: { type: 'string', description: 'Instead of symbol: a git ref. "HEAD" = uncommitted changes; "main" = everything since main. Not with symbol.' },
+          depth: { type: 'number', description: 'Caller levels to follow, 1 to 10 (default 3).' },
+          limit: { type: 'number', description: 'Only with diff: most call sites listed per changed symbol, 1 to 100.' },
+          exact: EXACT,
+          repo: REPO,
+        },
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: 'map',
+      description:
+        "Orientation view of the repo from its call graph: subsystems (communities of symbols with their main directory and files), and the most-connected symbols (hubs). Use it for a first look at an unfamiliar repo, before broad searching. Read-only.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number', description: 'Most communities and hubs listed, 1 to 50 (default 10).' },
+          resolution: { type: 'number', description: 'Community granularity, greater than 0 (default 1): larger gives more, smaller communities.' },
+          exact: EXACT,
+          repo: REPO,
+        },
       },
       isDeferred: false,
     })
@@ -779,7 +862,8 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: CALLERS }, async ($, e) => graph($, bin, 'callers', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: CALLEES }, async ($, e) => graph($, bin, 'callees', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
-  on('tool.call', { tool: IMPACT }, async ($, e) => graph($, bin, 'impact', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+  on('tool.call', { tool: MAP }, async ($, e) => mapTool($, bin, e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+  on('tool.call', { tool: IMPACT }, async ($, e) => impact($, bin, e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
 
   on('command.run', { command: 'code' }, async ($, e) => {
     const args = e.args.trim()
@@ -800,6 +884,17 @@ export const register: Register = (on, options) => {
       // --embed is a no-op with a note when no embedder is configured.
       const r = await run($, bin, ['index', '--embed'], undefined, 600_000)
       return { text: clip(r.text.trim() || 'No output.', MAX_TEXT) }
+    }
+    if (args === 'map') {
+      const r = await run($, bin, ['map'])
+      return { text: clip(r.text.trim() || 'No map: the index is empty.', MAX_TEXT) }
+    }
+    const df = /^diff(?:\s+(\S+))?$/.exec(args)
+    if (df) {
+      const a = impactArgv({ diff: df[1] ?? 'HEAD' })
+      if ('refuse' in a) return { text: a.refuse }
+      const r = await run($, bin, a.argv)
+      return { text: clip(r.text.trim() || 'No callers recorded for the changed symbols.', MAX_TEXT) }
     }
     const m = /^show\s+(.+)$/.exec(args)
     if (m) {
