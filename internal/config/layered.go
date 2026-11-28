@@ -228,10 +228,23 @@ func autoRank(a string) int {
 // mergeInto applies l over c, recording sources.
 func (l layer) mergeInto(c *Config, src Sources) {
 	if l.sections["paths"] {
+		// the section replaces the earlier one, except that a layer that leaves
+		// peers out keeps the earlier list (a repos entry that only sets db does
+		// not drop the central peers); "peers": [] clears it
+		prev := c.Paths
 		c.Paths, src["paths"] = l.cfg.Paths, l.source
+		if c.Paths.Peers == nil {
+			c.Paths.Peers = prev.Peers
+		}
 	}
 	if l.sections["search"] {
+		prev := c.Search
 		c.Search, src["search"] = l.cfg.Search, l.source
+		if !l.trusted {
+			// an untrusted file cannot turn include_peers on; gateLayer cleared its
+			// value, so the section keeps what an earlier layer chose
+			c.Search.IncludePeers = prev.IncludePeers
+		}
 	}
 	if l.sections["embed"] {
 		c.Embed, src["embed"] = l.cfg.Embed, l.source
@@ -317,6 +330,16 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 	out.sections = map[string]bool{}
 	for k, v := range l.sections {
 		out.sections[k] = v
+	}
+	if l.sections["paths"] && l.cfg.Paths.Peers != nil {
+		if len(l.cfg.Paths.Peers) > 0 {
+			drop("paths.peers", "a repo file cannot make the tool read other directories unless trusted")
+		}
+		out.cfg.Paths.Peers = nil
+	}
+	if l.sections["search"] && l.cfg.Search.IncludePeers {
+		drop("search.include_peers", "a repo file cannot make searches read other repos unless trusted")
+		out.cfg.Search.IncludePeers = false
 	}
 	if l.sections["paths"] {
 		// a bare file name can only land inside <root>/.index/; it is kept unless
@@ -441,6 +464,9 @@ func (c Config) validateRepos() error {
 		}
 		if err := workspace.ValidateDB(e.Paths.DB); err != nil {
 			return fmt.Errorf("repos.%q.%w", key, err)
+		}
+		if err := validatePeers(fmt.Sprintf("repos.%q.paths.", key), e.Paths.Peers); err != nil {
+			return err
 		}
 		if err := e.Search.validate(fmt.Sprintf("repos.%q.", key)); err != nil {
 			return err
