@@ -19,6 +19,18 @@
       "title": "Tell the model about the index",
       "description": "Add one short paragraph to the system prompt, in a repo that has a code index or will get one automatically, saying which tools to use for where-is-X, who-calls-X and what-breaks questions. Turn off to keep the system prompt unchanged.",
       "default": true
+    },
+    "nudge": {
+      "type": "boolean",
+      "title": "Hint when Grep or Glob is used for a lookup",
+      "description": "In a repo that has a code index, when the model calls Grep or Glob with a pattern that is one identifier, the call runs unchanged and one short line after its result names the index tool that answers it better. Never blocks or rewrites the call; not shown for subagents; at most nudge_cap times per session. Turn off for no hints.",
+      "default": true
+    },
+    "nudge_cap": {
+      "type": "number",
+      "title": "Most hints per session",
+      "description": "How many Grep/Glob hints one session gets before they stop (0 gives none). Only used when nudge is on.",
+      "default": 3
     }
   },
   "license": "MIT",

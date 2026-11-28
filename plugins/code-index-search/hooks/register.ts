@@ -19,6 +19,40 @@ const MAX_TEXT = 12000
 export const GUIDANCE_ID = 'code-index-search:guidance'
 export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X" and "find code that does Y", use the code-index tools first: ${SEARCH}, ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH} (also chunks, status, reindex). Fall back to Grep and Read for raw text, or when a tool reports no index or stale results; call ${REINDEX} when results look stale.`
 
+// The nudge: when the model calls Grep or Glob for what looks like one identifier, the call runs unchanged and the model reads
+// one short line after its result (the `context` of the tool.call result). At most NUDGE_CAP_DEFAULT per session unless the
+// nudge_cap option says otherwise.
+export const NUDGE_CAP_DEFAULT = 3
+const IDENT = '[A-Za-z_$][\\w$]{2,}'
+const IDENT_RE = new RegExp(`^${IDENT}(?:(?:\\.|::|#)[A-Za-z_$][\\w$]*)*$`)
+const DEFN_RE = new RegExp(`^(?:def|fn|func|function|class|struct|interface|type|enum|trait|const|let|var)\\s+(${IDENT})$`)
+
+// The name a Grep pattern looks up, or undefined for a broad regex: a bare identifier (optionally dotted or qualified), with
+// optional \b anchors or a trailing \( for a call, or a definition keyword followed by one.
+export function grepName(pattern: unknown): string | undefined {
+  if (typeof pattern !== 'string') return undefined
+  let p = pattern.trim()
+  if (p.length < 3 || p.length > 80) return undefined
+  p = p.replace(/^\\b/, '').replace(/\\b$/, '').replace(/\\\($/, '')
+  const d = DEFN_RE.exec(p)
+  if (d) return d[1]
+  return IDENT_RE.test(p) ? p : undefined
+}
+
+// The name a Glob pattern looks up: the file name part holds one identifier, with `*` around it and an optional extension
+// ("**/UserService*.ts"). `*.md`, `src/**`, `**/*.{ts,tsx}` and the like name no identifier.
+export function globName(pattern: unknown): string | undefined {
+  if (typeof pattern !== 'string') return undefined
+  const base = pattern.trim().split('/').pop() ?? ''
+  const core = base.replace(/\.\w+$/, '').replace(/^\*+|\*+$/g, '')
+  return base.length <= 80 && new RegExp(`^${IDENT}$`).test(core) && !core.endsWith('_') ? core : undefined
+}
+
+export const grepNudge = (name: string) =>
+  `[code-index hint: this repo is indexed. For where "${name}" is defined or who calls it, ${SEARCH} and ${CALLERS} answer from the index; Grep stays right for raw text.]`
+export const globNudge = (name: string) =>
+  `[code-index hint: this repo is indexed. To find the file or symbol "${name}", ${SEARCH} (kind "file" for files) answers from the index.]`
+
 type Hit = {
   target_kind?: string
   name?: string
@@ -324,19 +358,62 @@ const SUMMARIZE_TIMEOUT_MS = 300_000
 
 const REPO = { type: 'string', description: 'Absolute path inside the repo to search. Default: the session directory.' } as const
 
+// The per-session state the nudge shares with the guidance: the cached probe answer, the session directory, hints given so far.
+type Session = { probe: Promise<boolean> | undefined; cwd: string | undefined; nudged: number }
+
+const probeOnce = ($: EngineInterface, sess: Session, bin: string, autoIndex: boolean) =>
+  (sess.probe ??= run($, bin, ['index', '--hook', '--probe'], sess.cwd, 10_000)
+    .then((x) => {
+      if (x.ok) offerNotes(probeNotes(x.text))
+      return x.ok && probeIndexed(x.text, autoIndex)
+    })
+    .catch(() => false))
+
+// The nudge. Grep and Glob run exactly as the model called them; after the result comes back, one hint line is added to its
+// `context` (what the model reads after the result). A deny, an error result, a subagent's call (e.agentId is set in a
+// subagent, the code-navigator included), an exhausted cap, a pattern that is not one identifier and a repo the probe does not
+// call indexed all return the result as it is. The probe is the session's cached one: no process per call.
+async function nudgeCall(
+  $: EngineInterface,
+  e: unknown,
+  next: (e: never) => Promise<unknown>,
+  kind: 'grep' | 'glob',
+  sess: Session,
+  bin: string,
+  autoIndex: boolean,
+  enabled: boolean,
+  cap: number,
+) {
+  const r = (await next(e as never)) as { deny?: string; isError?: boolean; context?: readonly string[] }
+  try {
+    if (!enabled || sess.nudged >= cap || r.deny || r.isError) return r as never
+    const i = e as { pattern?: unknown; agentId?: string }
+    if (i.agentId) return r as never
+    const name = kind === 'grep' ? grepName(i.pattern) : globName(i.pattern)
+    if (!name || !(await probeOnce($, sess, bin, autoIndex)) || sess.nudged >= cap) return r as never
+    sess.nudged++
+    return { ...r, context: [...(r.context ?? []), kind === 'grep' ? grepNudge(name) : globNudge(name)] } as never
+  } catch {
+    return r as never
+  }
+}
+
 export const register: Register = (on, options) => {
   const bin = String((options as { binary?: string } | undefined)?.binary || DEFAULT_BIN)
   const autoIndex = (options as { auto_index?: boolean } | undefined)?.auto_index !== false
   const guidance = (options as { guidance?: boolean } | undefined)?.guidance !== false
+  const nudge = (options as { nudge?: boolean } | undefined)?.nudge !== false
+  const capOpt = Number((options as { nudge_cap?: number } | undefined)?.nudge_cap)
+  const nudgeCap = Number.isFinite(capOpt) && capOpt >= 0 ? Math.floor(capOpt) : NUDGE_CAP_DEFAULT
   let auto: ReturnType<typeof autoRunner> | undefined
-  // Asked once per session, when the first system prompt is composed, and answered from the cache afterwards.
-  let probe: Promise<boolean> | undefined
-  let sessionCwd: string | undefined
+  // Asked once per session, by the first system prompt composed or the first nudge candidate, and answered from the cache afterwards.
+  const sess: Session = { probe: undefined, cwd: undefined, nudged: 0 }
 
   on('session.start', async ($, e, next) => {
     auto = autoRunner($, bin, autoIndex)
-    sessionCwd = e.cwd
-    probe = undefined
+    sess.cwd = e.cwd
+    sess.probe = undefined
+    sess.nudged = 0
     resetNotes()
     await $.tool.register({
       name: 'search',
@@ -472,13 +549,7 @@ export const register: Register = (on, options) => {
     const r = await next(e)
     try {
       if (!guidance || e.traits.includes('bare')) return r
-      probe ??= run($, bin, ['index', '--hook', '--probe'], sessionCwd, 10_000)
-        .then((x) => {
-          if (x.ok) offerNotes(probeNotes(x.text))
-          return x.ok && probeIndexed(x.text, autoIndex)
-        })
-        .catch(() => false)
-      if (!(await probe)) return r
+      if (!(await probeOnce($, sess, bin, autoIndex))) return r
       if (r.sections.some((x) => x.id === GUIDANCE_ID)) return r
       return { sections: [...r.sections, { id: GUIDANCE_ID, text: GUIDANCE_TEXT, scope: 'session' as const }] }
     } catch {
@@ -552,6 +623,10 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'Edit' }, async ($, e, next) => afterEdit(e, next as never)).catch(($, e, next) => next(e))
   on('tool.call', { tool: 'Write' }, async ($, e, next) => afterEdit(e, next as never)).catch(($, e, next) => next(e))
   on('tool.call', { tool: 'NotebookEdit' }, async ($, e, next) => afterEdit(e, next as never)).catch(($, e, next) => next(e))
+
+  // The nudge: see nudgeCall.
+  on('tool.call', { tool: 'Grep' }, async ($, e, next) => nudgeCall($, e, next as never, 'grep', sess, bin, autoIndex, nudge, nudgeCap)).catch(($, e, next) => next(e))
+  on('tool.call', { tool: 'Glob' }, async ($, e, next) => nudgeCall($, e, next as never, 'glob', sess, bin, autoIndex, nudge, nudgeCap)).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: CALLERS }, async ($, e) => graph($, bin, 'callers', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: CALLEES }, async ($, e) => graph($, bin, 'callees', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))

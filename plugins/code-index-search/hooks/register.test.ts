@@ -706,3 +706,127 @@ test('no tool description names the database file', async ($, on) => {
     expect(t.description ?? '').not.toContain('.index')
   }
 })
+
+// The nudge: Grep and Glob run as called; for an identifier-like pattern one hint line is added to the result's context.
+function nudgeKit(on: (...a: never[]) => unknown, probe: { stdout?: string; code?: number } | 'throw', calls?: (readonly string[])[]) {
+  guidanceKit(on, probe, calls)
+  ;(on as unknown as (name: string, fn: unknown) => unknown)('tool.call', () => ({ result: 'grep output', text: 'grep output', context: ['existing'] }))
+}
+const IDX_OK = { stdout: '{"state":"indexed","root":"/work/repo"}\n' }
+const grep = ($: { tool: { call: (a: never) => Promise<unknown> } }, pattern: string, extra: object = {}) =>
+  $.tool.call({ tool: 'Grep', pattern, ...extra } as never) as Promise<{ result?: unknown; text?: string; context?: string[]; deny?: string }>
+
+test('an identifier-like Grep in an indexed repo gets one hint after its unchanged result', async ($, on) => {
+  nudgeKit(on as never, IDX_OK)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  const out = await grep($ as never, 'parseConfig')
+  expect(out.result).toBe('grep output')
+  expect(out.text).toBe('grep output')
+  expect(out.context?.[0]).toBe('existing')
+  expect(out.context?.length).toBe(2)
+  expect(out.context?.[1]).toContain('"parseConfig"')
+  expect(out.context?.[1]).toContain('mcp__code-index-search__search')
+  expect(out.context?.[1]).toContain('mcp__code-index-search__callers')
+  expect(out.context?.[1]?.includes('\n')).toBe(false)
+})
+
+for (const p of ['\\bparseConfig\\b', 'parseConfig\\(', 'Server.handleRequest', 'func parseConfig', 'class UserService']) {
+  test(`Grep pattern ${p} counts as an identifier lookup`, async ($, on) => {
+    nudgeKit(on as never, IDX_OK)
+    await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+    expect((await grep($ as never, p)).context?.length).toBe(2)
+  })
+}
+
+for (const p of ['foo.*bar', 'TODO|FIXME', '^import .* from', '\\d+', 'a', 'log\\.(info|warn)', 'two words', '[A-Z]+_URL']) {
+  test(`no hint for the broad Grep pattern ${p}`, async ($, on) => {
+    nudgeKit(on as never, IDX_OK)
+    await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+    const out = await grep($ as never, p)
+    expect(out.context).toEqual(['existing'])
+  })
+}
+
+test('Glob hints for a name pattern and not for file-type globs', async ($, on) => {
+  nudgeKit(on as never, IDX_OK, undefined)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  const call = (pattern: string) => $.tool.call({ tool: 'Glob', pattern } as never) as Promise<{ context?: string[] }>
+  for (const p of ['**/*.md', 'src/**', '**/*.{ts,tsx}', '*.go', '**/test_*']) expect((await call(p)).context).toEqual(['existing'])
+  const hit = await call('**/UserService*.ts')
+  expect(hit.context?.length).toBe(2)
+  expect(hit.context?.[1]).toContain('"UserService"')
+  expect(hit.context?.[1]).toContain('mcp__code-index-search__search')
+})
+
+test('at most three hints per session by default, then silence; a new session starts again', async ($, on) => {
+  nudgeKit(on as never, IDX_OK)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  const lens: number[] = []
+  for (const p of ['alpha', 'beta', 'gamma', 'delta', 'epsilon']) lens.push(((await grep($ as never, p)).context ?? []).length)
+  expect(lens).toEqual([2, 2, 2, 1, 1])
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  expect(((await grep($ as never, 'zeta')).context ?? []).length).toBe(2)
+})
+
+test('the nudge_cap option sets the cap, 0 means none', { options: { nudge_cap: 1 } } as never, async ($, on) => {
+  nudgeKit(on as never, IDX_OK)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  expect(((await grep($ as never, 'alpha')).context ?? []).length).toBe(2)
+  expect(((await grep($ as never, 'beta')).context ?? []).length).toBe(1)
+})
+
+test('nudge_cap 0 never hints', { options: { nudge_cap: 0 } } as never, async ($, on) => {
+  nudgeKit(on as never, IDX_OK)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  expect((await grep($ as never, 'alpha')).context).toEqual(['existing'])
+})
+
+test('no hint and no probe when the nudge option is off', { options: { nudge: false } } as never, async ($, on) => {
+  const calls: (readonly string[])[] = []
+  nudgeKit(on as never, IDX_OK, calls)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  expect((await grep($ as never, 'parseConfig')).context).toEqual(['existing'])
+  expect(calls.length).toBe(0)
+})
+
+for (const [name, probe] of [
+  ['none', { stdout: '{"state":"none"}' }],
+  ['a failing probe (binary missing)', { stdout: '', code: 127 }],
+  ['a throwing process.run', 'throw'],
+] as const) {
+  test(`no hint when the probe says ${name}`, async ($, on) => {
+    nudgeKit(on as never, probe)
+    await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+    expect((await grep($ as never, 'parseConfig')).context).toEqual(['existing'])
+  })
+}
+
+test('no hint for a subagent call, the main loop still gets it, and the cap is not spent by the subagent', async ($, on) => {
+  nudgeKit(on as never, IDX_OK)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  for (let n = 0; n < 5; n++) expect((await grep($ as never, 'parseConfig', { agentId: 'a1' })).context).toEqual(['existing'])
+  expect(((await grep($ as never, 'parseConfig')).context ?? []).length).toBe(2)
+})
+
+test('the probe runs once however many Grep and Glob calls follow, and the prompt shares it', async ($, on) => {
+  const calls: (readonly string[])[] = []
+  nudgeKit(on as never, IDX_OK, calls)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  await grep($ as never, 'alpha')
+  await grep($ as never, 'beta')
+  await grep($ as never, 'foo.*bar')
+  await ids($ as never)
+  expect(calls.filter((c) => c.includes('--probe')).length).toBe(1)
+})
+
+test('an error result and a denied call are returned as they are', async ($, on) => {
+  guidanceKit(on as never, IDX_OK)
+  ;(on as unknown as (name: string, fn: unknown) => unknown)('tool.call', (_: unknown, e: { pattern: string }) =>
+    e.pattern === 'denied' ? { deny: 'no' } : { isError: true, result: 'bad', text: 'bad' },
+  )
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  const err = await grep($ as never, 'parseConfig')
+  expect(err.context).toBeUndefined()
+  expect(JSON.stringify(err)).toContain('bad')
+  expect((await grep($ as never, 'denied')).deny).toBe('no')
+})
