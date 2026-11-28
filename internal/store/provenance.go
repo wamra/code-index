@@ -10,7 +10,8 @@ const (
 	// any other heuristic; also an edge whose destination is not known at all
 	// (dynamic calls, unresolved alias targets).
 	ProvInferred = "inferred"
-	// ProvUnknown: an edge written before provenance existed. It is rewritten
+	// ProvUnknown: an exec extractor's edge written before provenance existed (a language
+	// server's is marked exact when the column is added). It is rewritten
 	// with a real value when its language's edges are computed again.
 	ProvUnknown = "unknown"
 )

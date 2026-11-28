@@ -246,8 +246,9 @@ extractors give the same edge (1.6) the merged row is `exact` if any of them is,
 in any order. The `confidence` rules in 1.3 to 1.6 are unchanged and independent.
 
 Existing extractors need no change: without the key their records map as in the
-table. A database made before provenance existed has `unknown` on every edge
-(shown as `[unknown]`; it ranks below `inferred` when the weakest hop of a path is
+table. A database made before provenance existed has `unknown` on every edge an exec
+extractor wrote (language-server edges are marked `exact` when the column is added;
+`unknown` is shown as `[unknown]`; it ranks below `inferred` when the weakest hop of a path is
 named) until its language's edges are computed again, which happens when one of
 its files changes or `index --force` runs. Adding the column forces no re-index.
 
