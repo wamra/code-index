@@ -514,9 +514,9 @@ const probeOnce = ($: EngineInterface, sess: Session, bin: string, autoIndex: bo
     .catch(() => false))
 
 // The nudge. Grep and Glob run exactly as the model called them; after the result comes back, one hint line is added to its
-// `context` (what the model reads after the result). A deny, an error result, a subagent's call (e.agentId is set in a
+// `context` (what the model reads after the result). A deny (the call never ran), a subagent's call (e.agentId is set in a
 // subagent, the code-navigator included), an exhausted cap, a pattern that is not one identifier and a repo the probe does not
-// call indexed all return the result as it is. The probe is the session's cached one: no process per call.
+// call indexed all return the result as it is. An error result (the tool ran and failed, as grep with no match does) gets the hint too: only `context` is appended, `isError`, `result` and `text` stay as they were. The probe is the session's cached one: no process per call.
 async function nudgeCall(
   $: EngineInterface,
   e: unknown,
@@ -530,7 +530,7 @@ async function nudgeCall(
 ) {
   const r = (await next(e as never)) as { deny?: string; isError?: boolean; context?: readonly string[] }
   try {
-    if (!enabled || sess.nudged >= cap || r.deny || r.isError) return r as never
+    if (!enabled || sess.nudged >= cap || r.deny) return r as never
     const i = e as { pattern?: unknown; command?: unknown; agentId?: string }
     if (i.agentId) return r as never
     const found = kind === 'bash' ? bashSearch(i.command) : { kind, name: kind === 'grep' ? grepName(i.pattern) : globName(i.pattern) }

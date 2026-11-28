@@ -819,16 +819,22 @@ test('the probe runs once however many Grep and Glob calls follow, and the promp
   expect(calls.filter((c) => c.includes('--probe')).length).toBe(1)
 })
 
-test('an error result and a denied call are returned as they are', async ($, on) => {
+test('an error result gets the hint with its flag and content unchanged; a denied call stays untouched', async ($, on) => {
   guidanceKit(on as never, IDX_OK)
   ;(on as unknown as (name: string, fn: unknown) => unknown)('tool.call', (_: unknown, e: { pattern: string }) =>
     e.pattern === 'denied' ? { deny: 'no' } : { isError: true, result: 'bad', text: 'bad' },
   )
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
-  const err = await grep($ as never, 'parseConfig')
-  expect(err.context).toBeUndefined()
-  expect(JSON.stringify(err)).toContain('bad')
-  expect((await grep($ as never, 'denied')).deny).toBe('no')
+  const err = (await grep($ as never, 'parseConfig')) as { isError?: boolean; result?: unknown; text?: string; context?: string[] }
+  expect(err.isError).toBe(true)
+  expect(err.result).toBe('bad')
+  expect(err.text).toBe('bad')
+  expect(err.context?.length).toBe(1)
+  expect(err.context?.[0]).toContain('"parseConfig"')
+  const den = await grep($ as never, 'denied')
+  expect(den.deny).toBe('no')
+  expect(den.context).toBeUndefined()
+  expect(JSON.stringify(den)).toBe(JSON.stringify({ deny: 'no' }))
 })
 
 // Bash searches: the same hint for a command line that is one identifier search.
@@ -946,12 +952,18 @@ test('Bash: with the nudge option off nothing is added and no probe runs', { opt
   expect(calls.length).toBe(0)
 })
 
-test('Bash: an errored result and a denied call are returned as they are', async ($, on) => {
+test('Bash: an errored result gets the hint with its flag and content unchanged; a denied call stays untouched', async ($, on) => {
   guidanceKit(on as never, IDX_OK)
   ;(on as unknown as (name: string, fn: unknown) => unknown)('tool.call', (_: unknown, e: { command: string }) =>
     e.command.includes('denied') ? { deny: 'no' } : { isError: true, result: 'exit 1', text: 'exit 1' },
   )
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
-  expect((await bash($ as never, 'rg parseConfig')).context).toBeUndefined()
-  expect((await bash($ as never, 'rg denied')).deny).toBe('no')
+  const err = (await bash($ as never, 'rg parseConfig')) as { isError?: boolean; result?: unknown; text?: string; context?: string[] }
+  expect(err.isError).toBe(true)
+  expect(err.result).toBe('exit 1')
+  expect(err.text).toBe('exit 1')
+  expect(err.context?.length).toBe(1)
+  expect(err.context?.[0]).toContain('"parseConfig"')
+  const den = await bash($ as never, 'rg denied')
+  expect(JSON.stringify(den)).toBe(JSON.stringify({ deny: 'no' }))
 })
