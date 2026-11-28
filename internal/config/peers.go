@@ -67,3 +67,7 @@ func (c Config) PeerRoots() ([]string, error) {
 	}
 	return out, nil
 }
+
+// CanonPath is p made comparable: ~/ expanded, absolute, symlinks resolved when
+// the path exists, and cleaned.
+func CanonPath(p string) string { return canonPath(p) }
