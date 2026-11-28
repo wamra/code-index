@@ -294,3 +294,26 @@ func TestDiscoverWammybashBash(t *testing.T) {
 		t.Errorf("nothing on PATH: %v", langs)
 	}
 }
+
+// CODE_INDEX_OLLAMA sets both base URLs while the provider is ollama (or unset);
+// a section on another provider keeps its own, and the specific variable wins.
+func TestOllamaEnvAlias(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	c := Config{}
+	applyEnv(&c, env(map[string]string{"CODE_INDEX_OLLAMA": "http://box:11434"}))
+	if c.Embed.BaseURL != "http://box:11434" || c.Summarize.BaseURL != "http://box:11434" {
+		t.Fatalf("alias not applied: %q %q", c.Embed.BaseURL, c.Summarize.BaseURL)
+	}
+	c = Config{}
+	c.Summarize.Provider = "openai"
+	c.Summarize.BaseURL = "http://other"
+	applyEnv(&c, env(map[string]string{"CODE_INDEX_OLLAMA": "http://box:11434", "CODE_INDEX_EMBED_BASE_URL": "http://specific"}))
+	if c.Embed.BaseURL != "http://specific" || c.Summarize.BaseURL != "http://other" {
+		t.Fatalf("precedence: %q %q", c.Embed.BaseURL, c.Summarize.BaseURL)
+	}
+	c = Config{}
+	applyEnv(&c, env(map[string]string{"CODE_INDEX_OLLAMA": "http://box:11434", "CODE_INDEX_EMBED_PROVIDER": "bedrock"}))
+	if c.Embed.BaseURL != "" {
+		t.Fatalf("alias applied to a non-ollama provider: %q", c.Embed.BaseURL)
+	}
+}

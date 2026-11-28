@@ -238,38 +238,21 @@ func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer)
 	return 0
 }
 
-func cmdImpact(args []string, out, errw io.Writer) int {
-	fs := newFlags("impact", errw)
-	depth := fs.Int("depth", 3, "how many caller levels to follow")
-	asJSON := fs.Bool("json", false, "print JSON")
-	exact := fs.Bool("exact", false, "follow only edges with provenance exact (see the README, Call graph)")
-	pos, err := parseInterspersed(fs, args)
-	if err != nil || len(pos) != 1 || *depth < 1 {
-		fmt.Fprintln(errw, "impact: usage: impact SYMBOL [--depth N] [--exact] [--json] (N >= 1)")
-		return 2
-	}
-	d := min(*depth, 25)
-	st, root, err := openExisting(errw)
-	if err != nil {
-		return fail(errw, "impact: %v", err)
-	}
-	defer st.Close()
-	ctx := context.Background()
-	sym, ok := graphSymbol(ctx, st, root, "impact", pos[0], errw)
-	if !ok {
-		return 1
-	}
-	// Breadth-first over callers. A symbol is expanded once, so cycles end and
-	// every edge is listed once; top-level code (no symbol) has no callers.
-	visited := map[int64]bool{sym.ID: true}
-	frontier := []int64{sym.ID}
+// callerEdges is the transitive callers of the symbol id, up to depth levels:
+// every call edge into the symbol, then into each caller, with Depth set, sorted
+// by depth. Breadth-first; a symbol is expanded once, so cycles end and every
+// edge is listed once; top-level code (no symbol) has no callers. With exact only
+// edges whose provenance is exact are followed.
+func callerEdges(ctx context.Context, db *sql.DB, id int64, depth int, exact bool) ([]edgeOut, error) {
+	visited := map[int64]bool{id: true}
+	frontier := []int64{id}
 	var edges []edgeOut
-	for level := 1; level <= d && len(frontier) > 0; level++ {
+	for level := 1; level <= depth && len(frontier) > 0; level++ {
 		var next []int64
 		for _, id := range frontier {
-			es, err := queryEdges(ctx, st.DB(), `WHERE e.kind='calls' AND e.dst_symbol_id=?`+exactOnly(*exact), id)
+			es, err := queryEdges(ctx, db, `WHERE e.kind='calls' AND e.dst_symbol_id=?`+exactOnly(exact), id)
 			if err != nil {
-				return fail(errw, "impact: %v", err)
+				return nil, err
 			}
 			for _, e := range es {
 				e.Depth = level
@@ -283,6 +266,46 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 		frontier = next
 	}
 	sort.SliceStable(edges, func(i, j int) bool { return edges[i].Depth < edges[j].Depth })
+	return edges, nil
+}
+
+const impactUsage = "impact: usage: impact SYMBOL [--depth N] [--exact] [--json]   |   impact --diff [REF] [--depth N] [--limit N] [--exact] [--json]   (N >= 1; --limit needs --diff)"
+
+func cmdImpact(args []string, out, errw io.Writer) int {
+	fs := newFlags("impact", errw)
+	depth := fs.Int("depth", 3, "how many caller levels to follow")
+	asJSON := fs.Bool("json", false, "print JSON")
+	exact := fs.Bool("exact", false, "follow only edges with provenance exact (see the README, Call graph)")
+	var diff optionalValue
+	fs.Var(&diff, "diff", "impact of the changed symbols of a git diff (against REF, default HEAD)")
+	limit := fs.Int("limit", 0, "with --diff: most call sites listed per changed symbol (0 = all)")
+	pos, err := parseInterspersed(fs, args)
+	if err != nil || *depth < 1 || *limit < 0 {
+		fmt.Fprintln(errw, impactUsage)
+		return 2
+	}
+	d := min(*depth, 25)
+	if diff.set {
+		return cmdImpactDiff(diff, pos, d, *limit, *exact, *asJSON, out, errw)
+	}
+	if len(pos) != 1 || *limit != 0 {
+		fmt.Fprintln(errw, impactUsage)
+		return 2
+	}
+	st, root, err := openExisting(errw)
+	if err != nil {
+		return fail(errw, "impact: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	sym, ok := graphSymbol(ctx, st, root, "impact", pos[0], errw)
+	if !ok {
+		return 1
+	}
+	edges, err := callerEdges(ctx, st.DB(), sym.ID, d, *exact)
+	if err != nil {
+		return fail(errw, "impact: %v", err)
+	}
 	if *asJSON {
 		if edges == nil {
 			edges = []edgeOut{}

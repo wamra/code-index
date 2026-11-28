@@ -93,15 +93,25 @@ func newEmbedder(cfg config.Config, st *store.Store) (provider.Embedder, error) 
 // moved there (adoptDefaultDB). cfgNotes are what the trust rule ignored, mv.Notes
 // what the move did or refused; callers print them (printNotes).
 func dbFor(root string) (db string, cfgNotes []string, mv adoption, err error) {
-	c, _, cfgNotes, err := config.LoadLayered(configPath(), root, os.Getenv)
+	db, cfgNotes, err = resolveDB(root, os.Getenv)
 	if err != nil {
-		return "", nil, adoption{}, err
+		return "", cfgNotes, adoption{}, err
+	}
+	return db, cfgNotes, adoptDefaultDB(root, db), nil
+}
+
+// resolveDB is dbFor without the move: where the index of the repo at root is,
+// by the layered config evaluated for that root and the variables getenv gives.
+// It touches no file other than reading the config files.
+func resolveDB(root string, getenv func(string) string) (db string, cfgNotes []string, err error) {
+	c, _, cfgNotes, err := config.LoadLayered(configPath(), root, getenv)
+	if err != nil {
+		return "", nil, err
 	}
 	if err := workspace.ValidateDB(c.Paths.DB); err != nil {
-		return "", cfgNotes, adoption{}, fmt.Errorf("config %s: %w", configPath(), err)
+		return "", cfgNotes, fmt.Errorf("config %s: %w", configPath(), err)
 	}
-	db = workspace.DBPath(root, homeDir(), c.Paths.DB, os.Getenv)
-	return db, cfgNotes, adoptDefaultDB(root, db), nil
+	return workspace.DBPath(root, homeDir(), c.Paths.DB, getenv), cfgNotes, nil
 }
 
 // openExisting opens the index of the repo that contains the working

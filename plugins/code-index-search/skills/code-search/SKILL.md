@@ -16,12 +16,14 @@ Tools: with the code-index-search plugin the model has `mcp__code-index-search__
 2. `show` the best hit by qualified name or `path:line`; set `source` to get its lines. Read the file only when `show` is not enough.
 
 **Who calls X / what does X call**
-- `callers SYMBOL` lists call sites as `path:line  caller  [source confidence reason]`; `callees SYMBOL` lists what it calls (a file path lists that file's top-level calls).
+- `callers SYMBOL` lists call sites as `path:line  caller  [source confidence reason] [provenance]`; `callees SYMBOL` lists what it calls (a file path lists that file's top-level calls).
 - `exact` is a resolved call, `alias` went through an alias, `candidate` may be the call (check it), `dynamic` only has the expression text. Treat `candidate` as a lead, `exact` as a fact.
+- The last tag is the edge provenance, how the destination was found: `[exact]` the extractor named the target itself (a language server answer, a resolved import or a literal absolute path), `[inferred]` it was matched by name or from a relative path or module name, `[unknown]` an edge from an index made before provenance was recorded (re-index to get real values). Trust `[exact]`. Check `[inferred]` and `[unknown]` edges with `show` or a read before relying on them, especially for a rename or delete. The `exact` tool parameter (CLI `--exact`) on `callers`, `callees`, `impact` and `path` keeps only `[exact]` edges: use it for a conservative answer, and drop it when an empty result may only mean the edge was inferred. `path` also names its weakest hop.
 - Two functions share a name: pass `path:line` (the bare name lists the candidates).
 
 **What breaks if I change X (before a refactor)**
 - `impact SYMBOL` gives the transitive callers, d1 direct, d2 their callers (depth 3 by default, up to 10). Then `show` the d1 callers that matter and read only those. Run it before changing a widely used function.
+- `impact --diff` (CLI only) lists the changed symbols of the git diff with their callers, tagged the same way; `--exact` applies there too. `map` groups the symbols into subsystems from every call edge; `map --exact` uses only exact ones.
 
 **How does A reach B**
 - `path FROM TO` prints the shortest call chain, one hop per line, or says there is none. A dynamic call can hide a real path, so a "no path" answer is a lead, not proof.
