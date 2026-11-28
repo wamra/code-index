@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"github.com/wamra/code-index/internal/store"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -342,5 +343,74 @@ func TestImpactDiffNotARepo(t *testing.T) {
 	}
 	if code, out, errw := cli(t, "impact", "--diff"); code != 1 || out != "" || !strings.Contains(errw, "not a git repository") {
 		t.Errorf("not a repo: %d %q %q", code, out, errw)
+	}
+}
+
+func TestImpactDiffProvenanceAndExact(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	e := setupOpts(t, "", "refs")
+	graphTree(t, e)
+	gitC(t, e.root, "init", "-q")
+	mustOK(t, "index", e.root, "--quiet")
+	gitC(t, e.root, "add", "-A")
+	gitC(t, e.root, "commit", "-q", "-m", "base")
+	replaceInFile(t, filepath.Join(e.root, "cycle.ps1"), "function Gamma {\n  Alpha\n", "function Gamma {\n  Alpha # edited\n")
+	mustOK(t, "index", e.root, "--quiet")
+
+	// every edge of this tree comes from references: exact, shown like `impact Gamma`
+	out := mustOK(t, "impact", "--diff")
+	if !strings.Contains(out, "Beta -> Gamma  [lsp candidate references] [exact]") || strings.Contains(out, "[inferred]") {
+		t.Errorf("provenance tag:\n%s", out)
+	}
+	var j struct {
+		Files []struct {
+			Symbols []struct {
+				CallSites int `json:"call_sites"`
+				Edges     []struct {
+					From       string `json:"from"`
+					Provenance string `json:"provenance"`
+				} `json:"edges"`
+			} `json:"symbols"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal([]byte(mustOK(t, "impact", "--diff", "--json")), &j); err != nil {
+		t.Fatal(err)
+	}
+	for _, ed := range j.Files[0].Symbols[0].Edges {
+		if ed.Provenance != "exact" {
+			t.Errorf("json edge %+v lacks provenance exact", ed)
+		}
+	}
+
+	// Delta -> Gamma becomes inferred: the diff tags it, --exact leaves it out
+	st, err := store.Open(filepath.Join(e.root, ".index", "code.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.DB().Exec(`UPDATE edges SET provenance='inferred' WHERE kind='calls'
+		AND src_symbol_id=(SELECT id FROM symbols WHERE name='Delta') AND dst_symbol_id=(SELECT id FROM symbols WHERE name='Gamma')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("updated %d edges", n)
+	}
+	st.Close()
+	out = mustOK(t, "impact", "--diff")
+	if !strings.Contains(out, "Delta -> Gamma  [lsp candidate references] [inferred]") || !strings.Contains(out, "(5 call site(s))") {
+		t.Errorf("inferred edge in the diff:\n%s", out)
+	}
+	exact := mustOK(t, "impact", "--diff", "--exact")
+	if strings.Contains(exact, "Delta -> Gamma") || strings.Contains(exact, "[inferred]") || !strings.Contains(exact, "(4 call site(s))") || !strings.Contains(exact, "Beta -> Gamma") {
+		t.Errorf("--exact:\n%s", exact)
+	}
+	if err := json.Unmarshal([]byte(mustOK(t, "impact", "--diff", "--exact", "--json")), &j); err != nil || j.Files[0].Symbols[0].CallSites != 4 {
+		t.Errorf("json --exact: %v %+v", err, j)
+	}
+	// a ref with --exact in either order
+	if out2 := mustOK(t, "impact", "--diff", "HEAD", "--exact"); out2 != strings.Replace(exact, "impact --diff HEAD", "impact --diff HEAD", 1) {
+		t.Errorf("--diff REF --exact differs:\n%s", out2)
 	}
 }

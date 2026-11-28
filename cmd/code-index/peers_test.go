@@ -706,3 +706,116 @@ func TestVectorModeSkipsMismatchedPeerWithOneReason(t *testing.T) {
 		t.Errorf("only the current repo was searched:\n%s", out)
 	}
 }
+
+// seedSummaryVector gives the first chunk of the peer at root a summary with a
+// vector made under fp, the way `index --embed` leaves it.
+func seedSummaryVector(t *testing.T, root, fp, text string) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(root, ".index", "code.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if err := st.EnsureVec(ctx, 64); err != nil {
+		t.Fatal(err)
+	}
+	d := st.DB()
+	res, err := d.Exec(`INSERT INTO summaries(content_key, kind, fingerprint, text, status) VALUES ('k1', 'function', 'f', ?, 'ok')`, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, _ := res.LastInsertId()
+	if _, err := d.Exec(`UPDATE chunks SET summary_key = 'k1' WHERE id = (SELECT min(id) FROM chunks)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO summary_vec(rowid, embedding) VALUES (?, ?)`, sid, embed.VecBytes(embedtest.Vector(text, 64))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO summary_embeds(summary_id, content_key, embed_fingerprint, embedded_at) VALUES (?, 'k1', ?, '2026-01-01T00:00:00Z')`, sid, fp); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPeerSummaryVectorLegAndOlderPeers(t *testing.T) {
+	srv := embedtest.New(64, "fake")
+	defer srv.Close()
+	e := newPeerEnv(t)
+	e.central["embed"] = map[string]any{"provider": "ollama", "base_url": srv.URL, "model": "fake", "dims": 64, "doc_prefix": "", "query_prefix": ""}
+	e.write(t)
+	fp := provider.Fingerprint("ollama", "fake", 64, "")
+	cur, withSum, noSum, other := e.repo(t, "cur"), e.repo(t, "withsum"), e.repo(t, "nosum"), e.repo(t, "other")
+	seed(t, cur, "", widgets("A", 2), fp)
+	seed(t, withSum, "", widgets("B", 2), fp)
+	seed(t, noSum, "", widgets("C", 2), fp)
+	seed(t, other, "", widgets("D", 2), provider.Fingerprint("ollama", "someone-else", 64, ""))
+	seedSummaryVector(t, cur, fp, "widget helper summary")
+	seedSummaryVector(t, withSum, fp, "widget helper summary")
+	seedSummaryVector(t, other, provider.Fingerprint("ollama", "someone-else", 64, ""), "widget helper summary")
+	// an index from before summary vectors: neither table exists
+	seedSummaryVector(t, noSum, fp, "widget helper summary")
+	nst, err := store.Open(filepath.Join(noSum, ".index", "code.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{`DROP TABLE summary_vec`, `DROP TABLE summary_embeds`} {
+		if _, err := nst.DB().Exec(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nst.Close()
+
+	before := map[string]map[string]string{}
+	for _, p := range []string{withSum, noSum, other} {
+		before[p] = treeSnapshot(t, p)
+	}
+	t.Chdir(cur)
+	code, out, errw := cli(t, "search", "widget helper", "--mode", "hybrid", "--json", "--peer", withSum, "--peer", noSum, "--peer", other)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errw)
+	}
+	var r jsonOut
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"cur: hybrid (fts+vector+summaries)",
+		"withsum: hybrid (fts+vector+summaries)",
+		"nosum: hybrid (fts+vector)",
+		"other: hybrid (fts)",
+	} {
+		if !strings.Contains(r.Route, want) {
+			t.Errorf("route %q lacks %q", r.Route, want)
+		}
+	}
+	if strings.Contains(r.Route, "nosum: hybrid (fts+vector+summaries)") || strings.Contains(r.Route, "other: hybrid (fts+vector") {
+		t.Errorf("route %q", r.Route)
+	}
+	repos := map[string]int{}
+	for _, h := range r.Hits {
+		repos[*h.Repo]++
+	}
+	if repos["nosum"] == 0 || repos["other"] == 0 || repos["withsum"] == 0 {
+		t.Errorf("a peer was not searched: %v\n%s", repos, errw)
+	}
+	if strings.Contains(errw, "nosum") || strings.Contains(errw, "withsum") {
+		t.Errorf("unexpected note for a searchable peer:\n%s", errw)
+	}
+	if !strings.Contains(errw, "peer other: embedded with") {
+		t.Errorf("no fingerprint note for other:\n%s", errw)
+	}
+	// nothing is migrated or written in any peer, and the old one stays old
+	for p, b := range before {
+		if after := treeSnapshot(t, p); !reflect.DeepEqual(b, after) {
+			t.Errorf("peer %s changed:\nbefore %v\nafter  %v", p, b, after)
+		}
+	}
+	ro, err := store.OpenReadOnly(filepath.Join(noSum, ".index", "code.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if store.HasTable(context.Background(), ro.DB(), "summary_embeds") || store.HasTable(context.Background(), ro.DB(), "summary_vec") {
+		t.Error("the older peer was migrated")
+	}
+}

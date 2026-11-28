@@ -27,13 +27,16 @@ type edgeOut struct {
 	Source     string `json:"source"`
 	Confidence string `json:"confidence"`
 	Reason     string `json:"reason,omitempty"` // why the extractor chose the edge; empty when it said nothing
+	// Provenance is how the destination was found: exact, inferred or unknown (an edge
+	// written before provenance existed, until its language is indexed again).
+	Provenance string `json:"provenance"`
 	Depth      int    `json:"depth,omitempty"`
 	srcID      int64
 	dstID      int64
 }
 
 const edgeSelect = `SELECT COALESCE(e.src_symbol_id,0), COALESCE(e.dst_symbol_id,0), COALESCE(e.dst_name,''), e.kind, f.path, e.line+1, e.col+1,
-	e.source, e.confidence, COALESCE(e.reason,''), COALESCE(ss.qualified_name,''), COALESCE(ss.kind,''), COALESCE(ds.qualified_name,''), COALESCE(ds.kind,'')
+	e.source, e.confidence, COALESCE(e.reason,''), e.provenance, COALESCE(ss.qualified_name,''), COALESCE(ss.kind,''), COALESCE(ds.qualified_name,''), COALESCE(ds.kind,'')
 	FROM edges e JOIN files f ON f.id = e.file_id
 	LEFT JOIN symbols ss ON ss.id = e.src_symbol_id LEFT JOIN symbols ds ON ds.id = e.dst_symbol_id`
 
@@ -47,7 +50,7 @@ func queryEdges(ctx context.Context, db *sql.DB, where string, args ...any) ([]e
 	for rows.Next() {
 		var e edgeOut
 		var dstName string
-		if err := rows.Scan(&e.srcID, &e.dstID, &dstName, &e.Kind, &e.Path, &e.Line, &e.Col, &e.Source, &e.Confidence, &e.Reason, &e.From, &e.FromKind, &e.To, &e.ToKind); err != nil {
+		if err := rows.Scan(&e.srcID, &e.dstID, &dstName, &e.Kind, &e.Path, &e.Line, &e.Col, &e.Source, &e.Confidence, &e.Reason, &e.Provenance, &e.From, &e.FromKind, &e.To, &e.ToKind); err != nil {
 			return nil, err
 		}
 		if e.srcID == 0 {
@@ -64,14 +67,22 @@ func queryEdges(ctx context.Context, db *sql.DB, where string, args ...any) ([]e
 	return out, rows.Err()
 }
 
-// tag is "[source confidence]", or "[source confidence reason]" when the edge
-// has a reason.
+// tag is "[source confidence] [provenance]", or "[source confidence reason] [provenance]"
+// when the edge has a reason.
 func (e edgeOut) tag() string {
 	t := e.Source + " " + e.Confidence
 	if e.Reason != "" {
 		t += " " + e.Reason
 	}
-	return "[" + t + "]"
+	return "[" + t + "] [" + e.Provenance + "]"
+}
+
+// exactOnly is the extra WHERE condition of the --exact flag.
+func exactOnly(exact bool) string {
+	if exact {
+		return " AND e.provenance = 'exact'"
+	}
+	return ""
 }
 
 func (e edgeOut) name(callers bool) string {
@@ -138,11 +149,19 @@ func printJSON(out io.Writer, v any) {
 	fmt.Fprintln(out, string(b))
 }
 
-func noEdgesNote(ctx context.Context, st *store.Store, errw io.Writer, what string) {
+func noEdgesNote(ctx context.Context, st *store.Store, errw io.Writer, what string, exact bool) {
 	n := count(ctx, st.DB(), `SELECT count(*) FROM edges WHERE kind='calls'`)
-	if n == 0 {
+	switch {
+	case n == 0:
 		fmt.Fprintf(errw, "no %s found; the index has no call edges (run `code-index index` without --no-edges)\n", what)
-	} else {
+	case exact:
+		ex := count(ctx, st.DB(), `SELECT count(*) FROM edges WHERE kind='calls' AND provenance='exact'`)
+		unk := count(ctx, st.DB(), `SELECT count(*) FROM edges WHERE kind='calls' AND provenance='unknown'`)
+		fmt.Fprintf(errw, "no %s found with --exact (the index has %d call edge(s): %d exact, %d unknown)\n", what, n, ex, unk)
+		if unk > 0 {
+			fmt.Fprintln(errw, "unknown edges were written before provenance existed; they get a provenance when a file of their language is indexed again (a changed file, or `code-index index --force`)")
+		}
+	default:
 		fmt.Fprintf(errw, "no %s found (the index has %d call edge(s))\n", what, n)
 	}
 }
@@ -157,6 +176,7 @@ func cmdCallees(args []string, out, errw io.Writer) int {
 func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer) int {
 	fs := newFlags(name, errw)
 	asJSON := fs.Bool("json", false, "print JSON")
+	exact := fs.Bool("exact", false, "follow only edges with provenance exact (see the README, Call graph)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil || len(pos) != 1 {
 		fmt.Fprintf(errw, "%s: exactly one SYMBOL is required\n", name)
@@ -183,7 +203,7 @@ func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer)
 	}
 	if fileID != 0 {
 		sym = symRow{Qualified: pos[0], Kind: "file", Path: pos[0], StartLine: 1}
-		edges, err = queryEdges(ctx, st.DB(), `WHERE e.kind='calls' AND e.src_symbol_id IS NULL AND e.file_id=?`, fileID)
+		edges, err = queryEdges(ctx, st.DB(), `WHERE e.kind='calls' AND e.src_symbol_id IS NULL AND e.file_id=?`+exactOnly(*exact), fileID)
 	} else {
 		var ok bool
 		if sym, ok = graphSymbol(ctx, st, root, name, pos[0], errw); !ok {
@@ -193,6 +213,7 @@ func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer)
 		if callers {
 			where = `WHERE e.kind='calls' AND e.dst_symbol_id=?`
 		}
+		where += exactOnly(*exact)
 		edges, err = queryEdges(ctx, st.DB(), where, sym.ID)
 	}
 	if err != nil {
@@ -212,7 +233,7 @@ func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer)
 		fmt.Fprintf(out, "%s:%d  %s  %s\n", e.Path, e.Line, e.name(callers), e.tag())
 	}
 	if len(edges) == 0 {
-		noEdgesNote(ctx, st, errw, name+" of "+sym.Qualified)
+		noEdgesNote(ctx, st, errw, name+" of "+sym.Qualified, *exact)
 	}
 	return 0
 }
@@ -220,15 +241,16 @@ func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer)
 // callerEdges is the transitive callers of the symbol id, up to depth levels:
 // every call edge into the symbol, then into each caller, with Depth set, sorted
 // by depth. Breadth-first; a symbol is expanded once, so cycles end and every
-// edge is listed once; top-level code (no symbol) has no callers.
-func callerEdges(ctx context.Context, db *sql.DB, id int64, depth int) ([]edgeOut, error) {
+// edge is listed once; top-level code (no symbol) has no callers. With exact only
+// edges whose provenance is exact are followed.
+func callerEdges(ctx context.Context, db *sql.DB, id int64, depth int, exact bool) ([]edgeOut, error) {
 	visited := map[int64]bool{id: true}
 	frontier := []int64{id}
 	var edges []edgeOut
 	for level := 1; level <= depth && len(frontier) > 0; level++ {
 		var next []int64
 		for _, id := range frontier {
-			es, err := queryEdges(ctx, db, `WHERE e.kind='calls' AND e.dst_symbol_id=?`, id)
+			es, err := queryEdges(ctx, db, `WHERE e.kind='calls' AND e.dst_symbol_id=?`+exactOnly(exact), id)
 			if err != nil {
 				return nil, err
 			}
@@ -247,12 +269,13 @@ func callerEdges(ctx context.Context, db *sql.DB, id int64, depth int) ([]edgeOu
 	return edges, nil
 }
 
-const impactUsage = "impact: usage: impact SYMBOL [--depth N] [--json]   |   impact --diff [REF] [--depth N] [--limit N] [--json]   (N >= 1; --limit needs --diff)"
+const impactUsage = "impact: usage: impact SYMBOL [--depth N] [--exact] [--json]   |   impact --diff [REF] [--depth N] [--limit N] [--exact] [--json]   (N >= 1; --limit needs --diff)"
 
 func cmdImpact(args []string, out, errw io.Writer) int {
 	fs := newFlags("impact", errw)
 	depth := fs.Int("depth", 3, "how many caller levels to follow")
 	asJSON := fs.Bool("json", false, "print JSON")
+	exact := fs.Bool("exact", false, "follow only edges with provenance exact (see the README, Call graph)")
 	var diff optionalValue
 	fs.Var(&diff, "diff", "impact of the changed symbols of a git diff (against REF, default HEAD)")
 	limit := fs.Int("limit", 0, "with --diff: most call sites listed per changed symbol (0 = all)")
@@ -263,7 +286,7 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 	}
 	d := min(*depth, 25)
 	if diff.set {
-		return cmdImpactDiff(diff, pos, d, *limit, *asJSON, out, errw)
+		return cmdImpactDiff(diff, pos, d, *limit, *exact, *asJSON, out, errw)
 	}
 	if len(pos) != 1 || *limit != 0 {
 		fmt.Fprintln(errw, impactUsage)
@@ -279,7 +302,7 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 	if !ok {
 		return 1
 	}
-	edges, err := callerEdges(ctx, st.DB(), sym.ID, d)
+	edges, err := callerEdges(ctx, st.DB(), sym.ID, d, *exact)
 	if err != nil {
 		return fail(errw, "impact: %v", err)
 	}
@@ -298,7 +321,7 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 		fmt.Fprintf(out, "d%d  %s:%d  %s -> %s  %s\n", e.Depth, e.Path, e.Line, e.name(true), e.To, e.tag())
 	}
 	if len(edges) == 0 {
-		noEdgesNote(ctx, st, errw, "callers of "+sym.Qualified)
+		noEdgesNote(ctx, st, errw, "callers of "+sym.Qualified, *exact)
 	}
 	return 0
 }
@@ -306,9 +329,10 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 func cmdPath(args []string, out, errw io.Writer) int {
 	fs := newFlags("path", errw)
 	asJSON := fs.Bool("json", false, "print JSON")
+	exact := fs.Bool("exact", false, "follow only edges with provenance exact (see the README, Call graph)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil || len(pos) != 2 {
-		fmt.Fprintln(errw, "path: usage: path FROM TO [--json]")
+		fmt.Fprintln(errw, "path: usage: path FROM TO [--exact] [--json]")
 		return 2
 	}
 	st, root, err := openExisting(errw)
@@ -326,8 +350,12 @@ func cmdPath(args []string, out, errw io.Writer) int {
 		return 1
 	}
 	adj := map[int64][]int64{}
-	rows, err := st.DB().QueryContext(ctx, `SELECT DISTINCT src_symbol_id, dst_symbol_id FROM edges
-		WHERE kind='calls' AND src_symbol_id IS NOT NULL AND dst_symbol_id IS NOT NULL ORDER BY 1, 2`)
+	adjQuery := `SELECT DISTINCT src_symbol_id, dst_symbol_id FROM edges
+		WHERE kind='calls' AND src_symbol_id IS NOT NULL AND dst_symbol_id IS NOT NULL`
+	if *exact {
+		adjQuery += ` AND provenance = 'exact'`
+	}
+	rows, err := st.DB().QueryContext(ctx, adjQuery+` ORDER BY 1, 2`)
 	if err != nil {
 		return fail(errw, "path: %v", err)
 	}
@@ -354,6 +382,10 @@ func cmdPath(args []string, out, errw io.Writer) int {
 		}
 	}
 	if _, reached := prev[to.ID]; !reached || from.ID == to.ID {
+		if *exact {
+			noEdgesNote(ctx, st, errw, "call path from "+from.Qualified+" to "+to.Qualified, true)
+			return 1
+		}
 		fmt.Fprintf(errw, "path: no call path from %s to %s\n", from.Qualified, to.Qualified)
 		return 1
 	}
@@ -364,24 +396,42 @@ func cmdPath(args []string, out, errw io.Writer) int {
 	var edges []edgeOut
 	at := from.ID
 	for i, n := range chain {
-		es, err := queryEdges(ctx, st.DB(), `WHERE e.kind='calls' AND e.src_symbol_id=? AND e.dst_symbol_id=?`, at, n)
+		es, err := queryEdges(ctx, st.DB(), `WHERE e.kind='calls' AND e.src_symbol_id=? AND e.dst_symbol_id=?`+exactOnly(*exact), at, n)
 		if err != nil || len(es) == 0 {
 			return fail(errw, "path: lost the edge %d -> %d", at, n)
 		}
-		es[0].Depth = i + 1
-		edges = append(edges, es[0])
+		// several call sites can join the same two symbols: show the most trustworthy one
+		best := es[0]
+		for _, e := range es[1:] {
+			if store.ProvenanceRank(e.Provenance) > store.ProvenanceRank(best.Provenance) {
+				best = e
+			}
+		}
+		best.Depth = i + 1
+		edges = append(edges, best)
 		at = n
+	}
+	// the weakest hop: the lowest provenance rank, the first one when several tie
+	weakest := 0
+	for i, e := range edges {
+		if store.ProvenanceRank(e.Provenance) < store.ProvenanceRank(edges[weakest].Provenance) {
+			weakest = i
+		}
 	}
 	if *asJSON {
 		printJSON(out, struct {
-			From  symRef    `json:"from"`
-			To    symRef    `json:"to"`
-			Edges []edgeOut `json:"edges"`
-		}{ref(from), ref(to), edges})
+			From              symRef    `json:"from"`
+			To                symRef    `json:"to"`
+			Edges             []edgeOut `json:"edges"`
+			WeakestProvenance string    `json:"weakest_provenance"`
+			WeakestHop        int       `json:"weakest_hop"`
+		}{ref(from), ref(to), edges, edges[weakest].Provenance, weakest + 1})
 		return 0
 	}
 	for _, e := range edges {
 		fmt.Fprintf(out, "%s:%d  %s -> %s  %s\n", e.Path, e.Line, e.From, e.name(false), e.tag())
 	}
+	w := edges[weakest]
+	fmt.Fprintf(out, "weakest hop: [%s] hop %d of %d, %s -> %s (%s:%d)\n", w.Provenance, weakest+1, len(edges), w.From, w.name(false), w.Path, w.Line)
 	return 0
 }

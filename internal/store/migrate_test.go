@@ -218,3 +218,126 @@ func TestSummaryFailKeepsAnOlderSummaryAndCountsAttempts(t *testing.T) {
 		t.Errorf("attempts after success = %d", a)
 	}
 }
+
+// A database made before summary vectors existed (schema-v1.sql plus embedded
+// chunks) opens with the summary_embeds table added, keeps its embedded chunks and
+// vectors as they were, and gets summary_vec the next time an embedder of the
+// same size runs (EnsureVec). Nothing is invalidated.
+func TestOpenAddsSummaryVectorsWithoutInvalidatingChunks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.sqlite")
+	old, err := os.ReadFile("testdata/schema-v1.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", dsn(path, url.Values{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(old)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO files(id, path, lang, sha256) VALUES (1, 'a.sh', 'bash', 'x');
+		INSERT INTO chunks(id, target_kind, target_id, file_id, text, text_sha256, embed_fingerprint, embedded_at) VALUES (1, 'file', 1, 1, 'file a.sh', 'h', 'fp1', '2026-01-01T00:00:00Z');
+		INSERT INTO meta(key, value) VALUES ('embed_fingerprint', 'fp1'), ('vec_dims', '4')`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='summary_embeds'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the old schema must not have summary_embeds (n=%d err=%v)", n, err)
+	}
+	db.Close()
+
+	for i := 0; i < 2; i++ {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		if err := st.DB().QueryRow(`SELECT count(*) FROM pragma_table_info('summary_embeds')`).Scan(&n); err != nil || n != 4 {
+			t.Fatalf("open %d: summary_embeds columns = %d err=%v", i, n, err)
+		}
+		var fp, at string
+		if err := st.DB().QueryRow(`SELECT embed_fingerprint, embedded_at FROM chunks WHERE id=1`).Scan(&fp, &at); err != nil || fp != "fp1" || at != "2026-01-01T00:00:00Z" {
+			t.Fatalf("open %d: the embedded chunk was invalidated: %q %q %v", i, fp, at, err)
+		}
+		if v, _ := st.Meta(context.Background(), "embed_fingerprint"); v != "fp1" {
+			t.Fatalf("open %d: meta embed_fingerprint = %q", i, v)
+		}
+		if HasTable(context.Background(), st.DB(), "summary_vec") {
+			t.Fatalf("open %d: summary_vec must wait for EnsureVec", i)
+		}
+		st.Close()
+	}
+
+	// the first embed run after the upgrade (same vector size) creates summary_vec and
+	// resets nothing
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.EnsureVec(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	if !HasTable(context.Background(), st.DB(), "summary_vec") {
+		t.Fatal("EnsureVec did not create summary_vec in an upgraded database")
+	}
+	var fp string
+	if err := st.DB().QueryRow(`SELECT embed_fingerprint FROM chunks WHERE id=1`).Scan(&fp); err != nil || fp != "fp1" {
+		t.Fatalf("EnsureVec reset a chunk: %q %v", fp, err)
+	}
+}
+
+// A database made before edge provenance (schema-v1.sql) gets edges.provenance on
+// Open with every existing edge marked unknown, nothing is dropped, and a second
+// Open changes nothing. A new edge that says nothing is unknown too.
+func TestOpenAddsEdgeProvenanceToOldDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.sqlite")
+	old, err := os.ReadFile("testdata/schema-v1.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", dsn(path, url.Values{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(old)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO files(id, path, lang, sha256) VALUES (1, 'a.sh', 'bash', 'x');
+		INSERT INTO edges(kind, file_id, line, col, source, confidence) VALUES ('calls', 1, 0, 0, 'lsp', 'exact'), ('calls', 1, 1, 0, 'ast', 'candidate')`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('edges') WHERE name='provenance'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the old schema must not have provenance (n=%d err=%v)", n, err)
+	}
+	db.Close()
+
+	for i := 0; i < 2; i++ {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		var unknown, total int
+		if err := st.DB().QueryRow(`SELECT count(*), COALESCE(SUM(provenance='unknown'), 0) FROM edges`).Scan(&total, &unknown); err != nil || total != 2 || unknown != 2 {
+			t.Fatalf("open %d: %d edges, %d unknown, err=%v", i, total, unknown, err)
+		}
+		if _, err := st.DB().Exec(`INSERT INTO edges(kind, file_id, line, col, source, confidence) VALUES ('calls', 1, 5, 0, 'lsp', 'exact')`); err != nil {
+			t.Fatalf("open %d: an insert that names no provenance: %v", i, err)
+		}
+		st.DB().Exec(`DELETE FROM edges WHERE line=5`)
+		st.Close()
+	}
+	st := open(t) // a new database has the column too, with the same default
+	if _, err := st.DB().Exec(`INSERT INTO files(id, path, lang, sha256) VALUES (1,'a.sh','bash','x');
+		INSERT INTO edges(kind, file_id, line, col, source, confidence) VALUES ('calls', 1, 0, 0, 'lsp', 'exact')`); err != nil {
+		t.Fatal(err)
+	}
+	var p string
+	if err := st.DB().QueryRow(`SELECT provenance FROM edges`).Scan(&p); err != nil || p != ProvUnknown {
+		t.Errorf("default provenance = %q err=%v", p, err)
+	}
+	if ProvenanceRank(ProvExact) <= ProvenanceRank(ProvInferred) || ProvenanceRank(ProvInferred) <= ProvenanceRank(ProvUnknown) || ProvenanceRank(ProvUnknown) <= ProvenanceRank("other") {
+		t.Error("ranks must order exact > inferred > unknown > anything else")
+	}
+}

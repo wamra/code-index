@@ -224,13 +224,13 @@ type SearchInput = {
 
 type ShowInput = { symbol: string; source?: boolean; repo?: string }
 
-type GraphInput = { symbol: string; depth?: number; repo?: string }
+type GraphInput = { symbol: string; depth?: number; exact?: boolean; repo?: string }
 
 type ChunksInput = { target: string; limit?: number; repo?: string }
 
 type SummarizeInput = { target: string; repo?: string }
 
-type PathInput = { from: string; to: string; repo?: string }
+type PathInput = { from: string; to: string; exact?: boolean; repo?: string }
 
 type RepoInput = { repo?: string }
 
@@ -333,6 +333,7 @@ function formatHits(stdout: string): string {
 function graphArgv(cmd: 'callers' | 'callees' | 'impact', i: GraphInput): string[] {
   const argv: string[] = [cmd]
   if (cmd === 'impact') argv.push('--depth', String(Math.min(Math.max(Math.trunc(i.depth ?? 3) || 3, 1), 10)))
+  if (i.exact === true) argv.push('--exact')
   argv.push('--', i.symbol)
   return argv
 }
@@ -354,7 +355,7 @@ function summarizeArgv(i: SummarizeInput): string[] {
 
 // "path" prints the shortest call chain from one symbol to another; both go after "--" like the other symbols.
 function pathArgv(i: PathInput): string[] {
-  return ['path', '--', i.from, i.to]
+  return ['path', ...(i.exact === true ? ['--exact'] : []), '--', i.from, i.to]
 }
 
 // "status" is stats --brief: counts, summaries, embedder and how many files changed since indexing.
@@ -623,19 +624,20 @@ export const register: Register = (on, options) => {
       },
       isDeferred: false,
     })
+    const EXACT = { type: 'boolean', description: 'Follow only edges with provenance exact; leave out inferred and unknown ones. Default false: every edge, each tagged.' } as const
     const SYMBOL = { type: 'string', description: 'Qualified name, name, or path:line. A file path means the top-level code of that file.' } as const
     await $.tool.register({
       name: 'callers',
       description:
         "Find who calls a symbol instead of grepping its name: returns resolved call edges, one per call site as path:line, the calling function and [source confidence reason]; exact is resolved, alias went through an alias, candidate needs checking, dynamic cannot be resolved statically. Use it before changing a function.",
-      inputSchema: { type: 'object', properties: { symbol: SYMBOL, repo: REPO }, required: ['symbol'] },
+      inputSchema: { type: 'object', properties: { symbol: SYMBOL, exact: EXACT, repo: REPO }, required: ['symbol'] },
       isDeferred: false,
     })
     await $.tool.register({
       name: 'callees',
       description:
         "List what a function calls, from the call graph, instead of reading its body: one line per call site with path:line, the callee and [source confidence reason]. Pass a file path for that file's top-level calls. Dynamic calls (& $var, Invoke-Expression) show their expression with confidence dynamic.",
-      inputSchema: { type: 'object', properties: { symbol: SYMBOL, repo: REPO }, required: ['symbol'] },
+      inputSchema: { type: 'object', properties: { symbol: SYMBOL, exact: EXACT, repo: REPO }, required: ['symbol'] },
       isDeferred: false,
     })
     await $.tool.register({
@@ -644,7 +646,7 @@ export const register: Register = (on, options) => {
         "Find everything a change could affect instead of chasing callers by hand with grep: the transitive callers of a symbol, one line per call edge, d1 direct callers, d2 their callers (default depth 3, up to 10). Run it before changing or removing a widely used function.",
       inputSchema: {
         type: 'object',
-        properties: { symbol: SYMBOL, depth: { type: 'number', description: 'Caller levels to follow, 1 to 10 (default 3).' }, repo: REPO },
+        properties: { symbol: SYMBOL, depth: { type: 'number', description: 'Caller levels to follow, 1 to 10 (default 3).' }, exact: EXACT, repo: REPO },
         required: ['symbol'],
       },
       isDeferred: false,
@@ -658,6 +660,7 @@ export const register: Register = (on, options) => {
         properties: {
           from: { type: 'string', description: 'The caller end: qualified name, name, or path:line.' },
           to: { type: 'string', description: 'The callee end: qualified name, name, or path:line.' },
+          exact: EXACT,
           repo: REPO,
         },
         required: ['from', 'to'],

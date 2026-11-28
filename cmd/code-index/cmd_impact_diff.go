@@ -162,10 +162,11 @@ type affectedFile struct {
 }
 
 type diffReport struct {
-	Base     string         `json:"base"`
-	Depth    int            `json:"depth"`
-	Files    []diffFile     `json:"files"`
-	Affected []affectedFile `json:"affected_files"`
+	Base      string         `json:"base"`
+	Depth     int            `json:"depth"`
+	ExactOnly bool           `json:"exact_only,omitempty"`
+	Files     []diffFile     `json:"files"`
+	Affected  []affectedFile `json:"affected_files"`
 }
 
 // indexedFile is a row of files plus its symbols.
@@ -204,7 +205,7 @@ func loadIndexedFile(ctx context.Context, db *sql.DB, path string) (indexedFile,
 	return f, true, rows.Err()
 }
 
-func cmdImpactDiff(diff optionalValue, pos []string, depth, limit int, asJSON bool, out, errw io.Writer) int {
+func cmdImpactDiff(diff optionalValue, pos []string, depth, limit int, exact, asJSON bool, out, errw io.Writer) int {
 	ref := diff.val
 	switch {
 	case len(pos) > 1, ref != "" && len(pos) > 0:
@@ -225,7 +226,7 @@ func cmdImpactDiff(diff optionalValue, pos []string, depth, limit int, asJSON bo
 	}
 	ctx := context.Background()
 	db := st.DB()
-	rep := diffReport{Base: base, Depth: depth, Files: []diffFile{}, Affected: []affectedFile{}}
+	rep := diffReport{Base: base, Depth: depth, ExactOnly: exact, Files: []diffFile{}, Affected: []affectedFile{}}
 	sort.SliceStable(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
 	changedPaths := map[string]bool{}
 	for _, c := range changes {
@@ -282,7 +283,7 @@ func cmdImpactDiff(diff optionalValue, pos []string, depth, limit int, asJSON bo
 			df.TopLevelChanges = top
 		}
 		for _, o := range owners {
-			edges, err := callerEdges(ctx, db, o.ID, depth)
+			edges, err := callerEdges(ctx, db, o.ID, depth, exact)
 			if err != nil {
 				return fail(errw, "impact: %v", err)
 			}
@@ -327,6 +328,9 @@ func cmdImpactDiff(diff optionalValue, pos []string, depth, limit int, asJSON bo
 
 func printDiffReport(out io.Writer, rep diffReport, nsyms int) {
 	fmt.Fprintf(out, "impact --diff %s: %d changed file(s), %d changed symbol(s), depth %d\n", rep.Base, len(rep.Files), nsyms, rep.Depth)
+	if rep.ExactOnly {
+		fmt.Fprintln(out, "(--exact: only edges with provenance exact are followed)")
+	}
 	for _, f := range rep.Files {
 		head := f.Path + "  (" + f.Status
 		if f.OldPath != "" {

@@ -12,16 +12,20 @@ import (
 	"github.com/wamra/code-index/internal/workspace"
 )
 
-const mapUsage = "map: usage: map [--limit N] [--resolution F] [--json]   |   map --report [FILE] [--limit N] [--resolution F]   (N >= 0, 0 = all; F > 0)"
+const mapUsage = "map: usage: map [--limit N] [--resolution F] [--exact] [--json]   |   map --report [FILE] [--limit N] [--resolution F] [--exact]   (N >= 0, 0 = all; F > 0)"
 
 // loadMapGraph reads the symbols and call pairs of the index. Aliases are left
 // out; a symbol of a kind that is not code joins only when it is called or calls.
-func loadMapGraph(ctx context.Context, st *store.Store) ([]mapSym, []mapEdge, error) {
+func loadMapGraph(ctx context.Context, st *store.Store, exact bool) ([]mapSym, []mapEdge, error) {
 	db := st.DB()
 	called := map[int64]bool{}
+	exactClause := ""
+	if exact {
+		exactClause = ` AND provenance = 'exact'`
+	}
 	var edges []mapEdge
 	rows, err := db.QueryContext(ctx, `SELECT DISTINCT src_symbol_id, dst_symbol_id FROM edges
-		WHERE kind='calls' AND src_symbol_id IS NOT NULL AND dst_symbol_id IS NOT NULL ORDER BY 1, 2`)
+		WHERE kind='calls' AND src_symbol_id IS NOT NULL AND dst_symbol_id IS NOT NULL`+exactClause+` ORDER BY 1, 2`)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -65,6 +69,7 @@ func cmdMap(args []string, out, errw io.Writer) int {
 	limit := fs.Int("limit", 10, "most communities, directory groups and hubs listed (0 = all)")
 	resolution := fs.Float64("resolution", 1.0, "community granularity: larger gives more, smaller communities")
 	asJSON := fs.Bool("json", false, "print JSON")
+	exact := fs.Bool("exact", false, "build the map from edges with provenance exact only (default: every call edge)")
 	var report optionalValue
 	fs.Var(&report, "report", "write a Markdown report to FILE (default <root>/.index/MAP.md)")
 	pos, err := parseInterspersed(fs, args)
@@ -83,11 +88,12 @@ func cmdMap(args []string, out, errw io.Writer) int {
 	}
 	defer st.Close()
 	ctx := context.Background()
-	syms, edges, err := loadMapGraph(ctx, st)
+	syms, edges, err := loadMapGraph(ctx, st, *exact)
 	if err != nil {
 		return fail(errw, "map: %v", err)
 	}
 	rep := buildMap(syms, edges, *resolution, *limit)
+	rep.ExactOnly = *exact
 	if len(edges) == 0 {
 		fmt.Fprintln(errw, "map: the index has no call edges (run `code-index index` without --no-edges); symbols are grouped by directory only")
 	}
@@ -118,8 +124,12 @@ func cmdMap(args []string, out, errw io.Writer) int {
 }
 
 func (r mapReport) summary() string {
-	return fmt.Sprintf("%d symbols, %d with call edges, %d call pairs; %d communities, %d directory groups (resolution %g, modularity %.2f)",
-		r.Symbols, r.LinkedSymbols, r.Edges, r.ClusterTotal, r.DirectoryTotal, r.Resolution, r.Modularity)
+	edges := "edges of every provenance"
+	if r.ExactOnly {
+		edges = "exact edges only"
+	}
+	return fmt.Sprintf("%d symbols, %d with call edges, %d call pairs; %d communities, %d directory groups, %s (resolution %g, modularity %.2f)",
+		r.Symbols, r.LinkedSymbols, r.Edges, r.ClusterTotal, r.DirectoryTotal, edges, r.Resolution, r.Modularity)
 }
 
 func writeMapText(w io.Writer, r mapReport) {

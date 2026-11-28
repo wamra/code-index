@@ -63,6 +63,7 @@ type mapReport struct {
 	Symbols         int            `json:"symbols"`
 	LinkedSymbols   int            `json:"linked_symbols"`
 	Edges           int            `json:"edges"`
+	ExactOnly       bool           `json:"exact_only,omitempty"`
 	Resolution      float64        `json:"resolution"`
 	Modularity      float64        `json:"modularity"`
 	ClusterTotal    int            `json:"communities_total"`

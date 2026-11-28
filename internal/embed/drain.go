@@ -34,27 +34,54 @@ func Pending(ctx context.Context, st *store.Store) (int, error) {
 	return n, err
 }
 
+// PendingSummaries counts the summaries that are done, are still described by
+// a chunk and have no vector for embedder fingerprint fp.
+func PendingSummaries(ctx context.Context, st *store.Store, fp string) (int, error) {
+	_, n, _, err := store.SummaryEmbedCounts(ctx, st.DB(), fp)
+	return n, err
+}
+
 // ErrDailyCap is returned by Drain when embed.max_items_per_day is reached;
-// the remaining chunks stay pending.
+// the remaining items stay pending.
 type ErrDailyCap struct{ Used, Cap int }
 
 func (e *ErrDailyCap) Error() string {
-	return fmt.Sprintf("daily cap reached: %d of %d chunks embedded today (UTC); remaining chunks stay pending", e.Used, e.Cap)
+	return fmt.Sprintf("daily cap reached: %d of %d items embedded today (UTC); remaining items stay pending", e.Used, e.Cap)
 }
 
 // Opts tunes Drain.
 type Opts struct {
 	Batch     int
-	MaxPerDay int // 0 = unlimited
+	MaxPerDay int // 0 = unlimited; chunks and summaries count against the same day
 	Now       func() time.Time
+	// Summaries also embeds the summaries that are done and have no vector for
+	// the current embedder (config embed.summaries), after the chunks.
+	Summaries bool
 }
 
-// Drain embeds all pending chunks and returns how many were embedded.
-//
-// chunk_vec is created at the embedder's vector size. A different size, or a
-// different embedder fingerprint than the one recorded in meta, sends every
-// chunk back to pending first, so vectors of two models are never mixed.
+// Result is what DrainAll embedded.
+type Result struct{ Chunks, Summaries int }
+
+// Drain embeds all pending chunks (and, with Opts.Summaries, the pending
+// summaries) and returns how many chunks were embedded. See DrainAll.
 func Drain(ctx context.Context, st *store.Store, c provider.Embedder, o Opts) (int, error) {
+	r, err := DrainAll(ctx, st, c, o)
+	return r.Chunks, err
+}
+
+// DrainAll embeds all pending chunks, then with Opts.Summaries the summaries
+// that are done and still described by a chunk but have no vector for this
+// embedder, and returns how many of each it embedded. A summary is embedded once
+// however many symbols and chunks share it (it is keyed by its content key, so
+// it also survives a re-index).
+//
+// chunk_vec and summary_vec are created at the embedder's vector size. A
+// different size, or a different embedder fingerprint than the one recorded in
+// meta, sends every chunk back to pending and empties the summary vectors
+// first, so vectors of two models are never mixed. The daily cap
+// (Opts.MaxPerDay) counts chunks and summaries together.
+func DrainAll(ctx context.Context, st *store.Store, c provider.Embedder, o Opts) (Result, error) {
+	var res Result
 	now := o.Now
 	if now == nil {
 		now = time.Now
@@ -65,39 +92,73 @@ func Drain(ctx context.Context, st *store.Store, c provider.Embedder, o Opts) (i
 	}
 	l, err := filelock.Try(filepath.Join(filepath.Dir(st.Path()), "embed.lock"))
 	if errors.Is(err, filelock.ErrLocked) {
-		return 0, ErrLocked
+		return res, ErrLocked
 	}
 	if err != nil {
-		return 0, err
+		return res, err
 	}
 	defer l.Release()
 
 	if c.Dims() == 0 { // unknown size: detect it with one probe request
 		if _, err := c.Embed(ctx, []string{"dimension probe"}, ""); err != nil {
-			return 0, err
+			return res, err
 		}
 		if c.Dims() == 0 {
-			return 0, fmt.Errorf("%w: could not detect the embedding size", provider.ErrBroken)
+			return res, fmt.Errorf("%w: could not detect the embedding size", provider.ErrBroken)
 		}
 	}
 	if err := st.EnsureVec(ctx, c.Dims()); err != nil {
-		return 0, err
+		return res, err
 	}
 	stored, err := st.Meta(ctx, "embed_fingerprint")
 	if err != nil {
-		return 0, err
+		return res, err
 	}
-	if stored != c.Fingerprint() {
+	fp := c.Fingerprint()
+	if stored != fp {
 		if stored != "" {
 			if err := st.ResetVectors(ctx); err != nil {
-				return 0, err
+				return res, err
 			}
 		}
-		if err := st.SetMeta(ctx, "embed_fingerprint", c.Fingerprint()); err != nil {
-			return 0, err
+		if err := st.SetMeta(ctx, "embed_fingerprint", fp); err != nil {
+			return res, err
 		}
 	}
 
+	res.Chunks, err = drainItems(ctx, st, c, o, now, batch, items{
+		pending: func(ctx context.Context) (int, error) { return Pending(ctx, st) },
+		load:    func(ctx context.Context, limit int) ([]pending, error) { return loadPending(ctx, st.DB(), limit) },
+		commit: func(ctx context.Context, good []pending, vecs [][]float32, bad []pending) error {
+			return commitBatch(ctx, st.DB(), fp, good, vecs, bad)
+		},
+	})
+	if err != nil || !o.Summaries {
+		return res, err
+	}
+	res.Summaries, err = drainItems(ctx, st, c, o, now, batch, items{
+		pending: func(ctx context.Context) (int, error) { return PendingSummaries(ctx, st, fp) },
+		load: func(ctx context.Context, limit int) ([]pending, error) {
+			return loadPendingSummaries(ctx, st.DB(), fp, limit)
+		},
+		commit: func(ctx context.Context, good []pending, vecs [][]float32, bad []pending) error {
+			return commitSummaries(ctx, st.DB(), fp, good, vecs, bad)
+		},
+	})
+	return res, err
+}
+
+// items is one kind of thing Drain embeds: how many are pending, the next
+// batch, and how a finished batch is stored.
+type items struct {
+	pending func(ctx context.Context) (int, error)
+	load    func(ctx context.Context, limit int) ([]pending, error)
+	commit  func(ctx context.Context, good []pending, vecs [][]float32, bad []pending) error
+}
+
+// drainItems embeds the pending items of one kind until none is left, the day's
+// cap is reached or ctx ends, and returns how many were embedded.
+func drainItems(ctx context.Context, st *store.Store, c provider.Embedder, o Opts, now func() time.Time, batch int, it items) (int, error) {
 	total := 0
 	for ctx.Err() == nil {
 		limit := batch
@@ -107,7 +168,7 @@ func Drain(ctx context.Context, st *store.Store, c provider.Embedder, o Opts) (i
 				return total, err
 			}
 			if used >= o.MaxPerDay {
-				if n, err := Pending(ctx, st); err != nil {
+				if n, err := it.pending(ctx); err != nil {
 					return total, err
 				} else if n > 0 {
 					return total, &ErrDailyCap{Used: used, Cap: o.MaxPerDay}
@@ -116,7 +177,7 @@ func Drain(ctx context.Context, st *store.Store, c provider.Embedder, o Opts) (i
 			}
 			limit = min(limit, o.MaxPerDay-used)
 		}
-		rows, err := loadPending(ctx, st.DB(), limit)
+		rows, err := it.load(ctx, limit)
 		if err != nil {
 			return total, err
 		}
@@ -131,7 +192,7 @@ func Drain(ctx context.Context, st *store.Store, c provider.Embedder, o Opts) (i
 		if err != nil {
 			return total, err
 		}
-		if err := commitBatch(ctx, st.DB(), c.Fingerprint(), good, vecs, bad); err != nil {
+		if err := it.commit(ctx, good, vecs, bad); err != nil {
 			return total, err
 		}
 		total += len(good)
@@ -153,6 +214,34 @@ WHERE c.embedded_at IS NULL ORDER BY c.id LIMIT ?`, limit)
 	for rs.Next() {
 		var p pending
 		if err := rs.Scan(&p.id, &p.text, &p.kind, &p.lang); err != nil {
+			return nil, err
+		}
+		p.text = provider.CapRunes(p.text, provider.MaxChunk)
+		if len(out) > 0 && size+len(p.text) > maxBatchBytes {
+			break
+		}
+		size += len(p.text)
+		out = append(out, p)
+	}
+	return out, rs.Err()
+}
+
+// loadPendingSummaries reads the next summaries without a vector for fp
+// (summaries.id is the id of the item).
+func loadPendingSummaries(ctx context.Context, db *sql.DB, fp string, limit int) ([]pending, error) {
+	rs, err := db.QueryContext(ctx, `SELECT m.id, m.text FROM summaries m
+WHERE m.status = 'ok' AND m.text IS NOT NULL AND `+store.SummaryUsed+`
+AND NOT EXISTS (SELECT 1 FROM summary_embeds e WHERE e.summary_id = m.id AND e.embed_fingerprint = ?)
+ORDER BY m.id LIMIT ?`, fp, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rs.Close()
+	var out []pending
+	size := 0
+	for rs.Next() {
+		var p pending
+		if err := rs.Scan(&p.id, &p.text); err != nil {
 			return nil, err
 		}
 		p.text = provider.CapRunes(p.text, provider.MaxChunk)
@@ -232,6 +321,43 @@ func commitBatch(ctx context.Context, db *sql.DB, fp string, good []pending, vec
 	}
 	for _, p := range bad {
 		if _, err := tx.ExecContext(ctx, `UPDATE chunks SET embedded_at=? WHERE id=?`, failedMark, p.id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// commitSummaries stores the vectors of finished summaries and parks the ones
+// the embedder refused (a summary_embeds row marked failed, no vector), keyed by
+// summaries.id and the embed fingerprint.
+func commitSummaries(ctx context.Context, db *sql.DB, fp string, good []pending, vecs [][]float32, bad []pending) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC().Format(time.RFC3339)
+	mark := func(id int64, at string) error {
+		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO summary_embeds(summary_id, content_key, embed_fingerprint, embedded_at)
+SELECT id, content_key, ?, ? FROM summaries WHERE id = ?`, fp, at, id)
+		return err
+	}
+	for i, p := range good {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM summary_vec WHERE rowid=?`, p.id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO summary_vec(rowid, embedding) VALUES (?, ?)`, p.id, VecBytes(vecs[i])); err != nil {
+			return err
+		}
+		if err := mark(p.id, now); err != nil {
+			return err
+		}
+	}
+	for _, p := range bad {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM summary_vec WHERE rowid=?`, p.id); err != nil {
+			return err
+		}
+		if err := mark(p.id, failedMark); err != nil {
 			return err
 		}
 	}

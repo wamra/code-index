@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/wamra/code-index/internal/store"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -234,5 +235,41 @@ func TestMapWithoutEdges(t *testing.T) {
 	code, out, errw := cli(t, "map")
 	if code != 0 || !strings.Contains(errw, "no call edges") || !strings.Contains(out, "0 communities, 1 directory groups") || !strings.Contains(out, "D1  (root)  [") {
 		t.Errorf("map on an index without edges: %d %q %q", code, out, errw)
+	}
+}
+
+func TestMapStatesEdgesAndExact(t *testing.T) {
+	e := setupOpts(t, "", "refs")
+	graphTree(t, e)
+	mustOK(t, "index", e.root, "--quiet")
+	st, err := store.Open(filepath.Join(e.root, ".index", "code.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`UPDATE edges SET provenance='inferred' WHERE kind='calls'
+		AND src_symbol_id=(SELECT id FROM symbols WHERE name='Delta')`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	all := mustOK(t, "map")
+	if !strings.Contains(all, "4 call pairs") {
+		t.Errorf("default map uses every call edge:\n%s", all)
+	}
+	ex := mustOK(t, "map", "--exact")
+	if !strings.Contains(ex, "3 call pairs") || !strings.Contains(ex, "exact") {
+		t.Errorf("--exact map:\n%s", ex)
+	}
+	var j mapReport
+	if err := json.Unmarshal([]byte(mustOK(t, "map", "--json", "--exact")), &j); err != nil || !j.ExactOnly || j.Edges != 3 {
+		t.Errorf("json --exact: %v %+v", err, j)
+	}
+	j = mapReport{}
+	if err := json.Unmarshal([]byte(mustOK(t, "map", "--json")), &j); err != nil || j.ExactOnly || j.Edges != 4 {
+		t.Errorf("json: %v %+v", err, j)
+	}
+	mustOK(t, "map", "--report", "--exact")
+	b, _ := os.ReadFile(filepath.Join(e.root, ".index", "MAP.md"))
+	if !strings.Contains(string(b), "exact") {
+		t.Errorf("report does not say exact:\n%s", b)
 	}
 }

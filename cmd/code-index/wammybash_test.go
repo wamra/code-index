@@ -61,11 +61,11 @@ func checkBashGraph(t *testing.T, root string) {
 	}
 	got := mustOK(t, "callers", "lib/util.sh:4")
 	for _, want := range []string{
-		"dyn.sh:4  dyn.sh (top level)  [ast exact direct]\n",
-		"main.sh:6  deploy  [ast exact direct]\n",
-		"main.sh:7  deploy (via build_release)  [ast alias alias]\n",
-		"main.sh:9  deploy  [ast candidate variable-constant]\n",
-		"main.sh:10  deploy  [ast candidate string-eval]\n",
+		"dyn.sh:4  dyn.sh (top level)  [ast exact direct] [exact]\n",
+		"main.sh:6  deploy  [ast exact direct] [exact]\n",
+		"main.sh:7  deploy (via build_release)  [ast alias alias] [inferred]\n",
+		"main.sh:9  deploy  [ast candidate variable-constant] [inferred]\n",
+		"main.sh:10  deploy  [ast candidate string-eval] [inferred]\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("callers lib/util.sh:4 lacks %q:\n%s", want, got)
@@ -74,7 +74,7 @@ func checkBashGraph(t *testing.T, root string) {
 	if strings.Contains(got, "orphan.sh") {
 		t.Errorf("orphan.sh must not appear among the callers of lib/util.sh's build_release:\n%s", got)
 	}
-	if got := mustOK(t, "callers", "orphan.sh:2"); got != "orphan.sh:3  orphan.sh (top level)  [ast exact direct]\n" {
+	if got := mustOK(t, "callers", "orphan.sh:2"); got != "orphan.sh:3  orphan.sh (top level)  [ast exact direct] [exact]\n" {
 		t.Errorf("callers orphan.sh:2:\n%s", got)
 	}
 	var js struct {

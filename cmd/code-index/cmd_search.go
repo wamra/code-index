@@ -59,7 +59,7 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 	query := strings.Join(pos, " ")
 	opts := search.Opts{
 		Mode: *mode, K: limit, Tuning: cfg.Search, Kind: *kind, Lang: *lang, Path: *pathSub,
-		Embedder: emb, Root: root,
+		Embedder: emb, Root: root, NoSummaryVectors: !cfg.EmbedSummaries(),
 		Warn: func(m string) { fmt.Fprintf(errw, "search: warning: %s\n", m) },
 	}
 	withConfigured := cfg.Search.IncludePeers

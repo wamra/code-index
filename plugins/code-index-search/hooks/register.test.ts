@@ -117,6 +117,40 @@ test('callers, callees and impact run the matching subcommand with the symbol af
   expect((none as { deny?: string }).deny).toBeDefined()
 })
 
+test('exact adds --exact to callers, callees, impact and path, and only when it is true', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  const registered: { name: string; inputSchema: { properties: Record<string, { type?: string }> } }[] = []
+  on('process.run', (_, e) => {
+    seen.push(e.argv.slice(4))
+    return OK('lib.ps1:10  Invoke-Helper  [lsp+ast exact] [exact]')
+  })
+  on('tool.register', (_, e) => {
+    registered.push(e as never)
+    return { value: { tool: 'x' } }
+  })
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  for (const n of ['callers', 'callees', 'impact', 'path']) {
+    expect(registered.find((t) => t.name === n)?.inputSchema.properties.exact?.type).toBe('boolean')
+  }
+  await $.tool.call({ tool: 'mcp__code-index-search__callers', symbol: 'Get-Widget', exact: true })
+  await $.tool.call({ tool: 'mcp__code-index-search__callees', symbol: 'Get-Widget', exact: true })
+  await $.tool.call({ tool: 'mcp__code-index-search__impact', symbol: 'Get-Widget', depth: 2, exact: true })
+  await $.tool.call({ tool: 'mcp__code-index-search__path', from: 'A', to: 'B', exact: true })
+  await $.tool.call({ tool: 'mcp__code-index-search__callers', symbol: 'Get-Widget', exact: false })
+  await $.tool.call({ tool: 'mcp__code-index-search__path', from: 'A', to: 'B', exact: 'yes' })
+  expect(seen).toEqual([
+    ['callers', '--exact', '--', 'Get-Widget'],
+    ['callees', '--exact', '--', 'Get-Widget'],
+    ['impact', '--depth', '2', '--exact', '--', 'Get-Widget'],
+    ['path', '--exact', '--', 'A', 'B'],
+    ['callers', '--', 'Get-Widget'],
+    ['path', '--', 'A', 'B'],
+  ])
+})
+
 test('an empty callers answer explains itself and an error is an error result', async ($, on) => {
   let fail = false
   on('process.run', () => (fail ? { value: { exitCode: 1, stdout: '', stderr: 'callers: no symbol matches "x"', isStdoutTruncated: false, isStderrTruncated: false } } : OK('')))

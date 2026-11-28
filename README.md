@@ -330,6 +330,11 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
 - `embed`: providers `ollama`, `openai` (any OpenAI-compatible server) and
   `bedrock`. Embeddings are off unless `enabled` is true or a provider/model is
   given. `api_key_env` names an environment variable; keys are never printed.
+  `summaries` (default `true`) also embeds the summaries (see Summaries) so that
+  `search` finds code by what its summary says; `false` embeds chunks only and
+  leaves summary vectors that already exist out of search. Like the rest of the
+  `embed` section, a repo's own `.index/config.json` cannot set it unless the repo
+  is trusted; a `repos` entry of the central file can.
 - `summarize`: the model that writes the one- or two-sentence summaries of
   functions and chunks (see Summaries). Providers `ollama` (default, model
   `gemma4:e4b`), `openai` (any OpenAI-compatible server), `anthropic` (default
@@ -556,13 +561,13 @@ code-index chunks TARGET [--limit 20] [--json]   the indexed chunks of a symbol 
 code-index search QUERY [--mode auto|vector|fts|hybrid] [--kind K] [--lang L] [--path SUBSTR] [--k N] [--json]
                           [--peers] [--peer DIR]...   also search paths.peers / these repos (read-only)
 code-index show SYMBOL [--source] [--json]    qualified name, name or path:line
-code-index callers SYMBOL [--json]            who calls SYMBOL
-code-index callees SYMBOL [--json]            what SYMBOL calls (a file path: its top-level calls)
-code-index impact SYMBOL [--depth 3] [--json] transitive callers
-code-index impact --diff [REF] [--depth 3] [--limit N] [--json]   impact of the symbols a git diff changes
-code-index map [--limit 10] [--resolution 1.0] [--json]   subsystem map: communities and hubs of the call graph
+code-index callers SYMBOL [--exact] [--json]   who calls SYMBOL
+code-index callees SYMBOL [--exact] [--json]   what SYMBOL calls (a file path: its top-level calls)
+code-index impact SYMBOL [--depth 3] [--exact] [--json]   transitive callers
+code-index impact --diff [REF] [--depth 3] [--limit N] [--exact] [--json]   impact of the symbols a git diff changes
+code-index map [--limit 10] [--resolution 1.0] [--exact] [--json]   subsystem map: communities and hubs of the call graph
 code-index map --report [FILE]                write the map as Markdown (default <root>/.index/MAP.md)
-code-index path FROM TO [--json]              shortest call path
+code-index path FROM TO [--exact] [--json]    shortest call path
 code-index stats [--brief]
 code-index vacuum                             checkpoint and VACUUM the database under the run locks
 code-index doctor
@@ -748,8 +753,28 @@ code-index summarize [TARGET] [--kind function|chunk|all] [--limit N] [--force] 
 - Use. `show SYMBOL` prints `summary:` and `--json` has `summary`; each `search` hit
   prints its summary under the signature and `--json` hits have `summary`; the summary
   text is full-text searchable (table `summary_fts`, with the `fts` and `hybrid` modes and the
-  `fts` fallback of `auto`; it is not embedded); `stats` counts done, pending and failed per
-  kind and `doctor` reports the summarizer like the embedder.
+  `fts` fallback of `auto`) and, when an embedder is configured, embedded too (below); `stats`
+  counts done, pending and failed per kind, then the summary vectors (`vectors: embedded N,
+  pending N, failed N`), and `doctor` reports the summarizer like the embedder and warns while
+  summary vectors are pending.
+- Semantic search. `index --embed` (also `sweep --embed`, and the automatic runs with
+  `index.auto_embed`) embeds, after the chunks, every summary that is done, still describes a
+  chunk and has no vector for the current embedder (config `embed.summaries`, default `true`).
+  A vector is stored once per summary, in `summary_vec`, under the summary's content key (table
+  `summary_embeds` records the key and the embed fingerprint), so a summary shared by several
+  symbols or chunks is embedded once and survives a re-index like the summary itself. It is
+  made again when the summary text changes, and all of them are made again when the embedder
+  changes (same rule as chunk vectors); a summary the embedder refuses is parked as failed.
+  The embed cost guards cover it: `embed.enabled`, the `embed.max_items_per_day` cap (chunks
+  and summaries count together), and the `embed.lock` file. `search` embeds the query once and adds a leg to the
+  vector search: the nearest summary vectors, mapped to the symbols and files whose chunks
+  carry that summary, fused by reciprocal rank with the chunk vector leg (and, in `hybrid`
+  mode, the full-text legs). The route then reads `vector+summaries` or `hybrid
+  (fts+vector+summaries)`. The leg is left out silently when no summary has a vector, when
+  `embed.summaries` is false, and with the rest of the vector search when the embedder is
+  off, unreachable or slower than `search.embed_timeout_ms`. A database made by an earlier
+  release opens as it is (the table is added on open) and only the summaries are embedded on
+  the next `index --embed`; no chunk is re-embedded.
 - `code-index chunks TARGET [--limit N] [--json]` prints the indexed chunks of a symbol,
   a file or `path:line`: kind, name, file and line range, the text that is embedded and
   searched, and the summary. A file lists its own chunk first, then one per symbol. At
@@ -813,25 +838,53 @@ length of the run), not in memory.
 
 ```
 $ code-index callers Get-Widget
-lib.ps1:10  Invoke-Helper  [lsp+ast exact]
-main.ps1:3  main.ps1 (top level)  [lsp+ast exact]
-main.ps1:4  main.ps1 (top level) (via gw)  [ast alias]
+lib.ps1:10  Invoke-Helper  [lsp+ast exact] [exact]
+main.ps1:3  main.ps1 (top level)  [lsp+ast exact] [exact]
+main.ps1:4  main.ps1 (top level) (via gw)  [ast alias] [inferred]
 
 $ code-index callers lib/util.sh:4        # build_release; the bare name is ambiguous
-dyn.sh:4  dyn.sh (top level)  [ast exact direct]
-main.sh:6  deploy  [ast exact direct]
-main.sh:7  deploy (via build_release)  [ast alias alias]
-main.sh:9  deploy  [ast candidate variable-constant]
-main.sh:10  deploy  [ast candidate string-eval]
+dyn.sh:4  dyn.sh (top level)  [ast exact direct] [exact]
+main.sh:6  deploy  [ast exact direct] [exact]
+main.sh:7  deploy (via build_release)  [ast alias alias] [inferred]
+main.sh:9  deploy  [ast candidate variable-constant] [inferred]
+main.sh:10  deploy  [ast candidate string-eval] [inferred]
 ```
 
-The tag is `[source confidence]`, or `[source confidence reason]` when the extractor
-gave a reason.
+The first tag is `[source confidence]`, or `[source confidence reason]` when the
+extractor gave a reason. The second is the **provenance** of the edge: how its
+destination was found.
+
+- `exact`: resolved precisely: a language server's call hierarchy or references lookup
+  (so a references-only server's edge is `[lsp candidate references] [exact]`: the
+  server knows which symbol the site refers to, `candidate` only says a reference is not
+  necessarily a call), or an extractor that named the callee's definition (a `call` with
+  `to` and resolution `exact`), or a file edge (`dot_sources`, `imports`, `invokes`) whose
+  path the extractor gave in full.
+- `inferred`: matched by name, alias or any other heuristic: a name-only call (so every
+  PowerShell AST call), a call through an alias, an `alias_of` edge, a `dynamic` call,
+  a call the extractor marked `candidate`, a relative dot-source path or a bare module
+  name. When the code cannot tell, it says `inferred`.
+- `unknown`: an edge written before provenance existed. It shows as `[unknown]`, ranks
+  below `inferred`, and is rewritten with a real value when a file of its language is
+  indexed again (a changed file or `index --force`); adding the column forces no
+  re-index.
+
+When a server and an exec extractor report the same call site, the merged row is `exact` if
+either is. An exec extractor can state its own provenance with the optional record key
+`provenance` (`extractors/README.md`, 1.7).
+
+`--exact` (on `callers`, `callees`, `impact` and `path`) follows only `exact` edges: with it,
+`impact` stops walking at an edge that is not exact and `path` looks for a path made of exact
+hops only. On an index that still has only `unknown` edges it finds nothing and says so.
+`--json` edges carry a `provenance` field. `path` also prints the weakest hop of the path it
+found (`weakest hop: [inferred] hop 2 of 3, ...`; `--json`: `weakest_provenance` and
+`weakest_hop`); without `--exact` it is the shortest path, showing the most trustworthy edge
+where several call sites join the same two functions.
 
 `impact` follows callers up to `--depth` levels (default 3, cycles are followed
 once); `path` prints the shortest chain of calls. `callees` accepts a file path
 for the calls made at the top level of that file. `stats` shows the edge counts
-by kind, source and confidence.
+by kind, source, confidence and provenance.
 
 ### Impact of a change
 
@@ -844,7 +897,7 @@ shell; a REF must name a commit and cannot start with `-`), maps the changed lin
 ranges to the indexed symbols, and runs the `impact` traversal (`--depth`, default 3)
 for each. A line belongs to the innermost symbol that contains it, so an edit inside
 a method names the method, not its class. `--limit N` lists at most N call sites per
-changed symbol (the count still shows them all). `impact SYMBOL` is unchanged;
+changed symbol (the count still shows them all). Every edge carries the provenance tag and JSON edges the `provenance` field, as in `impact SYMBOL`; `--exact` follows only exact edges (the output then says so, and JSON has `exact_only`). `impact SYMBOL` is otherwise unchanged;
 a SYMBOL together with `--diff` is an error (a bare word after `--diff` is read as
 the REF and rejected when it is not a revision).
 
@@ -854,7 +907,7 @@ impact --diff HEAD: 1 changed file(s), 1 changed symbol(s), depth 3
 
 cycle.ps1  (modified)
   function Gamma  cycle.ps1:7-9  (5 call site(s))
-    d1  cycle.ps1:5  Beta -> Gamma  [lsp candidate references]
+    d1  cycle.ps1:5  Beta -> Gamma  [lsp candidate references] [exact]
     ...
 
 affected files (1):
@@ -896,8 +949,12 @@ overall. `--limit N` (default 10, 0 = all) caps the communities, directory group
 hubs listed. `--json` prints the same data (`communities`, `directory_groups`, `hubs` and
 totals). `map --report [FILE]` writes a Markdown report instead and prints its
 absolute path; the default `<root>/.index/MAP.md` is inside the index directory,
-which git already ignores. Edges of every confidence count, including `candidate`
-ones from reference-based servers, so a noisy extractor gives a noisier map.
+which git already ignores. Edges of every confidence and every provenance count,
+including `candidate` ones from reference-based servers and `[inferred]` and `[unknown]`
+ones (the first output line says "edges of every provenance"), so a noisy extractor gives
+a noisier map. `--exact` builds the map from edges with provenance exact only (the line
+then says "exact edges only", JSON has `exact_only`); on an index that still has only
+`unknown` edges that leaves every symbol grouped by directory.
 
 ## Tests
 
