@@ -379,7 +379,7 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
   `CODE_INDEX_DB=myindex.sqlite` means `./myindex.sqlite`, unlike `paths.db`),
   `CODE_INDEX_EMBED_{PROVIDER,MODEL,BASE_URL}` and
   `CODE_INDEX_SUMMARIZE_{PROVIDER,MODEL,BASE_URL}` (override the same keys of
-  `embed` and `summarize`), `CODE_INDEX_AUTO` (`off`, `session` or `edit`:
+  `embed` and `summarize`), `CODE_INDEX_OLLAMA` (one address for both base URLs while the provider is `ollama`; the specific `*_BASE_URL` variables win), `CODE_INDEX_AUTO` (`off`, `session` or `edit`:
   overrides `index.auto`, for one shell or one hook command),
   `CODE_INDEX_CPUPROFILE` (write a CPU profile of the run to this file; read it
   with `go tool pprof -top code-index FILE`).

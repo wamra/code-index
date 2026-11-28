@@ -273,7 +273,8 @@ func readFile(path string) (c Config, sections map[string]bool, entrySections ma
 // effective values. found reports whether the file existed.
 //
 // Environment, applied over the file: CODE_INDEX_EMBED_{PROVIDER,MODEL,BASE_URL},
-// CODE_INDEX_SUMMARIZE_{PROVIDER,MODEL,BASE_URL} CODE_INDEX_AUTO (index.auto) and CODE_INDEX_AUTO_CREATE (index.auto_create).
+// CODE_INDEX_SUMMARIZE_{PROVIDER,MODEL,BASE_URL}, CODE_INDEX_OLLAMA (both base URLs
+// while the provider is ollama), CODE_INDEX_AUTO (index.auto) and CODE_INDEX_AUTO_CREATE (index.auto_create).
 func Load(path string, getenv func(string) string) (c Config, found bool, err error) {
 	c, _, _, found, err = readFile(path)
 	if err != nil {
@@ -306,9 +307,19 @@ func applyEnv(c *Config, getenv func(string) string) {
 		}
 	}
 	set(&c.Embed.Provider, "CODE_INDEX_EMBED_PROVIDER")
+	set(&c.Summarize.Provider, "CODE_INDEX_SUMMARIZE_PROVIDER")
+	// CODE_INDEX_OLLAMA is one address for both sections while their provider is ollama
+	// (or unset, which resolves to ollama); the specific *_BASE_URL variables below win.
+	if v := getenv("CODE_INDEX_OLLAMA"); v != "" {
+		if c.Embed.Provider == "" || c.Embed.Provider == provider.Ollama {
+			c.Embed.BaseURL = v
+		}
+		if c.Summarize.Provider == "" || c.Summarize.Provider == provider.Ollama {
+			c.Summarize.BaseURL = v
+		}
+	}
 	set(&c.Embed.Model, "CODE_INDEX_EMBED_MODEL")
 	set(&c.Embed.BaseURL, "CODE_INDEX_EMBED_BASE_URL")
-	set(&c.Summarize.Provider, "CODE_INDEX_SUMMARIZE_PROVIDER")
 	set(&c.Summarize.Model, "CODE_INDEX_SUMMARIZE_MODEL")
 	set(&c.Summarize.BaseURL, "CODE_INDEX_SUMMARIZE_BASE_URL")
 	set(&c.Index.Auto, "CODE_INDEX_AUTO")
