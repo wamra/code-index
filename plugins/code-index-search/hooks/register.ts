@@ -48,6 +48,150 @@ export function globName(pattern: unknown): string | undefined {
   return base.length <= 80 && new RegExp(`^${IDENT}$`).test(core) && !core.endsWith('_') ? core : undefined
 }
 
+// ---- Bash searches ----------------------------------------------------------------------------------------------------
+// Builds of Claude Code without Grep and Glob search through Bash, so a command line that is one identifier search gets the
+// same hint. The parse is deliberately narrow: when anything is unclear (command substitution, a backslash outside quotes, an
+// unknown flag, a pattern file, two patterns, a regex) there is no hint.
+const OPS = new Set(['|', '||', '&&', ';', '&', '>', '>>', '<', '\n', '(', ')'])
+
+// Words and operators of a command line, or undefined for anything not worth guessing at.
+export function shellWords(cmd: string): { w: string; op: boolean }[] | undefined {
+  if (cmd.includes('`') || cmd.includes('$(') || cmd.includes('${') || cmd.length > 2000) return undefined
+  const out: { w: string; op: boolean }[] = []
+  let cur = ''
+  let has = false
+  const flush = () => {
+    if (has) out.push({ w: cur, op: false })
+    cur = ''
+    has = false
+  }
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i] as string
+    if (c === "'") {
+      const j = cmd.indexOf("'", i + 1)
+      if (j < 0) return undefined
+      cur += cmd.slice(i + 1, j)
+      has = true
+      i = j
+    } else if (c === '"') {
+      i++
+      while (i < cmd.length && cmd[i] !== '"') {
+        if (cmd[i] === '\\' && '"\\$`'.includes(cmd[i + 1] ?? 'x')) return undefined
+        cur += cmd[i]
+        i++
+      }
+      if (i >= cmd.length) return undefined
+      has = true
+    } else if (c === '\\') {
+      return undefined
+    } else if (c === ' ' || c === '\t') {
+      flush()
+    } else if ('|&;<>()\n'.includes(c)) {
+      flush()
+      const two = cmd.slice(i, i + 2)
+      const op = two === '||' || two === '&&' || two === '>>' ? two : c
+      out.push({ w: op, op: true })
+      i += op.length - 1
+    } else {
+      cur += c
+      has = true
+    }
+  }
+  flush()
+  return out
+}
+
+const NO_VALUE_SHORT = new Set('rRnNiIwlLcHhsvEFPoaqzuUSVxZ'.split(''))
+const NO_VALUE_LONG = new Set([
+  'recursive', 'line-number', 'ignore-case', 'word-regexp', 'files-with-matches', 'files-without-match', 'count', 'no-filename', 'with-filename',
+  'fixed-strings', 'extended-regexp', 'perl-regexp', 'smart-case', 'case-sensitive', 'hidden', 'no-ignore', 'no-heading', 'heading', 'color=never',
+  'no-index', 'cached', 'untracked', 'column', 'no-messages', 'binary', 'text', 'invert-match', 'only-matching', 'quiet', 'null', 'exclude-standard',
+  'no-line-number', 'follow', 'no-color', 'color', 'literal', 'pcre2', 'multiline', 'ignore-case',
+])
+const VALUE_SHORT: Record<string, string> = { grep: 'ABCmdD', rg: 'ABCmgtTjdM', ag: 'ABCmGp', ack: 'ABCmG', git: 'ABCm' }
+const VALUE_LONG = new Set([
+  'after-context', 'before-context', 'context', 'max-count', 'include', 'exclude', 'exclude-dir', 'glob', 'iglob', 'type', 'type-not', 'max-depth',
+  'depth', 'threads', 'max-columns', 'color', 'ignore', 'ignore-dir', 'colors',
+])
+
+// The identifier a grep-like command searches for, or undefined. words is the segment's words after the program name.
+function grepLikePattern(tool: string, words: string[]): string | undefined {
+  const vs = VALUE_SHORT[tool] ?? ''
+  let pattern: string | undefined
+  const rest: string[] = []
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i] as string
+    if (w === '--') {
+      rest.push(...words.slice(i + 1))
+      break
+    }
+    if (w.startsWith('--')) {
+      const [name, val] = [w.slice(2).split('=')[0] as string, w.includes('=')]
+      if (name === 'file' || name === 'files' || name === 'pre' || name === 'files-from') return undefined
+      if (name === 'regexp') {
+        if (pattern !== undefined) return undefined
+        pattern = val ? w.slice(w.indexOf('=') + 1) : words[++i]
+        if (pattern === undefined) return undefined
+      } else if (VALUE_LONG.has(name)) {
+        if (!val) i++
+      } else if (!NO_VALUE_LONG.has(name)) return undefined
+    } else if (w.startsWith('-') && w.length > 1) {
+      for (let k = 1; k < w.length; k++) {
+        const ch = w[k] as string
+        if (ch === 'f') return undefined
+        if (ch === 'e') {
+          if (pattern !== undefined) return undefined
+          pattern = k + 1 < w.length ? w.slice(k + 1) : words[++i]
+          if (pattern === undefined) return undefined
+          break
+        }
+        if (vs.includes(ch)) {
+          if (k + 1 >= w.length) i++
+          break
+        }
+        if (!NO_VALUE_SHORT.has(ch) && !/\d/.test(ch)) return undefined
+      }
+    } else rest.push(w)
+  }
+  if (pattern === undefined) pattern = rest.shift()
+  return pattern === undefined || pattern.includes('$') ? undefined : grepName(pattern)
+}
+
+// find ... -name PATTERN: exactly one -name or -iname, a file name made of one identifier.
+function findName(words: string[]): string | undefined {
+  const at = words.flatMap((w, i) => (w === '-name' || w === '-iname' ? [i] : []))
+  if (at.length !== 1) return undefined
+  const p = words[(at[0] as number) + 1]
+  return p === undefined || p.includes('$') || p.includes('/') ? undefined : globName(p)
+}
+
+// What a Bash command line searches for: its first command, or the first after `cd X &&`, when that is grep, rg, ag, ack,
+// git grep or find -name with one identifier. Pipes after it are fine.
+export function bashSearch(cmd: unknown): { kind: 'grep' | 'glob'; name: string } | undefined {
+  if (typeof cmd !== 'string') return undefined
+  const toks = shellWords(cmd)
+  if (!toks) return undefined
+  let i = 0
+  for (;;) {
+    let j = i
+    while (j < toks.length && !(toks[j] as { op: boolean }).op) j++
+    const seg = toks.slice(i, j).map((t) => t.w)
+    if (seg.length === 2 && seg[0] === 'cd' && toks[j]?.w === '&&') {
+      i = j + 1
+      continue
+    }
+    const prog = seg[0]?.split('/').pop()
+    if (prog === 'find') {
+      const n = findName(seg.slice(1))
+      return n ? { kind: 'glob', name: n } : undefined
+    }
+    const tool = prog === 'git' ? (seg[1] === 'grep' ? 'git' : undefined) : prog === 'grep' || prog === 'rg' || prog === 'ag' || prog === 'ack' ? prog : undefined
+    if (!tool) return undefined
+    const n = grepLikePattern(tool, seg.slice(tool === 'git' ? 2 : 1))
+    return n ? { kind: 'grep', name: n } : undefined
+  }
+}
+
 export const grepNudge = (name: string) =>
   `[code-index hint: this repo is indexed. For where "${name}" is defined or who calls it, ${SEARCH} and ${CALLERS} answer from the index; Grep stays right for raw text.]`
 export const globNudge = (name: string) =>
@@ -377,7 +521,7 @@ async function nudgeCall(
   $: EngineInterface,
   e: unknown,
   next: (e: never) => Promise<unknown>,
-  kind: 'grep' | 'glob',
+  kind: 'grep' | 'glob' | 'bash',
   sess: Session,
   bin: string,
   autoIndex: boolean,
@@ -387,12 +531,13 @@ async function nudgeCall(
   const r = (await next(e as never)) as { deny?: string; isError?: boolean; context?: readonly string[] }
   try {
     if (!enabled || sess.nudged >= cap || r.deny || r.isError) return r as never
-    const i = e as { pattern?: unknown; agentId?: string }
+    const i = e as { pattern?: unknown; command?: unknown; agentId?: string }
     if (i.agentId) return r as never
-    const name = kind === 'grep' ? grepName(i.pattern) : globName(i.pattern)
+    const found = kind === 'bash' ? bashSearch(i.command) : { kind, name: kind === 'grep' ? grepName(i.pattern) : globName(i.pattern) }
+    const name = found?.name
     if (!name || !(await probeOnce($, sess, bin, autoIndex)) || sess.nudged >= cap) return r as never
     sess.nudged++
-    return { ...r, context: [...(r.context ?? []), kind === 'grep' ? grepNudge(name) : globNudge(name)] } as never
+    return { ...r, context: [...(r.context ?? []), found?.kind === 'glob' ? globNudge(name) : grepNudge(name)] } as never
   } catch {
     return r as never
   }
@@ -627,6 +772,7 @@ export const register: Register = (on, options) => {
   // The nudge: see nudgeCall.
   on('tool.call', { tool: 'Grep' }, async ($, e, next) => nudgeCall($, e, next as never, 'grep', sess, bin, autoIndex, nudge, nudgeCap)).catch(($, e, next) => next(e))
   on('tool.call', { tool: 'Glob' }, async ($, e, next) => nudgeCall($, e, next as never, 'glob', sess, bin, autoIndex, nudge, nudgeCap)).catch(($, e, next) => next(e))
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => nudgeCall($, e, next as never, 'bash', sess, bin, autoIndex, nudge, nudgeCap)).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: CALLERS }, async ($, e) => graph($, bin, 'callers', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: CALLEES }, async ($, e) => graph($, bin, 'callees', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
