@@ -23,6 +23,7 @@ func cmdInstallHooks(args []string, out, errw io.Writer) int {
 	binary := fs.String("binary", "", "binary the hooks run (default: this executable)")
 	dry := fs.Bool("dry-run", false, "print the diff and change nothing")
 	uninstall := fs.Bool("uninstall", false, "remove the code-index hooks (and nothing else)")
+	force := fs.Bool("force", false, "write the hooks even though the code-index-search plugin is enabled and runs the index itself (every trigger would then start two runs)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil || len(pos) != 0 {
 		return 2
@@ -36,6 +37,9 @@ func cmdInstallHooks(args []string, out, errw io.Writer) int {
 	if *uninstall {
 		after, changed, err = hooks.RenderUninstall(path)
 	} else {
+		if on, auto := modAutoState(pluginSettingsFiles(path)...); on && auto && !*force {
+			return fail(errw, "install-hooks: the %s plugin is enabled and already starts the index runs (session start, after edits); these hooks would start every run twice. Manage the plugin with /plugin (or `claude plugin update|disable|uninstall %s@<marketplace>`). Use --force to write the hooks anyway, or turn the plugin option auto_index off first", modPluginName, modPluginName)
+		}
 		var bin string
 		if bin, err = modBinary(*binary); err != nil {
 			return fail(errw, "install-hooks: %v", err)

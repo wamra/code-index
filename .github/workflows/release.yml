@@ -1,7 +1,8 @@
 name: release
 
 # Publishes the release archives for a version tag: git tag v0.5.0 && git push origin v0.5.0.
-# The plugin branch is built by ci.yml on every push to main and is not part of this workflow.
+# It then builds the plugin tree and force-pushes it as the orphan "plugin" branch (the marketplace users
+# install from). The plugin pins no version, so that push is what updates users: only a tag does it.
 on:
   push:
     tags: ['v*']
@@ -53,3 +54,28 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/checksums.txt \
             --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+
+  # The installable plugin: launcher plus the six binaries, its own marketplace ("code-index-plugin"),
+  # no pinned version, one orphan commit. The branch commit is the plugin version, so this push is the
+  # update users get from `claude plugin update`.
+  plugin:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: scripts/build-plugin.sh "$RUNNER_TEMP/plugin" "$GITHUB_REF_NAME"
+      - run: scripts/check-plugin.sh "$RUNNER_TEMP/plugin" "$GITHUB_REF_NAME"
+      - name: Push the plugin branch
+        working-directory: ${{ runner.temp }}/plugin
+        run: |
+          git init -q -b plugin
+          git config user.name "wamra"
+          git config user.email "wamra@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Plugin build of $GITHUB_REF_NAME"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" plugin

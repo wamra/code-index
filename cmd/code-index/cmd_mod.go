@@ -62,16 +62,7 @@ func dirIsEmpty(dir string) bool {
 }
 
 // modFiles lists the embedded files (slash paths).
-func modFiles() []string {
-	var files []string
-	fs.WalkDir(codeindex.Mod, ".", func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			files = append(files, p)
-		}
-		return nil
-	})
-	return files
-}
+func modFiles() []string { return codeindex.ModFiles() }
 
 // writeMod writes the embedded marketplace to dir: into a sibling temp
 // directory first, then swapped in by renames, so an older copy is replaced as
@@ -91,7 +82,7 @@ func writeMod(dir string) error {
 	os.RemoveAll(tmp)
 	os.RemoveAll(old)
 	for _, p := range modFiles() {
-		b, _ := codeindex.Mod.ReadFile(p)
+		b, _ := codeindex.ModFile(p)
 		dst := filepath.Join(tmp, filepath.FromSlash(p))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			os.RemoveAll(tmp)
@@ -280,7 +271,7 @@ func (c claudeRunner) pluginOptions(id string) (inputs map[string]string, set ma
 func modDirMatches(dir string) bool {
 	want := map[string]bool{}
 	for _, p := range modFiles() {
-		b, _ := codeindex.Mod.ReadFile(p)
+		b, _ := codeindex.ModFile(p)
 		got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(p)))
 		if err != nil || !bytes.Equal(got, b) {
 			return false

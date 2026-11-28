@@ -673,3 +673,32 @@ func splitLines(b []byte) []string {
 	}
 	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
 }
+
+// PluginPrefix starts the key of the code-index plugin in enabledPlugins
+// ("code-index-search@<marketplace>").
+const PluginPrefix = "code-index-search@"
+
+// PluginEnabled reports whether any of the settings files enables the code-index
+// plugin. The plugin starts the same automatic index runs, so with it enabled
+// the command hooks must not also be written to settings.json. Files that are
+// missing or not valid JSON count as not enabling it.
+func PluginEnabled(settingsPaths ...string) bool {
+	for _, sp := range settingsPaths {
+		b, err := os.ReadFile(sp)
+		if err != nil {
+			continue
+		}
+		var root struct {
+			Enabled map[string]any `json:"enabledPlugins"`
+		}
+		if json.Unmarshal(b, &root) != nil {
+			continue
+		}
+		for k, v := range root.Enabled {
+			if on, _ := v.(bool); on && strings.HasPrefix(k, PluginPrefix) {
+				return true
+			}
+		}
+	}
+	return false
+}

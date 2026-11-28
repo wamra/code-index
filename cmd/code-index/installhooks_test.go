@@ -189,7 +189,7 @@ func TestDoctorReportsWhichAutomationIsActive(t *testing.T) {
 	delete(m, "pluginConfigs")
 	b, _ = json.Marshal(m)
 	os.WriteFile(settings, b, 0o644)
-	if l := line(doctor()); !strings.HasPrefix(l, "ok") || !strings.Contains(l, "triggered by the code-index-search mod") {
+	if l := line(doctor()); !strings.HasPrefix(l, "ok") || !strings.Contains(l, "provided by the code-index-search plugin") {
 		t.Errorf("mod only: %q", l)
 	}
 	// auto off
@@ -199,5 +199,76 @@ func TestDoctorReportsWhichAutomationIsActive(t *testing.T) {
 	}
 	if out := doctor(); !strings.Contains(out, "auto-index run") {
 		t.Errorf("no run line:\n%s", out)
+	}
+}
+
+// With the plugin enabled (it starts the index runs itself) install-hooks refuses to
+// add a second trigger; --force writes it anyway and doctor then warns about both.
+// A plugin whose auto_index option is off is not a second trigger.
+func TestInstallHooksRefusesWhenThePluginIsEnabled(t *testing.T) {
+	e := setupOpts(t, "", "")
+	mustOK(t, "index", e.root, "--quiet")
+	settings := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "settings.json")
+	on := `{"enabledPlugins":{"code-index-search@code-index-plugin":true}}` + "\n"
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, []byte(on), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errw := cli(t, "install-hooks", "--binary", "/b/code-index")
+	if code == 0 || !strings.Contains(errw, "plugin is enabled") || !strings.Contains(errw, "--force") {
+		t.Fatalf("want a refusal, got %d %q %q", code, out, errw)
+	}
+	if got := readFileT(t, settings); got != on {
+		t.Fatalf("settings changed despite the refusal: %s", got)
+	}
+	// a dry run is refused too: it would print a plan that must not be applied
+	if code, _, _ := cli(t, "install-hooks", "--binary", "/b/code-index", "--dry-run"); code == 0 {
+		t.Error("--dry-run was not refused")
+	}
+	// doctor with the plugin only
+	_, doc, _ := cli(t, "doctor")
+	if !strings.Contains(doc, "provided by the code-index-search plugin") {
+		t.Errorf("doctor, plugin only:\n%s", doc)
+	}
+	// uninstall is never refused
+	mustOK(t, "install-hooks", "--uninstall")
+	mustOK(t, "install-hooks", "--binary", "/b/code-index", "--force")
+	if !strings.Contains(readFileT(t, settings), "index --hook --stdin-hook") {
+		t.Fatal("--force did not write the hooks")
+	}
+	_, doc, _ = cli(t, "doctor")
+	if !strings.Contains(doc, "BOTH") {
+		t.Errorf("doctor did not warn about both:\n%s", doc)
+	}
+	// the plugin's own runs turned off: the hooks are the only trigger, no --force needed
+	mustOK(t, "install-hooks", "--uninstall")
+	off := `{"enabledPlugins":{"code-index-search@code-index-plugin":true},"pluginConfigs":{"code-index-search@code-index-plugin":{"options":{"auto_index":false}}}}` + "\n"
+	os.WriteFile(settings, []byte(off), 0o644)
+	mustOK(t, "install-hooks", "--binary", "/b/code-index")
+}
+
+// The plugin can be enabled in the project or local settings of the working directory.
+func TestPluginDetectionReadsUserProjectAndLocalSettings(t *testing.T) {
+	dir := t.TempDir()
+	user := filepath.Join(dir, "user.json")
+	os.WriteFile(user, []byte(`{}`), 0o644)
+	t.Chdir(dir)
+	files := pluginSettingsFiles(user)
+	if len(files) != 3 || files[0] != user || filepath.Base(files[1]) != "settings.json" || filepath.Base(files[2]) != "settings.local.json" {
+		t.Fatalf("files: %v", files)
+	}
+	if on, _ := modAutoState(files...); on {
+		t.Fatal("enabled with no settings")
+	}
+	os.MkdirAll(filepath.Join(dir, ".claude"), 0o755)
+	os.WriteFile(files[2], []byte(`{"enabledPlugins":{"code-index-search@x":true}}`), 0o644)
+	if on, auto := modAutoState(files...); !on || !auto {
+		t.Fatalf("local settings not read: %v %v", on, auto)
+	}
+	os.WriteFile(files[1], []byte(`{"pluginConfigs":{"code-index-search@x":{"options":{"auto_index":false}}}}`), 0o644)
+	if on, auto := modAutoState(files...); !on || auto {
+		t.Fatalf("auto_index off in project settings not read: %v %v", on, auto)
 	}
 }

@@ -21,6 +21,54 @@ and chunks. Hooks and an LSP proxy are planned.
 
 ## Install
 
+Use **one** route, not both: the plugin, or the no-plugin route below. The plugin and the
+`settings.json` hooks are not deduplicated by Claude Code, so both together start every index run twice
+(`install-hooks` refuses while the plugin is enabled, and `code-index doctor` warns when both are present).
+
+### 1. The Claude Code plugin (recommended)
+
+The plugin carries everything: the model tools, `/code`, the `code-search` skill, the `code-navigator`
+agent, the automatic first index and refresh, and the `code-index` binary for macOS, Linux and Windows.
+In Claude Code:
+
+```
+/plugin marketplace add wamra/code-index#plugin
+/plugin install code-index-search@code-index-plugin
+```
+
+or from a terminal: `claude plugin marketplace add wamra/code-index#plugin`, then
+`claude plugin install code-index-search@code-index-plugin`. Restart Claude Code. There is nothing else
+to run: no `config init`, no first `index`, no option to set.
+
+| | command |
+| --- | --- |
+| update | `claude plugin marketplace update code-index-plugin`, then `claude plugin update code-index-search@code-index-plugin` |
+| disable / enable | `claude plugin disable code-index-search@code-index-plugin` / `claude plugin enable ...` |
+| uninstall | `claude plugin uninstall code-index-search@code-index-plugin` |
+
+- The repository is private: the machine needs git access to it (`gh auth login && gh auth setup-git`,
+  or SSH). Never paste a token into a chat.
+- `main` carries no marketplace, so it cannot be installed without the binaries; only the `plugin`
+  branch installs. That branch is rebuilt for each release tag and pins no version, so each release is
+  an update. Auto-update is off by default for third-party marketplaces; turn it on under `/plugin`,
+  Marketplaces, or run the two update commands.
+- The plugin's `bin/` is on the PATH of Claude's Bash tool while the plugin is enabled, not on your own
+  shell's PATH. For `code-index` in your terminal, see route 2.
+- Your indexes (`<repo>/.index/`) and `~/.config/code-index/config.json` live outside the plugin, so
+  updating or uninstalling it never touches them.
+
+### 2. The terminal binary (optional, alongside the plugin)
+
+`scripts/install.sh` (below) puts `code-index` on your PATH. With the plugin enabled it adds nothing to
+Claude Code: `code-index setup` reports the plugin as in use and installs no second copy.
+
+### 3. Without the plugin
+
+`scripts/install.sh --no-mod`, then `code-index install-hooks` (the `settings.json` hooks that refresh
+the index) and `code-index install-skill`. Offline or without access to the `plugin` branch,
+`scripts/install.sh` alone writes a local copy of the plugin from the binary (`install-mod`); it still
+counts as the plugin, so do not add `install-hooks` to it.
+
 Building from source needs Go 1.27.4 or newer. Semantic search needs Ollama
 with `embeddinggemma`, or another provider (see Configure). Without one, search
 falls back to names and full text.
@@ -99,25 +147,13 @@ scripts run it through `code-index setup`, which skips it when the GitHub plugin
 
 The binary is self-contained (no CGO).
 
-**Claude Code plugin with the binaries bundled (the one-command install):** CI builds
-the `plugin` branch from every push to `main`: the `code-index-search` plugin plus the
+**What the plugin branch is:** the release workflow builds
+the `plugin` branch for every version tag: the `code-index-search` plugin plus the
 `code-index` binary for macOS, Linux and Windows (amd64, arm64), and a launcher that
 runs the bundled binary and falls back to `code-index` on PATH. The branch is also a
-marketplace named `code-index-plugin`. One command adds it and installs the plugin:
-
-```
-claude plugin install code-index-search --marketplace <owner>/<repo>#plugin
-```
-
-(or `claude plugin marketplace add <owner>/<repo>#plugin`, then
-`claude plugin install code-index-search@code-index-plugin`). The repository is
-`wamra/code-index` today. The plugin cannot
-read the repository unless the machine has git access to it: the repo is private, so
-`git clone` over SSH or an HTTPS credential (`gh auth login && gh auth setup-git`) must
-already work. Without the `#plugin` ref you get the folder plugin from `main`, which has no
-binaries and needs `code-index` on PATH. Use it, as
-`code-index-search@code-index` from `marketplace add <owner>/<repo>`, when developing the mod.
-The plugin and `code-index install-mod` are two installs of the same mod: use one.
+marketplace named `code-index-plugin`. Route 1 above installs it. To develop the mod itself, run it from the folder:
+`claude --plugin-dir plugins/code-index-search`. The plugin and `code-index install-mod` are two
+installs of the same mod: use one.
 
 Restart Claude Code and that is all: there is no `config init`, no first `index`, no
 `install-skill` and no option to set. (`claude plugin install` prints "3 userConfig options not yet set": `claude` prints that for
@@ -161,7 +197,7 @@ Access: every path below needs read access to the repository (private today): gi
 credentials for the plugin and a source checkout, `gh` or a browser login for release assets.
 
 **Plugin.** The built plugin pins no version: its version is the commit of the `plugin`
-branch, so each push to `main` is an update. Refresh the marketplace, then update:
+branch, which is rebuilt for each release tag, so each release is an update. Refresh the marketplace, then update:
 
 ```
 claude plugin marketplace update code-index-plugin
@@ -517,7 +553,7 @@ code-index config [init [--force]]
 code-index setup [--no-mod] [--no-skill] [--write-config] [--dry-run] [--binary PATH]
 code-index install-skill [--dir SKILLS_DIR]
 code-index install-mod [--dir DIR] [--binary PATH] [--dry-run] [--uninstall]
-code-index install-hooks [--settings PATH] [--binary PATH] [--dry-run] [--uninstall]
+code-index install-hooks [--settings PATH] [--binary PATH] [--dry-run] [--uninstall] [--force]
 code-index version
 ```
 

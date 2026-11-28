@@ -1,6 +1,5 @@
 {
   "name": "code-index-search",
-  "version": "0.6.0",
   "description": "Search and read a repo's code index through the code-index binary: ten model tools (search, show, chunks, summarize, callers, callees, impact, path, status, reindex), automatic first index and refresh at session start and after edits, a /code command, the code-search skill and the code-navigator agent.",
   "userConfig": {
     "binary": {

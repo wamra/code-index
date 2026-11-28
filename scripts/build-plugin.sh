@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Stage the installable plugin tree, with the six binaries inside, into OUT.
-# CI force-pushes OUT as the orphan "plugin" branch. The tree is both the marketplace
+# The release workflow force-pushes OUT as the orphan "plugin" branch. The tree is both the marketplace
 # ("code-index-plugin", one entry with source "./") and the plugin, so
-# `claude plugin marketplace add <owner>/<repo>#plugin` installs the build with its binaries.
+# `claude plugin marketplace add <owner>/<repo>#plugin` installs the build with its binaries. main carries no
+# marketplace manifest, so it cannot be installed without them.
 # VERSION is stamped into the binaries (`code-index version`). The built plugin.json and the
 # marketplace entry carry NO "version": Claude Code then uses the commit SHA of the plugin
 # branch as the plugin version, so every new build reaches `claude plugin update`.

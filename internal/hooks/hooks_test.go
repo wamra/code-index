@@ -216,3 +216,27 @@ func TestOneLineFileWithTrailingNewlineStaysOnOneLine(t *testing.T) {
 	}
 	parse(t, out)
 }
+
+func TestPluginEnabled(t *testing.T) {
+	dir := t.TempDir()
+	w := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	on := w("on.json", `{"enabledPlugins":{"code-index-search@code-index-plugin":true,"other@x":false}}`)
+	off := w("off.json", `{"enabledPlugins":{"code-index-search@code-index-plugin":false}}`)
+	other := w("other.json", `{"enabledPlugins":{"code-index-searcher@x":true,"code-index@x":true}}`)
+	odd := w("odd.json", `{"enabledPlugins":{"code-index-search@x":"yes"}}`)
+	bad := w("bad.json", `{`)
+	none := w("none.json", `{}`)
+	missing := filepath.Join(dir, "missing.json")
+	if !PluginEnabled(none, on) || !PluginEnabled(missing, bad, on) {
+		t.Fatal("enabled plugin not found")
+	}
+	if PluginEnabled(off, other, odd, bad, none, missing) || PluginEnabled() {
+		t.Fatal("a disabled or different plugin counted as enabled")
+	}
+}
