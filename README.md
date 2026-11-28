@@ -545,6 +545,9 @@ code-index show SYMBOL [--source] [--json]    qualified name, name or path:line
 code-index callers SYMBOL [--json]            who calls SYMBOL
 code-index callees SYMBOL [--json]            what SYMBOL calls (a file path: its top-level calls)
 code-index impact SYMBOL [--depth 3] [--json] transitive callers
+code-index impact --diff [REF] [--depth 3] [--limit N] [--json]   impact of the symbols a git diff changes
+code-index map [--limit 10] [--resolution 1.0] [--json]   subsystem map: communities and hubs of the call graph
+code-index map --report [FILE]                write the map as Markdown (default <root>/.index/MAP.md)
 code-index path FROM TO [--json]              shortest call path
 code-index stats [--brief]
 code-index vacuum                             checkpoint and VACUUM the database under the run locks
@@ -770,6 +773,72 @@ gave a reason.
 once); `path` prints the shortest chain of calls. `callees` accepts a file path
 for the calls made at the top level of that file. `stats` shows the edge counts
 by kind, source and confidence.
+
+### Impact of a change
+
+`code-index impact --diff [REF]` answers "what does this change break" from git. With
+no REF it reads the uncommitted work of the working tree against `HEAD` (staged and
+unstaged); `--diff REF` (or `--diff=REF`) compares REF with the working tree, so
+`--diff main` on a branch covers committed and uncommitted work. It runs
+`git diff -U0 --find-renames --relative` as a subprocess (an argument list, no
+shell; a REF must name a commit and cannot start with `-`), maps the changed line
+ranges to the indexed symbols, and runs the `impact` traversal (`--depth`, default 3)
+for each. A line belongs to the innermost symbol that contains it, so an edit inside
+a method names the method, not its class. `--limit N` lists at most N call sites per
+changed symbol (the count still shows them all). `impact SYMBOL` is unchanged;
+a SYMBOL together with `--diff` is an error (a bare word after `--diff` is read as
+the REF and rejected when it is not a revision).
+
+```
+$ code-index impact --diff
+impact --diff HEAD: 1 changed file(s), 1 changed symbol(s), depth 3
+
+cycle.ps1  (modified)
+  function Gamma  cycle.ps1:7-9  (5 call site(s))
+    d1  cycle.ps1:5  Beta -> Gamma  [lsp candidate references]
+    ...
+
+affected files (1):
+  cycle.ps1  (5 call site(s), changed)
+```
+
+Changed symbols are grouped by file, then the de-duplicated affected files close the
+output. A file deleted by the diff lists its symbols as `[removed]` (found under its old
+path while the index still has it, with the callers that now break); a rename is
+followed to the new path. `--json` prints the same structure (`base`, `depth`, `files[]`
+with `symbols[]` and their `edges`, and `affected_files[]`). Exit status: 0 when the
+diff was read (a note on stderr says when there are no changes, or no changed
+indexed symbol), 1 for `git is not on PATH`, `not a git repository`, a REF that is not a
+revision or any other failure, 2 for a usage error. Limits: the index reflects the
+working tree as of its last run. A changed file whose size or modification time
+differs from what the index recorded is flagged ("changed after it was indexed") and
+matched against both the old and the new line ranges; run `code-index sweep` first
+for exact results. A function deleted from a file that was already re-indexed is no
+longer in the index, so it cannot be named. Untracked files are not part of `git diff`
+and are not read; lines outside any symbol (top-level code) are flagged, not analysed.
+
+### Subsystem map
+
+`code-index map` orients you in a repo from the call graph alone, without a model. It
+clusters the symbols with Louvain modularity optimisation (`internal/community`,
+deterministic: the same index gives the same map) over the undirected graph of
+caller/callee pairs (one pair counts once, however many call sites). `--resolution F`
+(default 1.0, F > 0) tunes the granularity: larger gives more and smaller communities.
+Symbols of code kinds (functions, methods, classes and the like) that no call edge
+touches are not forced into singleton clusters; they are grouped by directory
+(`D1`, `D2`, ...).
+
+For each community (`C1`, `C2`, largest first) the output gives a label made of the
+dominant directory and the most central symbol (most links inside the community),
+its size, the files it spans, its top symbols by degree (`in` = distinct callers,
+`out` = distinct callees) and its strongest links to other communities (pairs
+calling out of and into it). A final list shows the hubs, the most connected symbols
+overall. `--limit N` (default 10, 0 = all) caps the communities, directory groups and
+hubs listed. `--json` prints the same data (`communities`, `directory_groups`, `hubs` and
+totals). `map --report [FILE]` writes a Markdown report instead and prints its
+absolute path; the default `<root>/.index/MAP.md` is inside the index directory,
+which git already ignores. Edges of every confidence count, including `candidate`
+ones from reference-based servers, so a noisy extractor gives a noisier map.
 
 ## Tests
 
