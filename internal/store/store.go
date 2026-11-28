@@ -123,6 +123,10 @@ func Open(path string) (*Store, error) {
 // schema. schema.sql only creates missing tables, so a column added to an
 // existing table is added here, when PRAGMA table_info does not list it.
 func migrate(db *sql.DB) error {
+	hadProvenance, err := hasColumn(db, "edges", "provenance")
+	if err != nil {
+		return err
+	}
 	for _, c := range [][3]string{
 		{"edges", "reason", "TEXT"},
 		{"edges", "provenance", "TEXT NOT NULL DEFAULT 'unknown'"},
@@ -133,10 +137,25 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if !hadProvenance {
+		// Edges written before provenance existed: the indexer marks every edge a language
+		// server found as exact, so the same holds for the ones already stored. The rest stay
+		// unknown until their language is indexed again. Runs once, when the column is added.
+		if _, err := db.Exec(`UPDATE edges SET provenance = 'exact' WHERE provenance = 'unknown' AND source IN ('lsp', 'lsp+ast')`); err != nil {
+			return err
+		}
+	}
 	if err := migrateSummaries(db); err != nil {
 		return err
 	}
 	return summaryIndexes(db)
+}
+
+// hasColumn reports whether the table has the column.
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	var n int
+	err := db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&n)
+	return n > 0, err
 }
 
 // addColumn runs ALTER TABLE ... ADD COLUMN unless the table already has the column.

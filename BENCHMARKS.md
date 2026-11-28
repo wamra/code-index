@@ -126,6 +126,24 @@ Bytes and tokens are the output the assistant would have to read: grep output pl
 
 The index's total over all 31 questions is 27,289 bytes in every variant. Even the most generous variant for grep (its first command alone, no reads) is 6.7 times the index's total (182,958 against 27,289) and the index needs fewer calls (32 against 42).
 
+
+### Re-run with edge provenance in the output
+
+The tables above were measured with a binary built from `aa5b295`, before `callers`, `impact` and
+`path` printed a provenance tag on every edge. The same corpus (`e5d7e6c`), questions and strategy
+were re-run with a binary built from `8f38ca1`, embedder off:
+
+| kind | index total bytes before | index total bytes after | recall | precision |
+| --- | --- | --- | --- | --- |
+| definition | 4,643 | 4,643 | 100% | 68% |
+| callers | 6,290 | 6,866 | 100% | 97% |
+| impact | 5,621 | 6,117 | 100% | 100% |
+| concept | 10,735 | 10,735 | 35% | 8% |
+| all | 27,289 | 28,361 | | |
+
+The tag adds about 4% to the index's output. Recall and precision are unchanged, and the grep
+strategy is unaffected (378,940 bytes), so the ratio moves from 13.9 to 13.4.
+
 ## An honest reading
 
 **Where the index wins.**

@@ -319,8 +319,15 @@ func TestOpenAddsEdgeProvenanceToOldDatabase(t *testing.T) {
 			t.Fatalf("open %d: %v", i, err)
 		}
 		var unknown, total int
-		if err := st.DB().QueryRow(`SELECT count(*), COALESCE(SUM(provenance='unknown'), 0) FROM edges`).Scan(&total, &unknown); err != nil || total != 2 || unknown != 2 {
+		if err := st.DB().QueryRow(`SELECT count(*), COALESCE(SUM(provenance='unknown'), 0) FROM edges`).Scan(&total, &unknown); err != nil || total != 2 || unknown != 1 {
 			t.Fatalf("open %d: %d edges, %d unknown, err=%v", i, total, unknown, err)
+		}
+		// the language-server edge is exact from the first open; the extractor edge waits for a re-index
+		var lsp, ast string
+		st.DB().QueryRow(`SELECT provenance FROM edges WHERE source='lsp'`).Scan(&lsp)
+		st.DB().QueryRow(`SELECT provenance FROM edges WHERE source='ast'`).Scan(&ast)
+		if lsp != ProvExact || ast != ProvUnknown {
+			t.Fatalf("open %d: lsp edge %q, ast edge %q", i, lsp, ast)
 		}
 		if _, err := st.DB().Exec(`INSERT INTO edges(kind, file_id, line, col, source, confidence) VALUES ('calls', 1, 5, 0, 'lsp', 'exact')`); err != nil {
 			t.Fatalf("open %d: an insert that names no provenance: %v", i, err)

@@ -66,7 +66,7 @@ func ModFile(p string) ([]byte, error) {
 		"plugins": []any{map[string]any{
 			"name":        PluginName,
 			"source":      LocalPluginSource,
-			"description": "Search, show, chunks, summarize, callers, callees, impact, path, status and reindex tools for the model over a repo's code index, automatic first index and refresh, a /code command, the code-search skill and the code-navigator agent.",
+			"description": "Search, show, chunks, summarize, callers, callees, impact, path, map, status and reindex tools for the model over a repo's code index, automatic first index and refresh, a /code command, the code-search skill and the code-navigator agent.",
 		}},
 	}
 	out, err := json.MarshalIndent(m, "", "  ")

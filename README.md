@@ -864,10 +864,11 @@ destination was found.
   PowerShell AST call), a call through an alias, an `alias_of` edge, a `dynamic` call,
   a call the extractor marked `candidate`, a relative dot-source path or a bare module
   name. When the code cannot tell, it says `inferred`.
-- `unknown`: an edge written before provenance existed. It shows as `[unknown]`, ranks
-  below `inferred`, and is rewritten with a real value when a file of its language is
-  indexed again (a changed file or `index --force`); adding the column forces no
-  re-index.
+- `unknown`: an edge an exec extractor wrote before provenance existed. It shows as
+  `[unknown]`, ranks below `inferred`, and is rewritten with a real value when a file of
+  its language is indexed again (a changed file or `index --force`); adding the column
+  forces no re-index. Edges a language server wrote before then are marked `exact` when
+  the column is added, the same value a new index gives them.
 
 When a server and an exec extractor report the same call site, the merged row is `exact` if
 either is. An exec extractor can state its own provenance with the optional record key
