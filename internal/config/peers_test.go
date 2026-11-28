@@ -194,3 +194,34 @@ func TestEffectiveShowsPeers(t *testing.T) {
 		t.Errorf("no peers must print an empty list:\n%s", empty)
 	}
 }
+
+func TestPathsMergeKeyByKey(t *testing.T) {
+	root, a := t.TempDir(), t.TempDir()
+	cp := peerSetup(t, root, map[string]any{
+		"paths": map[string]any{"db": "{root}/central.db"},
+		"repos": map[string]any{root: map[string]any{"paths": map[string]any{"peers": []string{a}}}},
+	}, "")
+	c, _, _, err := LoadLayered(cp, root, env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Paths.DB != "{root}/central.db" || !reflect.DeepEqual(c.Paths.Peers, []string{a}) {
+		t.Errorf("paths = %+v: peers in a repos entry must not reset the central db", c.Paths)
+	}
+}
+
+func TestUntrustedPeersOnlyPathsGiveNoDBNote(t *testing.T) {
+	root, evil := t.TempDir(), t.TempDir()
+	cp := peerSetup(t, root, map[string]any{"paths": map[string]any{"db": "{root}/central.db"}},
+		`{"paths":{"peers":[`+quoteJSON(evil)+`]}}`)
+	c, _, notes, err := LoadLayered(cp, root, env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Paths.Peers) != 0 || c.Paths.DB != "{root}/central.db" {
+		t.Errorf("paths = %+v", c.Paths)
+	}
+	if n := joined(notes); !strings.Contains(n, "ignored paths.peers") || strings.Contains(n, "paths.db") {
+		t.Errorf("notes = %q", n)
+	}
+}

@@ -359,8 +359,8 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
 - `paths.peers`: other repo roots whose indexes `search` may also read (default none). Each entry is
   an absolute path or starts with `~/`; a relative path is a configuration error. See
   [Searching several repos](#searching-several-repos). It is honoured from the central file and from
-  a `repos` entry, never from a repo's own file unless that repo is trusted. A layer that sets
-  `paths` without `peers` keeps the list of the layer below, and `"peers": []` clears it.
+  a `repos` entry, never from a repo's own file unless that repo is trusted. A layer that
+  leaves `peers` out keeps the list of the layer below, and `"peers": []` clears it.
   `CODE_INDEX_PEERS` replaces the list.
 - `search`: `default_k` (hits when `--k` is not given, default 10), `rrf_k` (the
   reciprocal-rank-fusion constant, 60), `candidate_multiplier` (3) and
@@ -412,8 +412,10 @@ places are read, each decoded as the same `config` shape:
 
 Merge order: built-in defaults, central top level, the matching `repos` entry,
 the repo's own file, environment. Each step merges section by section:
-`languages` per language key, `extractors` per extractor name, `paths`, `embed`,
-`summarize`, `search` and `index` replaced as whole sections when the file has them. Any of
+`languages` per language key, `extractors` per extractor name, `embed`,
+`summarize`, `search` and `index` replaced as whole sections when the file has them, and `paths`
+key by key (a layer that sets only `paths.peers` keeps the `paths.db` of the layer below, and one
+that sets only `paths.db` keeps its peers). Any of
 the three places may be missing: central-only, repo-file-only and both work.
 
 ```json

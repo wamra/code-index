@@ -41,8 +41,9 @@ type layer struct {
 // files of the same schema; any may be missing. The merge is section by section:
 // "languages" per language key, "extractors" per extractor name (an entry
 // replaces a built-in or earlier entry of the same name as a whole), "embed",
-// "summarize", "paths", "search" and "index" replaced as whole sections when the
-// layer has them.
+// "summarize", "search" and "index" replaced as whole sections when the layer has
+// them; "paths" key by key (a layer that sets only paths.peers keeps the db of
+// the layer below, and one that sets only paths.db keeps its peers).
 //
 // The repo's own file is untrusted unless the matching repos entry has
 // trust_repo_config true. An untrusted file keeps languages.<n>.extensions,
@@ -228,11 +229,14 @@ func autoRank(a string) int {
 // mergeInto applies l over c, recording sources.
 func (l layer) mergeInto(c *Config, src Sources) {
 	if l.sections["paths"] {
-		// the section replaces the earlier one, except that a layer that leaves
-		// peers out keeps the earlier list (a repos entry that only sets db does
-		// not drop the central peers); "peers": [] clears it
+		// key by key: a layer that leaves db or peers out keeps the earlier
+		// value (a repos entry that only sets peers keeps the central db, and one
+		// that only sets db keeps the central peers); "peers": [] clears the list
 		prev := c.Paths
 		c.Paths, src["paths"] = l.cfg.Paths, l.source
+		if c.Paths.DB == "" {
+			c.Paths.DB = prev.DB
+		}
 		if c.Paths.Peers == nil {
 			c.Paths.Peers = prev.Peers
 		}
@@ -345,6 +349,8 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 		// a bare file name can only land inside <root>/.index/; it is kept unless
 		// .index itself is a symlink (then it could land anywhere)
 		switch name := l.cfg.Paths.DB; {
+		case name == "" && l.cfg.Paths.Peers != nil:
+			// a paths section that only holds peers (dropped above): no db to drop
 		case !workspace.IsBareName(name) || workspace.CheckDBName(name) != nil:
 			drop("paths.db "+strconv.Quote(name), where)
 			out.sections["paths"], out.cfg.Paths = false, Paths{}
