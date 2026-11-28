@@ -124,6 +124,7 @@ func Open(path string) (*Store, error) {
 func migrate(db *sql.DB) error {
 	for _, c := range [][3]string{
 		{"edges", "reason", "TEXT"},
+		{"edges", "provenance", "TEXT NOT NULL DEFAULT 'unknown'"},
 		{"symbols", "summary_key", "TEXT"},
 		{"chunks", "summary_key", "TEXT"},
 	} {

@@ -287,3 +287,57 @@ func TestOpenAddsSummaryVectorsWithoutInvalidatingChunks(t *testing.T) {
 	}
 }
 
+// A database made before edge provenance (schema-v1.sql) gets edges.provenance on
+// Open with every existing edge marked unknown, nothing is dropped, and a second
+// Open changes nothing. A new edge that says nothing is unknown too.
+func TestOpenAddsEdgeProvenanceToOldDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.sqlite")
+	old, err := os.ReadFile("testdata/schema-v1.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", dsn(path, url.Values{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(old)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO files(id, path, lang, sha256) VALUES (1, 'a.sh', 'bash', 'x');
+		INSERT INTO edges(kind, file_id, line, col, source, confidence) VALUES ('calls', 1, 0, 0, 'lsp', 'exact'), ('calls', 1, 1, 0, 'ast', 'candidate')`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('edges') WHERE name='provenance'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the old schema must not have provenance (n=%d err=%v)", n, err)
+	}
+	db.Close()
+
+	for i := 0; i < 2; i++ {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		var unknown, total int
+		if err := st.DB().QueryRow(`SELECT count(*), COALESCE(SUM(provenance='unknown'), 0) FROM edges`).Scan(&total, &unknown); err != nil || total != 2 || unknown != 2 {
+			t.Fatalf("open %d: %d edges, %d unknown, err=%v", i, total, unknown, err)
+		}
+		if _, err := st.DB().Exec(`INSERT INTO edges(kind, file_id, line, col, source, confidence) VALUES ('calls', 1, 5, 0, 'lsp', 'exact')`); err != nil {
+			t.Fatalf("open %d: an insert that names no provenance: %v", i, err)
+		}
+		st.DB().Exec(`DELETE FROM edges WHERE line=5`)
+		st.Close()
+	}
+	st := open(t) // a new database has the column too, with the same default
+	if _, err := st.DB().Exec(`INSERT INTO files(id, path, lang, sha256) VALUES (1,'a.sh','bash','x');
+		INSERT INTO edges(kind, file_id, line, col, source, confidence) VALUES ('calls', 1, 0, 0, 'lsp', 'exact')`); err != nil {
+		t.Fatal(err)
+	}
+	var p string
+	if err := st.DB().QueryRow(`SELECT provenance FROM edges`).Scan(&p); err != nil || p != ProvUnknown {
+		t.Errorf("default provenance = %q err=%v", p, err)
+	}
+	if ProvenanceRank(ProvExact) <= ProvenanceRank(ProvInferred) || ProvenanceRank(ProvInferred) <= ProvenanceRank(ProvUnknown) || ProvenanceRank(ProvUnknown) <= ProvenanceRank("other") {
+		t.Error("ranks must order exact > inferred > unknown > anything else")
+	}
+}

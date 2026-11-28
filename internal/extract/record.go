@@ -57,6 +57,9 @@ type Record struct {
 	ToCol      int    `json:"toCol,omitempty"`
 	Resolution string `json:"resolution,omitempty"`
 	Reason     string `json:"reason,omitempty"`
+	// Provenance is optional: "exact" or "inferred", how the destination of the edge
+	// was found (see extractors/README.md 1.7). Any other value counts as absent.
+	Provenance string `json:"provenance,omitempty"`
 
 	// Symbol and func records.
 	Kind      string `json:"kind,omitempty"`    // lower-case LSP SymbolKind name

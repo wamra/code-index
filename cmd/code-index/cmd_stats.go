@@ -87,6 +87,7 @@ func cmdStats(args []string, out, errw io.Writer) int {
 	fmt.Fprintf(out, "  by kind:   %s\n", breakdown(ctx, db, `SELECT kind, count(*) FROM edges GROUP BY kind ORDER BY count(*) DESC, kind`))
 	fmt.Fprintf(out, "  by source: %s\n", breakdown(ctx, db, `SELECT source, count(*) FROM edges GROUP BY source ORDER BY count(*) DESC, source`))
 	fmt.Fprintf(out, "  by conf:   %s\n", breakdown(ctx, db, `SELECT confidence, count(*) FROM edges GROUP BY confidence ORDER BY count(*) DESC, confidence`))
+	fmt.Fprintf(out, "  by prov:   %s\n", breakdown(ctx, db, `SELECT provenance, count(*) FROM edges GROUP BY provenance ORDER BY count(*) DESC, provenance`))
 	fp := ""
 	if cfg, _, _, err := loadConfig(root); err == nil {
 		fp = summarize.Fingerprint(cfg.Summarize)

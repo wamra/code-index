@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS edges (
   line INTEGER, col INTEGER,
   source TEXT NOT NULL,           -- lsp | ast | lsp+ast
   confidence TEXT NOT NULL,       -- exact | alias | candidate | dynamic | unresolved
-  reason TEXT                     -- why the extractor chose this edge (direct, alias, call-hierarchy, ...); NULL when it said nothing
+  reason TEXT,                    -- why the extractor chose this edge (direct, alias, call-hierarchy, ...); NULL when it said nothing
+  provenance TEXT NOT NULL DEFAULT 'unknown'  -- exact | inferred | unknown (an edge written before provenance existed; rewritten when its language's edges are computed again)
 );
 CREATE INDEX IF NOT EXISTS edges_src ON edges(src_symbol_id);
 CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst_symbol_id);

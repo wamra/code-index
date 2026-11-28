@@ -547,10 +547,10 @@ code-index summarize [TARGET] [--kind function|chunk|all] [--limit N] [--force] 
 code-index chunks TARGET [--limit 20] [--json]   the indexed chunks of a symbol or file, with summaries
 code-index search QUERY [--mode auto|vector|fts|hybrid] [--kind K] [--lang L] [--path SUBSTR] [--k N] [--json]
 code-index show SYMBOL [--source] [--json]    qualified name, name or path:line
-code-index callers SYMBOL [--json]            who calls SYMBOL
-code-index callees SYMBOL [--json]            what SYMBOL calls (a file path: its top-level calls)
-code-index impact SYMBOL [--depth 3] [--json] transitive callers
-code-index path FROM TO [--json]              shortest call path
+code-index callers SYMBOL [--exact] [--json]   who calls SYMBOL
+code-index callees SYMBOL [--exact] [--json]   what SYMBOL calls (a file path: its top-level calls)
+code-index impact SYMBOL [--depth 3] [--exact] [--json]   transitive callers
+code-index path FROM TO [--exact] [--json]     shortest call path
 code-index stats [--brief]
 code-index vacuum                             checkpoint and VACUUM the database under the run locks
 code-index doctor
@@ -776,25 +776,53 @@ length of the run), not in memory.
 
 ```
 $ code-index callers Get-Widget
-lib.ps1:10  Invoke-Helper  [lsp+ast exact]
-main.ps1:3  main.ps1 (top level)  [lsp+ast exact]
-main.ps1:4  main.ps1 (top level) (via gw)  [ast alias]
+lib.ps1:10  Invoke-Helper  [lsp+ast exact] [exact]
+main.ps1:3  main.ps1 (top level)  [lsp+ast exact] [exact]
+main.ps1:4  main.ps1 (top level) (via gw)  [ast alias] [inferred]
 
 $ code-index callers lib/util.sh:4        # build_release; the bare name is ambiguous
-dyn.sh:4  dyn.sh (top level)  [ast exact direct]
-main.sh:6  deploy  [ast exact direct]
-main.sh:7  deploy (via build_release)  [ast alias alias]
-main.sh:9  deploy  [ast candidate variable-constant]
-main.sh:10  deploy  [ast candidate string-eval]
+dyn.sh:4  dyn.sh (top level)  [ast exact direct] [exact]
+main.sh:6  deploy  [ast exact direct] [exact]
+main.sh:7  deploy (via build_release)  [ast alias alias] [inferred]
+main.sh:9  deploy  [ast candidate variable-constant] [inferred]
+main.sh:10  deploy  [ast candidate string-eval] [inferred]
 ```
 
-The tag is `[source confidence]`, or `[source confidence reason]` when the extractor
-gave a reason.
+The first tag is `[source confidence]`, or `[source confidence reason]` when the
+extractor gave a reason. The second is the **provenance** of the edge: how its
+destination was found.
+
+- `exact`: resolved precisely: a language server's call hierarchy or references lookup
+  (so a references-only server's edge is `[lsp candidate references] [exact]`: the
+  server knows which symbol the site refers to, `candidate` only says a reference is not
+  necessarily a call), or an extractor that named the callee's definition (a `call` with
+  `to` and resolution `exact`), or a file edge (`dot_sources`, `imports`, `invokes`) whose
+  path the extractor gave in full.
+- `inferred`: matched by name, alias or any other heuristic: a name-only call (so every
+  PowerShell AST call), a call through an alias, an `alias_of` edge, a `dynamic` call,
+  a call the extractor marked `candidate`, a relative dot-source path or a bare module
+  name. When the code cannot tell, it says `inferred`.
+- `unknown`: an edge written before provenance existed. It shows as `[unknown]`, ranks
+  below `inferred`, and is rewritten with a real value when a file of its language is
+  indexed again (a changed file or `index --force`); adding the column forces no
+  re-index.
+
+When a server and an exec extractor report the same call site, the merged row is `exact` if
+either is. An exec extractor can state its own provenance with the optional record key
+`provenance` (`extractors/README.md`, 1.7).
+
+`--exact` (on `callers`, `callees`, `impact` and `path`) follows only `exact` edges: with it,
+`impact` stops walking at an edge that is not exact and `path` looks for a path made of exact
+hops only. On an index that still has only `unknown` edges it finds nothing and says so.
+`--json` edges carry a `provenance` field. `path` also prints the weakest hop of the path it
+found (`weakest hop: [inferred] hop 2 of 3, ...`; `--json`: `weakest_provenance` and
+`weakest_hop`); without `--exact` it is the shortest path, showing the most trustworthy edge
+where several call sites join the same two functions.
 
 `impact` follows callers up to `--depth` levels (default 3, cycles are followed
 once); `path` prints the shortest chain of calls. `callees` accepts a file path
 for the calls made at the top level of that file. `stats` shows the edge counts
-by kind, source and confidence.
+by kind, source, confidence and provenance.
 
 ## Tests
 

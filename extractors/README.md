@@ -63,6 +63,7 @@ Lines up to 8 MiB are read. The Go type is `extract.Record`
 | `toLine`, `toCol` | int | optional position of the target definition's name, to tell two same-named symbols of one file apart |
 | `resolution` | string | how sure the extractor is (1.3) |
 | `reason` | string | free text: `direct`, `alias`, `variable-constant`, `string-eval`, `call-hierarchy`, `references`, ... Stored with the edge; shown by the CLI |
+| `provenance` | string | optional: `exact` or `inferred`, how the edge's destination was found (1.7); any other value counts as absent |
 | `kind` | string | `symbol`: lower-case LSP SymbolKind name, as stored in `symbols.kind` (`function`, `method`, `class`, `variable`, ...) |
 | `selLine`, `selCol` | int | `symbol`/`func`: position of the name; absent means "find the name in the first line of the definition" |
 | `qualified` | string | `symbol`/`func`: qualified name; absent means parent's qualified name + "." + name |
@@ -211,6 +212,44 @@ site, so it is never `hasTo`.
 
 So a PowerShell call site found by both the language server (references,
 `candidate`) and the name-only AST extractor (`exact`) reads `[lsp+ast exact]`.
+
+### 1.7 `provenance`
+
+Every stored edge has a provenance, a coarser statement than `confidence`: `exact`
+when the destination was resolved precisely, `inferred` when it was matched by
+name, alias or any other heuristic (or is not known at all). It is stored in
+`edges.provenance` and shown by `callers`, `callees`, `impact` and `path`
+(`--exact` follows only exact edges). The key `provenance` on a record is
+**optional**. Absent, or any value other than `exact` and `inferred`, the indexer
+decides from what the record says and how it found the destination
+(`astEdges` in `internal/indexer/edges.go`):
+
+| edge | provenance |
+|---|---|
+| any record of an `lsp` extractor (call hierarchy, or references) | `exact`: the server resolved the symbol, whatever the `confidence` (a references edge stays `candidate` because a reference is not necessarily a call) |
+| `call` with `to`, resolution `exact` | `exact` |
+| `call` with `to`, resolution `alias` or `candidate` (or `resolved` with reason `alias`) | `inferred` |
+| name-only `call` (no `to`), whatever its resolution | `inferred`: the indexer picked the callee by name (`pickFunc`, alias table) |
+| `alias` record (its `alias_of` edge) | `inferred`: the target is looked up by name |
+| `dynamic` | `inferred` |
+| `dotsource`, `import` with an absolute `path` | `exact` |
+| `dotsource`, `import` with a relative path or a bare module name | `inferred`: the file is searched for (relative to the importing file, then the root; module names by base name) |
+| `invoke`, resolution `exact` (the default) | `exact` (its `path` is absolute) |
+| `invoke`, resolution `alias` or `candidate` | `inferred` |
+
+What the record's own `provenance` can change: `inferred` always wins over the
+table (an extractor that knows better can only lower it). `exact` raises an edge
+only where the record itself names the destination: a `call` with `to`, and
+`dotsource`, `import` and `invoke` (the destination is a file). It never raises a
+name-only `call`, an `alias_of` edge or a `dynamic` call. When several records or
+extractors give the same edge (1.6) the merged row is `exact` if any of them is,
+in any order. The `confidence` rules in 1.3 to 1.6 are unchanged and independent.
+
+Existing extractors need no change: without the key their records map as in the
+table. A database made before provenance existed has `unknown` on every edge
+(shown as `[unknown]`; it ranks below `inferred` when the weakest hop of a path is
+named) until its language's edges are computed again, which happens when one of
+its files changes or `index --force` runs. Adding the column forces no re-index.
 
 ## 2. Symbols from records
 
@@ -626,13 +665,15 @@ runs no extractor; only a `version_argv` command, when one is configured, runs
 - `edges.reason TEXT` (NULL when the extractor gave none). New databases get it
   from `schema.sql`; `store.Open` adds it to older databases (`ALTER TABLE ... ADD
   COLUMN` when `PRAGMA table_info(edges)` lacks it; idempotent).
+- `edges.provenance TEXT NOT NULL DEFAULT 'unknown'`: `exact | inferred | unknown` (1.7). New databases get it
+  from `schema.sql`; `store.Open` adds it to older databases with every existing edge `unknown`.
 - `edges.kind`: `calls | alias_of | imports | dot_sources | invokes`.
 - `edges.confidence`: `exact | alias | candidate | dynamic | unresolved`.
 - `edges.source`: `lsp | ast | lsp+ast`. `symbols.source`: `lsp | ast | extract`
   (new rows from records are `extract`; `lsp` is only in indexes made before).
-- `callers`, `callees`, `impact`, `path`: the tag is `[source confidence]`, or
-  `[source confidence reason]` when the reason is non-empty. JSON edges gain
-  `"reason"` with `omitempty`. `stats` counts edges `GROUP BY kind|source|confidence`.
+- `callers`, `callees`, `impact`, `path`: the tag is `[source confidence] [provenance]`, or
+  `[source confidence reason] [provenance]` when the reason is non-empty. JSON edges gain
+  `"reason"` with `omitempty` and `"provenance"`. `stats` counts edges `GROUP BY kind|source|confidence|provenance`.
 - `callees <file path>` lists only the `calls` edges made at the top level of the
   file; `dot_sources` and `invokes` edges are in the table and counted by `stats`.
 
