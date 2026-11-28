@@ -88,7 +88,7 @@ func ringOfCliques(k, s int) (int, []Edge) {
 	var es []Edge
 	for c := 0; c < k; c++ {
 		es = clique(es, c*s, (c+1)*s)
-		es = append(es, Edge{c*s + s - 1, ((c+1)%k)*s, 1})
+		es = append(es, Edge{c*s + s - 1, ((c + 1) % k) * s, 1})
 	}
 	return k * s, es
 }
