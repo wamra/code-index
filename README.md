@@ -156,7 +156,7 @@ marketplace named `code-index-plugin`. Route 1 above installs it. To develop the
 installs of the same mod: use one.
 
 Restart Claude Code and that is all: there is no `config init`, no first `index`, no
-`install-skill` and no option to set. (`claude plugin install` prints "3 userConfig options not yet set": `claude` prints that for
+`install-skill` and no option to set. (`claude plugin install` prints "5 userConfig options not yet set": `claude` prints that for
 any declared option, defaults included; ignore it, the defaults apply.) What happens by itself:
 
 - **Languages.** Discovery follows the `languages` section, not the file. While no config file
