@@ -267,4 +267,23 @@ func TestOpenAddsSummaryVectorsWithoutInvalidatingChunks(t *testing.T) {
 		}
 		st.Close()
 	}
+
+	// the first embed run after the upgrade (same vector size) creates summary_vec and
+	// resets nothing
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.EnsureVec(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	if !HasTable(context.Background(), st.DB(), "summary_vec") {
+		t.Fatal("EnsureVec did not create summary_vec in an upgraded database")
+	}
+	var fp string
+	if err := st.DB().QueryRow(`SELECT embed_fingerprint FROM chunks WHERE id=1`).Scan(&fp); err != nil || fp != "fp1" {
+		t.Fatalf("EnsureVec reset a chunk: %q %v", fp, err)
+	}
 }
+

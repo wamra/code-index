@@ -94,3 +94,45 @@ func TestEmbedSummariesFalseKeepsSummariesOutOfVectors(t *testing.T) {
 		t.Errorf("search:\n%s", out)
 	}
 }
+
+// summaryVectorCount opens the index and counts the summaries that have a vector.
+func summaryVectorCount(t *testing.T, e env) int {
+	t.Helper()
+	st, err := store.Open(e.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var n int
+	if err := st.DB().QueryRow(`SELECT count(*) FROM summary_embeds WHERE embedded_at <> 'failed'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// An automatic run embeds the pending summaries only with index.auto_embed, like the chunks.
+func TestAutomaticRunEmbedsSummariesOnlyWithAutoEmbed(t *testing.T) {
+	emb := embedtest.New(64, "fake")
+	defer emb.Close()
+	e := setupOpts(t, emb.URL, "")
+	patchConfig(t, e, map[string]any{"index": map[string]any{"auto_debounce_ms": 1}})
+	mustOK(t, "index", e.root, "--quiet")
+	summarizeSymbol(t, e, "Get-Widget", "Quokka zebra marmalade fetcher.")
+
+	addFunc(t, e, "Get-Washer")
+	if code, _, _, _ := reexec(t, "", "index", "--hook"); code != 0 || !isIndexed(t, "Get-Washer") {
+		t.Fatal("hook run failed")
+	}
+	if n := summaryVectorCount(t, e); n != 0 {
+		t.Fatalf("a default automatic run embedded %d summary(ies)", n)
+	}
+
+	patchConfig(t, e, map[string]any{"index": map[string]any{"auto_debounce_ms": 1, "auto_embed": true}})
+	addFunc(t, e, "Get-Rivet")
+	if code, _, errw, _ := reexec(t, "", "index", "--hook"); code != 0 {
+		t.Fatalf("auto_embed run: %d %q", code, errw)
+	}
+	if n := summaryVectorCount(t, e); n != 1 {
+		t.Fatalf("auto_embed: %d summary vector(s), want 1", n)
+	}
+}
