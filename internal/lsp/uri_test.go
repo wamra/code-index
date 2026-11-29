@@ -31,10 +31,10 @@ func TestPathToURIAndBack(t *testing.T) {
 		if c.windows {
 			wantWin := map[string]string{
 				"file:///C:/Users/user/My%20Project/a.ps1": `C:\Users\user\My Project\a.ps1`,
-				"file:///c:/x/y.sh":                       `c:\x\y.sh`,
-				"file:///C:/already/slashes.ps1":          `C:\already\slashes.ps1`,
-				"file://srv/share/dir/f.ps1":              `\\srv\share\dir\f.ps1`,
-				"file:///C:/50%25%20%231/a.ps1":           `C:\50% #1\a.ps1`,
+				"file:///c:/x/y.sh":                        `c:\x\y.sh`,
+				"file:///C:/already/slashes.ps1":           `C:\already\slashes.ps1`,
+				"file://srv/share/dir/f.ps1":               `\\srv\share\dir\f.ps1`,
+				"file:///C:/50%25%20%231/a.ps1":            `C:\50% #1\a.ps1`,
 			}[c.uri]
 			if back != wantWin {
 				t.Errorf("uriToPath(%q) = %q, want %q", c.uri, back, wantWin)
