@@ -135,7 +135,7 @@ func TestEffectiveAndInitShowTheNewKeys(t *testing.T) {
 		}
 	}
 	ini := string(Init(nil, nil))
-	for _, want := range []string{`"embed_timeout_ms": 3000`, `"auto": "edit"`, `"auto_embed": false`, "install-hooks"} {
+	for _, want := range []string{`"embed_timeout_ms": 3000`, `"auto": "edit"`, `"auto_embed": false`, "Claude Code plugin"} {
 		if !strings.Contains(ini, want) {
 			t.Errorf("config init lacks %s", want)
 		}

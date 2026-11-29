@@ -21,9 +21,6 @@ func TestMain(m *testing.M) {
 		lsptest.Main()
 		return
 	}
-	if fakeClaudeMain() {
-		return
-	}
 	if extractest.Main() {
 		return
 	}
@@ -306,9 +303,14 @@ func TestUsageAndVersion(t *testing.T) {
 	if out := mustOK(t, "version"); !strings.HasPrefix(out, "code-index ") {
 		t.Errorf("version: %q", out)
 	}
-	for _, c := range []string{"index", "sweep", "search", "show", "stats", "doctor", "config", "install-skill", "install-mod", "version"} {
+	for _, c := range []string{"index", "sweep", "search", "show", "stats", "doctor", "config", "version"} {
 		if _, ok := commands[c]; !ok {
 			t.Errorf("command %s missing", c)
+		}
+	}
+	for _, c := range []string{"install-skill", "install-hooks", "install-mod", "setup"} {
+		if _, ok := commands[c]; ok {
+			t.Errorf("command %s is back: the plugin is installed only with claude plugin install", c)
 		}
 	}
 }
@@ -435,38 +437,6 @@ func TestRepoConfigOverride(t *testing.T) {
 	}
 }
 
-func TestInstallSkill(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
-	t.Setenv("USERPROFILE", tmp)
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmp, "claude"))
-	want := filepath.Join(tmp, "claude", "skills", "code-search", "SKILL.md") // under CLAUDE_CONFIG_DIR, where Claude Code reads skills
-	if out := mustOK(t, "install-skill", "--dry-run"); !strings.Contains(out, want) {
-		t.Errorf("dry run: %s", out)
-	}
-	if _, err := os.Stat(want); err == nil {
-		t.Fatal("dry run wrote the file")
-	}
-	if out := mustOK(t, "install-skill"); !strings.Contains(out, "skill installed: "+want) {
-		t.Errorf("install: %s", out)
-	}
-	b, err := os.ReadFile(want)
-	if err != nil || !strings.HasPrefix(string(b), "---\nname: code-search\n") {
-		t.Fatalf("skill file: %v %.60q", err, b)
-	}
-	// only documented commands: every code-index subcommand named in the skill exists
-	for _, m := range regexp.MustCompile("code-index ([a-z-]+)").FindAllStringSubmatch(string(b), -1) {
-		if _, ok := commands[m[1]]; !ok {
-			t.Errorf("skill mentions unknown command %q", m[1])
-		}
-	}
-	custom := filepath.Join(tmp, "elsewhere")
-	mustOK(t, "install-skill", "--dir", custom)
-	if _, err := os.Stat(filepath.Join(custom, "code-search", "SKILL.md")); err != nil {
-		t.Error(err)
-	}
-}
-
 // fakeLookPath stands in for exec.LookPath in the tests: only the names listed
 // (comma separated) in CODE_INDEX_TEST_FOUND exist, so zero-configuration
 // discovery never depends on what is installed on the machine running them.
@@ -480,26 +450,3 @@ func fakeLookPath(name string) (string, error) {
 }
 
 func init() { lookPath = fakeLookPath }
-
-func TestInstallSkillDoesNotOverwrite(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
-	t.Setenv("USERPROFILE", tmp)
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmp, ".claude"))
-	target := filepath.Join(tmp, ".claude", "skills", "code-search", "SKILL.md")
-	mustOK(t, "install-skill")
-	if out := mustOK(t, "install-skill"); !strings.Contains(out, "already installed") {
-		t.Errorf("second install: %s", out)
-	}
-	os.WriteFile(target, []byte("mine\n"), 0o644)
-	if code, _, errw := cli(t, "install-skill"); code == 0 || !strings.Contains(errw, "--force") {
-		t.Errorf("overwrite without --force: %d %q", code, errw)
-	}
-	if b, _ := os.ReadFile(target); string(b) != "mine\n" {
-		t.Errorf("file was overwritten: %q", b)
-	}
-	mustOK(t, "install-skill", "--force")
-	if b, _ := os.ReadFile(target); string(b) == "mine\n" {
-		t.Error("--force did not overwrite")
-	}
-}

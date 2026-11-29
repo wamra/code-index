@@ -98,31 +98,43 @@ func enabledModPlugins(path string) []string {
 	return ids
 }
 
-// duplicateChecks flags a code-index install that sets itself up twice: two
-// copies of the plugin, or the plugin next to the standalone skill. (The
-// command hooks next to the plugin are flagged by autoChecks.) `code-index
-// setup` converges all of them.
-func duplicateChecks(add func(level, name, format string, a ...any)) {
-	ids := enabledModPlugins(filepath.Join(claudeDir(), "settings.json"))
-	if len(ids) > 1 {
-		add("WARN", "duplicate plugin", "%s are all enabled: every tool is registered twice and each edit starts two automatic runs; run `code-index setup` (it keeps %s and removes the local copy)", strings.Join(ids, ", "), publishedPluginID)
-	}
+// oldInstallChecks is the read-only safety net for installs that older versions
+// made outside the plugin lifecycle: the plugin under the old name or as a local
+// copy, the standalone skill, and command hooks in settings.json. It only reads and
+// prints the commands to move to the plugin; doctor never writes to the Claude
+// settings folder.
+func oldInstallChecks(settings string, add func(level, name, format string, a ...any)) {
+	ids := enabledModPlugins(settings)
 	for _, id := range ids {
-		if hooks.IsLegacyPluginKey(id) {
-			add("WARN", "legacy plugin", "%s", hooks.LegacyPluginMessage(id))
+		if hooks.IsOldPluginKey(id) {
+			add("WARN", "old plugin", "%s", hooks.LegacyPluginMessage(id))
 		}
 	}
-	skill := filepath.Join(skillsDir(""), "code-search", "SKILL.md")
+	if len(ids) > 1 {
+		add("WARN", "duplicate plugin", "%s are all enabled: every tool is registered twice and each edit starts two automatic runs; keep one (%s)", strings.Join(ids, ", "), hooks.PluginID)
+	}
+	skill := filepath.Join(claudeDir(), "skills", "code-search", "SKILL.md")
 	if _, err := os.Stat(skill); err == nil && len(ids) > 0 {
-		add("WARN", "duplicate skill", "%s exists and the plugin %s carries the same skill, so code-search is listed twice; run `code-index setup` (it removes the file when it is an unedited copy) or delete it", skill, ids[0])
+		add("WARN", "duplicate skill", "%s exists and the plugin %s carries the same skill, so code-search is listed twice; delete the file by hand", skill, ids[0])
+	}
+	if events := hooks.Active(settings); len(events) > 0 {
+		add("WARN", "old hooks", "%s", hooks.HooksMessage(settings, events))
 	}
 }
 
+// claudeDir is Claude Code's settings folder: $CLAUDE_CONFIG_DIR, else ~/.claude.
+func claudeDir() string {
+	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
+		return d
+	}
+	return filepath.Join(homeDir(), ".claude")
+}
+
 // autoChecks reports how the index keeps itself current: index.auto, which of
-// the mod and install-hooks triggers it, and (with dbPath) the last automatic run.
+// the plugin or old command hooks trigger it, and (with dbPath) the last automatic run.
 func autoChecks(cfg config.Config, dbPath string, add func(level, name, format string, a ...any)) {
-	duplicateChecks(add)
 	settings := filepath.Join(claudeDir(), "settings.json")
+	oldInstallChecks(settings, add)
 	events := hooks.Active(settings)
 	modOn, modAuto := modAutoState(pluginSettingsFiles(settings)...)
 	x := cfg.Index
@@ -141,15 +153,15 @@ func autoChecks(cfg config.Config, dbPath string, add func(level, name, format s
 	case x.Auto == config.AutoOff:
 		add("ok", "auto-index", "%s: nothing refreshes the index by itself (only a manual `code-index index`)", mode)
 	case len(events) > 0 && modAuto:
-		add("WARN", "auto-index", "%s; BOTH the mod's automatic runs and install-hooks (%s in %s) are active: harmless (lock and debounce) but wasteful; run `code-index setup` (removes the hooks), or set the mod option auto_index to false", mode, strings.Join(events, ", "), settings)
+		add("WARN", "auto-index", "%s; BOTH the plugin's automatic runs and old command hooks (%s in %s) are active: harmless (lock and debounce) but wasteful; delete the hook entries by hand", mode, strings.Join(events, ", "), settings)
 	case len(events) > 0:
-		add("ok", "auto-index", "%s; triggered by install-hooks (%s in %s)", mode, strings.Join(events, ", "), settings)
+		add("ok", "auto-index", "%s; triggered by old command hooks (%s in %s)", mode, strings.Join(events, ", "), settings)
 	case modAuto:
 		add("ok", "auto-index", "%s; provided by the %s plugin (its option auto_index is on)", mode, modPluginName)
 	case modOn:
-		add("WARN", "auto-index", "%s; the %s mod is installed but its option auto_index is off, and install-hooks is not installed: nothing triggers the runs", mode, modPluginName)
+		add("WARN", "auto-index", "%s; the %s plugin is installed but its option auto_index is off: nothing triggers the runs", mode, modPluginName)
 	default:
-		add("WARN", "auto-index", "%s, but nothing triggers it: install the mod (`code-index install-mod`) or run `code-index install-hooks` (settings: %s)", mode, settings)
+		add("WARN", "auto-index", "%s, but nothing triggers it: install the plugin with `claude plugin marketplace add wamra/wammy-plugins` and `claude plugin install %s`", mode, hooks.PluginID)
 	}
 	if dbPath == "" {
 		return

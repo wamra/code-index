@@ -435,7 +435,7 @@ async function run($: EngineInterface, bin: string, argv: string[], repo?: strin
 // `index --hook --probe` answers {"state":"indexed"|"will_index"|"none"}: it decides from config.json and the repo, runs nothing and
 // calls no model. Anything unreadable (a failed run, bad JSON) counts as "none".
 // With the auto_index option off this mod starts no run, so only an index that already exists counts: "will_index" is a promise
-// the mod would not keep (a user of install-hooks does get the run, but the mod cannot tell).
+// the mod would not keep.
 export function probeIndexed(stdout: string, autoIndex = true): boolean {
   try {
     const state = (JSON.parse(stdout) as { state?: string }).state
