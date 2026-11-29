@@ -25,9 +25,8 @@ claude plugin marketplace add wamra/wammy-plugins
 claude plugin install code-index@wammy-plugins
 ```
 
-Restart Claude Code and open a git repo. The same commands work inside Claude Code as
-`/plugin marketplace add ...` and `/plugin install ...`. If you installed `code-index-search`
-earlier, uninstall it and install `code-index`.
+Restart Claude Code and open a git repo. If you installed `code-index-search` earlier,
+uninstall it and install `code-index`.
 
 ```
 claude plugin marketplace update wammy-plugins && claude plugin update code-index@wammy-plugins
