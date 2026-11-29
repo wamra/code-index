@@ -21,20 +21,21 @@ index instead of grepping and reading whole files: faster answers, far fewer tok
 Requires Claude Code.
 
 ```
-claude plugin marketplace add wamra/code-index#plugin
-claude plugin install code-index-search@code-index-plugin
+claude plugin marketplace add wamra/wammy-plugins
+claude plugin install code-index@wammy-plugins
 ```
 
 Restart Claude Code and open a git repo. The same commands work inside Claude Code as
-`/plugin marketplace add ...` and `/plugin install ...`.
+`/plugin marketplace add ...` and `/plugin install ...`. If you installed `code-index-search`
+earlier, uninstall it and install `code-index`.
 
 ```
-claude plugin marketplace update code-index-plugin && claude plugin update code-index-search@code-index-plugin
-claude plugin disable code-index-search@code-index-plugin
-claude plugin uninstall code-index-search@code-index-plugin
+claude plugin marketplace update wammy-plugins && claude plugin update code-index@wammy-plugins
+claude plugin disable code-index@wammy-plugins
+claude plugin uninstall code-index@wammy-plugins
 ```
 
-Settings are optional: `/plugin configure code-index-search@code-index-plugin`. Updating or
+Settings are optional: `/plugin configure code-index@wammy-plugins`. Updating or
 uninstalling never touches your indexes.
 
 ## License
