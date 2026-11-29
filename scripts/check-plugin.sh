@@ -21,22 +21,18 @@ for f in skills/code-search/SKILL.md agents/code-navigator.md; do
 done
 sed -n '2,/^---$/p' "$OUT/agents/code-navigator.md" | grep -q "^tools: ." || fail "agents/code-navigator.md has no tools list"
 [ "$(wc -l < "$OUT/skills/code-search/SKILL.md")" -le 120 ] || fail "SKILL.md is longer than 120 lines"
-# The tree is its own marketplace (entry source "./") and pins no version anywhere, so the
-# plugin branch commit is the version and every rebuild is an update. Its marketplace name
-# must differ from "code-index", the one `code-index install-mod` registers.
+# The plugin pins no version, so the plugin branch commit is the version and every rebuild is an update.
+# The description says the binaries are bundled and does not tell the user to put anything on PATH.
 node - "$OUT" <<'JS' || fail "manifest check failed"
 const fs = require('fs'), out = process.argv[2]
-const read = (f) => JSON.parse(fs.readFileSync(`${out}/${f}`, 'utf8'))
-const plugin = read('.claude-plugin/plugin.json'), mkt = read('.claude-plugin/marketplace.json')
+const plugin = JSON.parse(fs.readFileSync(`${out}/.claude-plugin/plugin.json`, 'utf8'))
 if ('version' in plugin) throw new Error('plugin.json pins a version')
-if ('version' in mkt || (mkt.metadata && 'version' in mkt.metadata)) throw new Error('marketplace.json pins a version')
-if (mkt.name === 'code-index') throw new Error('marketplace name collides with the install-mod marketplace')
-if (!Array.isArray(mkt.plugins) || mkt.plugins.length !== 1) throw new Error('marketplace.json must list exactly one plugin')
-const e = mkt.plugins[0]
-if (e.source !== './') throw new Error(`marketplace entry source is ${JSON.stringify(e.source)}, not "./"`)
-if ('version' in e) throw new Error('marketplace entry pins a version')
-if (e.name !== plugin.name) throw new Error(`entry name ${e.name} differs from plugin name ${plugin.name}`)
+if (plugin.name !== 'code-index') throw new Error(`plugin name is ${JSON.stringify(plugin.name)}, not "code-index"`)
+const d = plugin.description || ''
+if (!d.includes('bundled')) throw new Error('plugin.json description does not say the binaries are bundled')
+if (d.includes('on PATH')) throw new Error('plugin.json description mentions "on PATH"')
 JS
+[ ! -e "$OUT/.claude-plugin/marketplace.json" ] || fail "the tree carries a marketplace.json (the marketplace is wamra/wammy-plugins)"
 name="$(sed -n 's/^ *"name": *"\([^"]*\)".*/\1/p' "$OUT/.claude-plugin/plugin.json" | head -1)"
 [ -n "$name" ] || fail "plugin.json has no name"
 grep -q "\"binary\"" "$OUT/.claude-plugin/plugin.json" || fail "plugin.json has no binary option"
@@ -49,11 +45,12 @@ grep -q "index', '--hook', '--probe'" "$OUT/hooks/register.ts" || fail "register
 grep -q "\"guidance\"" "$OUT/.claude-plugin/plugin.json" || fail "plugin.json has no guidance option"
 mod="$(sed -n 's/.*"modules": *\[ *"\.\/\([^"]*\)".*/\1/p' "$OUT/hooks/hooks.json")"
 [ -n "$mod" ] && [ -f "$OUT/hooks/$mod" ] || fail "hooks.json modules do not resolve"
-# With no bundled binary and nothing on PATH the launcher must exit 127, not loop or hang.
+# With no bundled binary and nothing on PATH the launcher must say so and exit 127, not loop or hang.
 iso="$(mktemp -d)"; cp "$OUT/bin/code-index" "$iso/"; code=0
-( PATH="$iso:/usr/bin:/bin" "$iso/code-index" version >/dev/null 2>&1 ) || code=$?
+msg="$(PATH="$iso:/usr/bin:/bin" "$iso/code-index" version 2>&1 >/dev/null)" || code=$?
 rm -rf "$iso"
 [ "$code" = 127 ] || fail "launcher without a binary exited $code, not 127"
+case "$msg" in *"no usable binary"*) ;; *) fail "launcher without a binary printed '$msg', not a message with 'no usable binary'" ;; esac
 got="$("$OUT/bin/code-index" version)" || fail "launcher could not run the bundled binary"
 case "$got" in "code-index "?*) ;; *) fail "unexpected version output '$got'" ;; esac
 [ -z "$WANT" ] || case "$got" in *"$WANT"*) ;; *) fail "version '$got' does not contain '$WANT'" ;; esac
