@@ -176,7 +176,7 @@ func cmdCallees(args []string, out, errw io.Writer) int {
 func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer) int {
 	fs := newFlags(name, errw)
 	asJSON := fs.Bool("json", false, "print JSON")
-	exact := fs.Bool("exact", false, "follow only edges with provenance exact (see the README, Call graph)")
+	exact := fs.Bool("exact", false, "follow only edges with provenance exact (edge provenance, extractors/README.md 1.7)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil || len(pos) != 1 {
 		fmt.Fprintf(errw, "%s: exactly one SYMBOL is required\n", name)
@@ -275,7 +275,7 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 	fs := newFlags("impact", errw)
 	depth := fs.Int("depth", 3, "how many caller levels to follow")
 	asJSON := fs.Bool("json", false, "print JSON")
-	exact := fs.Bool("exact", false, "follow only edges with provenance exact (see the README, Call graph)")
+	exact := fs.Bool("exact", false, "follow only edges with provenance exact (edge provenance, extractors/README.md 1.7)")
 	var diff optionalValue
 	fs.Var(&diff, "diff", "impact of the changed symbols of a git diff (against REF, default HEAD)")
 	limit := fs.Int("limit", 0, "with --diff: most call sites listed per changed symbol (0 = all)")
@@ -329,7 +329,7 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 func cmdPath(args []string, out, errw io.Writer) int {
 	fs := newFlags("path", errw)
 	asJSON := fs.Bool("json", false, "print JSON")
-	exact := fs.Bool("exact", false, "follow only edges with provenance exact (see the README, Call graph)")
+	exact := fs.Bool("exact", false, "follow only edges with provenance exact (edge provenance, extractors/README.md 1.7)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil || len(pos) != 2 {
 		fmt.Fprintln(errw, "path: usage: path FROM TO [--exact] [--json]")
