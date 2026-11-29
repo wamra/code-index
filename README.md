@@ -568,8 +568,7 @@ itself. `show --source` only reads files that resolve inside the repo root (no
 `..`, no absolute paths, no symlinks leaving it), and an index inside the repo
 does not change the root. Text returned by search and show is code, comments and
 docs from the repo: treat it as data, not instructions (the skill and tool
-descriptions say so to the model). Report vulnerabilities as described in
-`SECURITY.md`.
+descriptions say so to the model). To report a vulnerability, open a private security advisory on the repository.
 
 **Deleting the index.** Remove the repo's `.index/` directory
 (`rm -rf <repo>/.index`); `index` recreates it. To remove everything else, delete
@@ -1031,12 +1030,6 @@ language server, `wammybash` nor a network. Optional tests against the real tool
 TestRealWammybash`, `CODE_INDEX_REAL_LSP=gopls go test ./internal/extract -run
 Real`. `go test ./internal/indexer -run '^$' -bench RunSynthetic -cpuprofile
 cpu.out` profiles an index run over 2000 generated files.
-
-## Third-party software
-
-`THIRD_PARTY_NOTICES.md` lists the Go modules in the binary with their license
-texts; `scripts/gen-notices.sh` regenerates it. `scripts/build-plugin.sh` and
-`scripts/build-release.sh` ship it next to `LICENSE`.
 
 ## Smoke test
 

@@ -5,8 +5,7 @@ questions with a hand-verified ground truth it runs two fixed command sequences,
 one that uses the `code-index` commands and one that uses `grep` or `rg` plus
 file reads, and compares what each one costs (commands, output bytes, an
 estimated token count, wall time) and how correct it is (recall and precision
-against the ground truth). Results for this repository are in
-[`../BENCHMARKS.md`](../BENCHMARKS.md).
+against the ground truth).
 
 It models an assistant's behaviour with fixed strategies. It does not measure what
 a live model chooses to do and it does not measure token billing. See
@@ -16,8 +15,7 @@ a live model chooses to do and it does not measure token billing. See
 
 The questions describe one exact tree, the tracked files of commit `e5d7e6c`
 of this repository. Export that tree into an empty directory and run the harness
-on the copy. Do not point `--repo` at a working copy that contains `bench/` or
-`BENCHMARKS.md`: their text would be grepped and indexed too, and the line numbers
+on the copy. Do not point `--repo` at a working copy that contains `bench/`: their text would be grepped and indexed too, and the line numbers
 of the ground truth would not match a different commit (the harness refuses to run
 when an expected file is missing or a range falls past the end of a file).
 
@@ -43,7 +41,7 @@ Flags:
 | `--binary PATH` | the `code-index` binary under test (default: `code-index` on `PATH`) |
 | `--questions FILE` | a question file; default is the embedded `bench/indexvsgrep/questions.json` |
 | `--json` | the full report as JSON: every command with its bytes and time, every cited location |
-| `--md` | the Markdown tables used in `BENCHMARKS.md` |
+| `--md` | the results as Markdown tables |
 | `--repeat N` | run each command N times, report the median wall time (default 3) |
 | `--db PATH` | reuse an existing index instead of building one |
 | `--only ID,ID` | run only these questions |
@@ -161,8 +159,8 @@ command is counted in bytes and its locations count as cited locations.
 - Ground truth was written by one person reading one repository. The repository is a Go program with some shell and PowerShell test fixtures; results may differ for other languages, larger repositories, or code whose call graph a language server resolves less well. The repository is also the one the index was developed on.
 - For callers and impact the truth is derived from `rg` and reading, so a whole-word grep finds every expected item by construction and grep recall on those kinds says little. The benchmark's value there is cost and noise (precision). The index independently agreed with the truth, which cross-checks both.
 - The concept questions' grep patterns and query texts were written by someone who had read the code, which helps both strategies compared with a cold assistant.
-- Semantic (vector) search needs an embedder. The baseline run has the embedder off, so `search` uses the trigram name index and full-text search only. Concept questions are where an embedder would help, so the baseline understates the index on those; `--embed-model` produces a supplementary run. `BENCHMARKS.md` says which models were available and whether that run was made.
-- The call graph depends on the language servers found on the machine. `code-index doctor` lists them, the harness records the `doctor` lines for language servers, the embedder and the summarizer, and `BENCHMARKS.md` repeats them. A machine without `gopls` has no Go call graph and `callers` and `impact` would be empty.
+- Semantic (vector) search needs an embedder. The baseline run has the embedder off, so `search` uses the trigram name index and full-text search only. Concept questions are where an embedder would help, so the baseline understates the index on those; `--embed-model` produces a supplementary run.
+- The call graph depends on the language servers found on the machine. `code-index doctor` lists them, the harness records the `doctor` lines for language servers, the embedder and the summarizer. A machine without `gopls` has no Go call graph and `callers` and `impact` would be empty.
 - Wall times are from one machine and include a process start per index command. Reads are not timed.
 - The index is built once, at the start, on a fresh copy, and not changed. A repeat build of the same tree should give the same commands and bytes; wall times vary.
 - `callers`/`impact` follow what the language server reports as references, including function values (`open = lsp.Start`); the ground truth counts those as uses too. Dynamic dispatch through a table (the command table in `cmd/code-index/main.go`) is not followed by either.

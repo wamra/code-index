@@ -205,7 +205,7 @@ func withReads(o *Outcome) *Outcome {
 	return o
 }
 
-// WriteMarkdown prints the tables used in BENCHMARKS.md.
+// WriteMarkdown prints the results as Markdown tables.
 func WriteMarkdown(w io.Writer, r *Report) {
 	fmt.Fprintln(w, "```text")
 	header(w, r, true)
