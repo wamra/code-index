@@ -11,6 +11,9 @@ for t in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64 windows-amd64.exe win
 done
 [ -f "$OUT/bin/code-index" ] || fail "missing the launcher"
 [ -z "$(find "$OUT/bin" -type f ! -perm -u+x)" ] || fail "a file in bin/ is not executable"
+for f in LICENSE README.md THIRD_PARTY_NOTICES.md; do [ -s "$OUT/$f" ] || fail "missing or empty $f"; done
+# the notices must list the Go modules, not hide a gap
+grep -q "github.com/tetratelabs/wazero" "$OUT/THIRD_PARTY_NOTICES.md" || fail "THIRD_PARTY_NOTICES.md does not list the Go modules; run scripts/gen-notices.sh"
 for f in .claude-plugin/plugin.json hooks/hooks.json hooks/register.ts skills/code-search/SKILL.md agents/code-navigator.md; do [ -f "$OUT/$f" ] || fail "missing $f"; done
 # the skill and the agent need a name and a description in their frontmatter; the agent also its tool list
 for f in skills/code-search/SKILL.md agents/code-navigator.md; do

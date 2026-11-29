@@ -13,21 +13,27 @@
 # Release archive: run ./install.sh from the extracted directory; Go is not needed.
 # Source checkout: scripts/install.sh builds with Go (GOTOOLCHAIN is left to the environment).
 #
-# Usage: install.sh [--binary FILE] [--bin-dir DIR] [--no-skill] [--no-mod] [--write-config] [--dry-run]
-#   --dry-run prints the plan (the same lines) and changes nothing.
+# Nothing under ~/.claude (the plugin, the skill, the trigger in settings.json) is touched
+# unless you agree: pass --yes, or answer the prompt in an interactive terminal. Without
+# either, only the binary is installed and the ~/.claude steps are skipped.
+#
+# Usage: install.sh [--binary FILE] [--bin-dir DIR] [--yes] [--no-skill] [--no-mod] [--write-config] [--dry-run]
+#   --dry-run prints the plan (the same lines) and changes nothing; it never asks.
 set -euo pipefail
 
 BIN_DIR="${HOME}/.local/bin"
 BINARY=""
 DRY=0
+YES=0
 SETUP_FLAGS=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --binary) [ "$#" -ge 2 ] || { echo "--binary needs a file" >&2; exit 2; }; BINARY="$2"; shift 2 ;;
     --bin-dir) [ "$#" -ge 2 ] || { echo "--bin-dir needs a directory" >&2; exit 2; }; BIN_DIR="$2"; shift 2 ;;
+    --yes|-y) YES=1; shift ;;
     --no-skill|--no-mod|--write-config) SETUP_FLAGS+=("$1"); shift ;;
     --dry-run) DRY=1; SETUP_FLAGS+=("$1"); shift ;;
-    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
     *) echo "unknown flag: $1" >&2; exit 2 ;;
   esac
 done
@@ -80,6 +86,22 @@ fi
 PREV_FLAGS=("--previous-version=$OLD_VERSION")
 if [ "$IDENTICAL" = 1 ]; then PREV_FLAGS+=(--previous-identical); fi
 
+# ~/.claude is only changed with consent.
+if [ "$DRY" = 0 ] && [ "$YES" = 0 ]; then
+  ASK=1
+  for f in "${SETUP_FLAGS[@]+"${SETUP_FLAGS[@]}"}"; do [ "$f" = --no-skill ] && NS=1; [ "$f" = --no-mod ] && NM=1; done
+  if [ "${NS:-0}" = 1 ] && [ "${NM:-0}" = 1 ]; then ASK=0; fi
+  OK=0
+  if [ "$ASK" = 1 ] && [ -t 0 ] && [ -t 1 ]; then
+    printf "Let setup change ~/.claude (the code-index-search plugin, the code-search skill, the automatic-index trigger)? [y/N] "
+    read -r reply || reply=""
+    case "$reply" in y|Y|yes|YES) OK=1 ;; esac
+  fi
+  if [ "$ASK" = 1 ] && [ "$OK" = 0 ]; then
+    echo "skipped: the ~/.claude steps (not confirmed; pass --yes to do them, or run code-index setup later)"
+    SETUP_FLAGS+=(--no-skill --no-mod)
+  fi
+fi
 echo "== setup"
 RC=0
 "$RUNNER" setup --binary "$TARGET" "${PREV_FLAGS[@]}" ${SETUP_FLAGS[@]+"${SETUP_FLAGS[@]}"} || RC=$?

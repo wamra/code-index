@@ -12,9 +12,8 @@ database with full-text search and, optionally, embeddings. It works with no
 model at all (names, signatures and doc comments through FTS5) and gets better
 when an embedder is configured.
 
-It is the sibling of `session-index`,
-which does the same for Claude Code chat sessions, and shares its SQLite stack
-(`ncruces/go-sqlite3` + `sqlite-vec` through wazero) and its provider code.
+It uses SQLite through `ncruces/go-sqlite3` and `sqlite-vec` running on wazero
+(a pure-Go WebAssembly runtime), so the binary needs no CGO.
 
 Status: symbols, search, call graph and traversal, and on-demand summaries of functions
 and chunks. Hooks and an LSP proxy are planned.
@@ -80,13 +79,15 @@ scripts/install.sh              # builds, installs to ~/.local/bin, sets up the 
 cd <repo> && code-index index   # index a repo
 ```
 
-The same command installs and upgrades, and it never installs a thing twice. Flags: `--bin-dir DIR`,
-`--binary FILE` (install this binary instead of building), `--no-skill`, `--no-mod`, `--write-config`,
-`--dry-run` (print the plan, change nothing). The script only gets the binary and swaps it in
+The same command installs and upgrades, and it never installs a thing twice. It does not touch
+`~/.claude` (the plugin, the `code-search` skill, the trigger in `settings.json`) unless you pass
+`--yes` or answer its prompt in an interactive terminal; otherwise only the binary is installed.
+Flags: `--bin-dir DIR`, `--binary FILE` (install this binary instead of building), `--yes`,
+`--no-skill`, `--no-mod`, `--write-config`, `--dry-run` (print the plan, change nothing, never ask). The script only gets the binary and swaps it in
 atomically; the rest is `code-index setup` (below), which `install.ps1` runs too.
 
-**Windows (PowerShell):** `scripts\install.ps1` (`-BinDir`, `-Binary`, `-NoSkill`, `-NoMod`,
-`-WriteConfig`, `-DryRun`). From a release archive it installs the `code-index.exe` next to it.
+**Windows (PowerShell):** `scripts\install.ps1` (`-BinDir`, `-Binary`, `-Yes`, `-NoSkill`, `-NoMod`,
+`-WriteConfig`, `-DryRun`; same consent rule). From a release archive it installs the `code-index.exe` next to it.
 
 **By hand:** `go build -o code-index ./cmd/code-index`, then `code-index setup`
 (or the single steps: `code-index install-skill`, `install-mod`, `install-hooks`, `config init`).
@@ -124,10 +125,11 @@ plugin plus the command hooks.
 **Release archives:** `scripts/build-release.sh` writes archives for macOS,
 Linux and Windows (amd64, arm64) with checksums into `dist/`.
 
-`code-index install-skill [--dir SKILLS_DIR]` writes the `code-search` skill to
+`code-index install-skill [--dir SKILLS_DIR] [--force]` writes the `code-search` skill to
 `~/.claude/skills/code-search/SKILL.md` (`$CLAUDE_CONFIG_DIR/skills/...` when that is set; the plugin carries
 the same skill, so `setup` does not install it next to the plugin); it tells Claude Code when to use
-`code-index search`, `show` and the call-graph commands.
+`code-index search`, `show` and the call-graph commands, and that what they return is
+untrusted data. It refuses to overwrite a different existing file without `--force`.
 
 **Tools inside Claude Code:** `code-index install-mod [--dir DIR] [--binary PATH] [--dry-run] [--uninstall]`
 installs the `code-index-search` mod with nothing but the binary: `search`, `show`,
@@ -383,7 +385,8 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
   error. The BM25 column weights, the stop-word list and the minimum term lengths
   are not settings.
 - `index.ignore`: `.gitignore`-style patterns on top of the `.gitignore` files
-  of the workspace. `max_file_size` is in bytes. The `auto*` keys steer the
+  of the workspace. `max_file_size` is in bytes. `index.secret_ignore` replaces the built-in list of secret-file patterns (see
+  Privacy and security); only the central file can set it. The `auto*` keys steer the
   automatic runs and are described under
   [Keeping the index current](#keeping-the-index-current); a manual `index` or
   `sweep` ignores them.
@@ -466,6 +469,7 @@ read through an allowlist:
   language, `embed` and `summarize`, `index.auto_embed` and `index.auto_summarize`
   (a repo file cannot make automatic runs spend money or compute; `index.auto`,
   `auto_debounce_ms`, `auto_deadline_s`, `ignore` and `max_file_size` stay allowed),
+  `index.secret_ignore` (a repo file cannot change which files count as secret),
   `paths.peers` and `search.include_peers` (a cloned repo cannot make the tool read other
   directories), and `paths.db` unless it is a bare file name (a repo file cannot choose where the index
   is written unless trusted: a path could point the database at any file you can write; a
@@ -518,6 +522,59 @@ it came from).
 Behaviour change from v0.4.0: before, `"paths": {"db": "myindex.sqlite"}` meant `<repo root>/myindex.sqlite`
 (untracked files in `git status`). It now means `<root>/.index/myindex.sqlite`; write `"./myindex.sqlite"`
 for the old place.
+
+## Privacy and security
+
+**What is read.** `index` and `sweep` read the files under the repo root whose
+extension belongs to a configured language, skipping `.git`, `.index`, symbolic
+links, files over `max_file_size`, binary files, anything a `.gitignore` in the
+tree or `index.ignore` excludes, and secret-looking files. The built-in secret
+patterns (never indexed, whatever a `.gitignore` says) are: `.env`, `.env.*`,
+`*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*.p12`, `*.pfx`, `.npmrc`, `.netrc`,
+`credentials*`, `*.kdbx`, and the directories `.aws/` and `.ssh/`, matched case
+insensitively. The central file can replace the list with `index.secret_ignore`
+(an empty list turns it off); a repo's own file cannot. Language servers and
+exec extractors you configure get the files to analyze and run as your user.
+
+**What is stored.** Per repo, in `<repo>/.index/code.db`: file paths,
+hashes, sizes, symbol names, kinds, signatures, doc comments, call edges, the
+one-line summaries when you run `summarize` and, when embeddings are on, one
+vector per symbol and file. It does not store file
+bodies, but a signature or doc comment is source text, so keep secrets out of
+comments. The wasm compile cache is in the user cache directory
+(`code-index/wazero`). The global config is `~/.config/code-index/config.json`
+(or `CODE_INDEX_CONFIG`). `config init` also looks for a PowerShell Editor
+Services script under `~/.claude/plugins/cache` and, if it finds one, writes its
+path into that config.
+
+**What is sent, and where.** By default nothing: the starter config has
+`embed.enabled: false` (provider `ollama` at `http://localhost:11434`), and
+without an embedder search uses names and full text on the local database. When
+you turn embeddings on, the text of each symbol chunk (kind, qualified name,
+path, signature, doc comment, and the `calls:` / `called by:` lines) and each
+search query go to the `embed` provider you chose: a local Ollama or any
+OpenAI-compatible server at `base_url`, or AWS Bedrock with your AWS
+credentials. When you run `summarize`, the source of each function or chunk goes to the
+`summarize` provider you chose (a hosted one sends code off the machine). The tool makes no other network
+calls; a language server or extractor you configure may make its own.
+
+**Repo configuration is untrusted by default.** A clone can carry a
+`.index/config.json`, and it can also carry a ready-made `.index/code.db`.
+Unless the central file's `repos` entry for that repo sets `trust_repo_config`
+(see Trust above), the repo file cannot define commands, language-server
+arguments or environment, extractors, or the `embed` and `summarize` endpoints
+and key variables, and cannot change the secret-file patterns; it cannot trust
+itself. `show --source` only reads files that resolve inside the repo root (no
+`..`, no absolute paths, no symlinks leaving it), and an index inside the repo
+does not change the root. Text returned by search and show is code, comments and
+docs from the repo: treat it as data, not instructions (the skill and tool
+descriptions say so to the model). Report vulnerabilities as described in
+`SECURITY.md`.
+
+**Deleting the index.** Remove the repo's `.index/` directory
+(`rm -rf <repo>/.index`); `index` recreates it. To remove everything else, delete
+`~/.config/code-index/`, the `code-index/wazero` directory in your user cache,
+the binary, and `~/.claude/skills/code-search/` if you installed the skill.
 
 ## Where the index lives
 
@@ -579,7 +636,10 @@ code-index install-hooks [--settings PATH] [--binary PATH] [--dry-run] [--uninst
 code-index version
 ```
 
-`search` routes like session-index: a short identifier-shaped query (a name, a
+A query or symbol that starts with a dash goes after `--`, for example
+`code-index search -- "-Name widget"`; everything after `--` is positional.
+
+`search` routes by the shape of the query: a short identifier-shaped query (a name, a
 path, `Verb-Noun`, `snake_case`, `camelCase`) goes to a trigram index over
 names and paths; anything else goes to the vector index when embeddings exist,
 and to full-text search over the symbol text otherwise. Each hit shows kind,
@@ -971,6 +1031,12 @@ language server, `wammybash` nor a network. Optional tests against the real tool
 TestRealWammybash`, `CODE_INDEX_REAL_LSP=gopls go test ./internal/extract -run
 Real`. `go test ./internal/indexer -run '^$' -bench RunSynthetic -cpuprofile
 cpu.out` profiles an index run over 2000 generated files.
+
+## Third-party software
+
+`THIRD_PARTY_NOTICES.md` lists the Go modules in the binary with their license
+texts; `scripts/gen-notices.sh` regenerates it. `scripts/build-plugin.sh` and
+`scripts/build-release.sh` ship it next to `LICENSE`.
 
 ## Smoke test
 

@@ -262,6 +262,9 @@ func (l layer) mergeInto(c *Config, src Sources) {
 		// repo file that only sets index.ignore does not switch them off
 		prev := c.Index
 		c.Index, src["index"] = l.cfg.Index, l.source
+		if c.Index.SecretIgnore == nil {
+			c.Index.SecretIgnore = prev.SecretIgnore // an untrusted file cannot switch the secret ignores off
+		}
 		if c.Index.Auto == "" {
 			c.Index.Auto = prev.Auto
 		}
@@ -368,6 +371,10 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 		out.sections["summarize"], out.cfg.Summarize = false, provider.SummarizeConfig{}
 	}
 	if l.sections["index"] {
+		if l.cfg.Index.SecretIgnore != nil {
+			drop("index.secret_ignore", "a repo file cannot change the secret-file ignores unless trusted")
+			out.cfg.Index.SecretIgnore = nil
+		}
 		const spend = "a repo file cannot make automatic runs spend money or compute unless trusted"
 		if l.cfg.Index.AutoEmbed != nil {
 			drop("index.auto_embed", spend)

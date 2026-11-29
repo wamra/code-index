@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cross-build release archives and checksums into dist/ with plain Go tooling.
 # Each archive is self-installing: the binary, install.sh (install.ps1 on
-# Windows), README and LICENSE. The code-index-search mod is inside the binary
+# Windows), README, LICENSE and THIRD_PARTY_NOTICES.md. The code-index-search mod is inside the binary
 # (`code-index install-mod`).
 # Usage: scripts/build-release.sh [VERSION]
 set -euo pipefail
@@ -15,7 +15,7 @@ for t in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows
   stage="$OUT/$name"; mkdir -p "$stage"
   exe=code-index; [ "$os" = windows ] && exe=code-index.exe
   ( cd "$ROOT" && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$stage/$exe" ./cmd/code-index )
-  cp "$ROOT/LICENSE" "$ROOT/README.md" "$stage/"
+  cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$ROOT/README.md" "$stage/"
   cp "$ROOT/plugins/code-index-search/skills/code-search/SKILL.md" "$stage/SKILL.md"
   if [ "$os" = windows ]; then cp "$ROOT/scripts/install.ps1" "$stage/"; else cp "$ROOT/scripts/install.sh" "$stage/"; chmod 0755 "$stage/install.sh"; fi
   if [ "$os" = windows ]; then ( cd "$OUT" && zip -qr "$name.zip" "$name" ); else tar -C "$OUT" -czf "$OUT/$name.tar.gz" "$name"; fi

@@ -102,7 +102,9 @@ func cmdSetup(args []string, out, errw io.Writer) int {
 	}
 	st := s.plugin(c, bin, *noMod)
 	s.skill(st, *noSkill)
-	s.hooks(c, st)
+	if !*noMod || !*noSkill { // declining both leaves ~/.claude, settings.json included, alone
+		s.hooks(c, st)
+	}
 	s.config(*writeConfig)
 
 	switch {

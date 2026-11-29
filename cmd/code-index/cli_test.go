@@ -338,7 +338,7 @@ func TestPerRepoDatabaseInGitRepo(t *testing.T) {
 		t.Fatalf("index output: %s", out)
 	}
 	if _, err := os.Stat(e.dbPath); err != nil {
-		t.Fatalf("database not at <root>/.index/code.sqlite: %v", err)
+		t.Fatalf("database not at the default path: %v", err)
 	}
 	if fi, _ := os.Stat(filepath.Join(e.root, ".index")); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
 		t.Errorf(".index mode = %v, want 0700", fi.Mode().Perm())
@@ -480,3 +480,26 @@ func fakeLookPath(name string) (string, error) {
 }
 
 func init() { lookPath = fakeLookPath }
+
+func TestInstallSkillDoesNotOverwrite(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmp, ".claude"))
+	target := filepath.Join(tmp, ".claude", "skills", "code-search", "SKILL.md")
+	mustOK(t, "install-skill")
+	if out := mustOK(t, "install-skill"); !strings.Contains(out, "already installed") {
+		t.Errorf("second install: %s", out)
+	}
+	os.WriteFile(target, []byte("mine\n"), 0o644)
+	if code, _, errw := cli(t, "install-skill"); code == 0 || !strings.Contains(errw, "--force") {
+		t.Errorf("overwrite without --force: %d %q", code, errw)
+	}
+	if b, _ := os.ReadFile(target); string(b) != "mine\n" {
+		t.Errorf("file was overwritten: %q", b)
+	}
+	mustOK(t, "install-skill", "--force")
+	if b, _ := os.ReadFile(target); string(b) == "mine\n" {
+		t.Error("--force did not overwrite")
+	}
+}

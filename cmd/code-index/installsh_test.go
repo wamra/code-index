@@ -86,7 +86,7 @@ func (s *installSh) run(t *testing.T, args ...string) (int, string) {
 func TestInstallShTwiceInstallsOnce(t *testing.T) {
 	s := newInstallSh(t)
 	f := s.f
-	code, out := s.run(t)
+	code, out := s.run(t, "--yes")
 	if code != 0 {
 		t.Fatalf("first run: exit %d\n%s", code, out)
 	}
@@ -111,7 +111,7 @@ func TestInstallShTwiceInstallsOnce(t *testing.T) {
 	before := f.snapshot(t)
 	beforeBin, _ := os.ReadFile(filepath.Join(s.binDir, "code-index"))
 
-	code, out = s.run(t)
+	code, out = s.run(t, "--yes")
 	if code != 0 {
 		t.Fatalf("second run: exit %d\n%s", code, out)
 	}
@@ -152,7 +152,7 @@ func TestInstallShConvergesFromTheOldState(t *testing.T) {
 		t.Error("--dry-run installed the binary")
 	}
 
-	code, out = s.run(t)
+	code, out = s.run(t, "--yes")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
@@ -167,7 +167,7 @@ func TestInstallShConvergesFromTheOldState(t *testing.T) {
 	if b, _ := os.ReadFile(f.settings()); string(b) != unrelatedSettings {
 		t.Errorf("settings.json:\n%s", b)
 	}
-	if code, out = s.run(t); code != 0 || !strings.Contains(out, "setup: no changes") {
+	if code, out = s.run(t, "--yes"); code != 0 || !strings.Contains(out, "setup: no changes") {
 		t.Errorf("rerun: exit %d\n%s", code, out)
 	}
 }
@@ -181,7 +181,7 @@ func TestInstallShFlags(t *testing.T) {
 	if _, err := os.Stat(s.f.configFile()); err == nil {
 		t.Error("a config file without --write-config")
 	}
-	if code, out = s.run(t, "--no-mod", "--write-config"); code != 0 || !strings.Contains(out, "wrote a starter config") {
+	if code, out = s.run(t, "--yes", "--no-mod", "--write-config"); code != 0 || !strings.Contains(out, "wrote a starter config") {
 		t.Errorf("--write-config: exit %d\n%s", code, out)
 	}
 	cmd := exec.Command(s.bash, filepath.Join("..", "..", "scripts", "install.sh"), "--bogus")

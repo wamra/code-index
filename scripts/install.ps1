@@ -5,13 +5,16 @@
 # converges instead of installing things twice: one plugin copy, one code-search skill, one trigger
 # for the automatic runs, no config file unless -WriteConfig. A second run right after the first
 # prints "setup: no changes".
+# Nothing under ~\.claude (the plugin, the skill, the trigger in settings.json) is touched
+# unless you agree: pass -Yes, or answer the prompt in an interactive console. Without either,
+# only the binary is installed and the ~\.claude steps are skipped. -DryRun never asks.
 # UNTESTED on Windows: written and parse-checked on macOS only.
 #
-# Usage: install.ps1 [-Binary FILE] [-BinDir DIR] [-NoSkill] [-NoMod] [-WriteConfig] [-DryRun]
+# Usage: install.ps1 [-Binary FILE] [-BinDir DIR] [-Yes] [-NoSkill] [-NoMod] [-WriteConfig] [-DryRun]
 param(
   [string]$Binary = '',
   [string]$BinDir = (Join-Path $env:LOCALAPPDATA 'code-index\bin'),
-  [switch]$NoSkill, [switch]$NoMod, [switch]$WriteConfig, [switch]$DryRun
+  [switch]$Yes, [switch]$NoSkill, [switch]$NoMod, [switch]$WriteConfig, [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -72,6 +75,16 @@ try {
   if ($NoMod) { $setupArgs += '--no-mod' }
   if ($WriteConfig) { $setupArgs += '--write-config' }
   if ($DryRun) { $setupArgs += '--dry-run' }
+  if (-not $DryRun -and -not $Yes -and -not ($NoSkill -and $NoMod)) {
+    $ok = $false
+    if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+      $ok = ((Read-Host 'Let setup change ~\.claude (the code-index-search plugin, the code-search skill, the automatic-index trigger)? [y/N]') -match '^(y|yes)$')
+    }
+    if (-not $ok) {
+      Write-Host 'skipped: the ~\.claude steps (not confirmed; pass -Yes to do them, or run code-index setup later)'
+      $setupArgs += '--no-skill', '--no-mod'
+    }
+  }
   Write-Host '== setup'
   & $runner @setupArgs
   $rc = $LASTEXITCODE
