@@ -19,7 +19,7 @@ import (
 // The setup tests run the real command against the fake claude (see mod_test.go)
 // with HOME, XDG_DATA_HOME and CLAUDE_CONFIG_DIR in temp directories.
 
-const publishedID = "code-index-search@code-index-plugin"
+const publishedID = "code-index@wammy-plugins"
 
 func (f *fakeClaude) skillFile() string {
 	return filepath.Join(f.cfg, "skills", "code-search", "SKILL.md")
@@ -61,7 +61,7 @@ func (f *fakeClaude) seedPublished(t *testing.T, withSkill bool) {
 	} else {
 		os.MkdirAll(gh, 0o755)
 	}
-	st.Marketplaces["code-index-plugin"] = filepath.Join(filepath.Dir(f.dir), "gh-marketplace")
+	st.Marketplaces["wammy-plugins"] = filepath.Join(filepath.Dir(f.dir), "gh-marketplace")
 	st.Plugins[publishedID] = map[string]string{}
 	st.Paths[publishedID] = gh
 	f.writeState(t, st)
@@ -126,8 +126,8 @@ func TestSetupFreshThenNothingToDo(t *testing.T) {
 	out := mustOK(t, "setup", "--binary", bin, "--previous-version", "")
 	for prefix, want := range map[string]string{
 		"binary:": "installed " + versionString(),
-		"plugin:": "installed code-index-search@code-index",
-		"skill:":  "provided by the plugin code-index-search@code-index",
+		"plugin:": "installed code-index@code-index",
+		"skill:":  "provided by the plugin code-index@code-index",
 		"hooks:":  "none",
 		"config:": "no file",
 	} {
@@ -135,7 +135,7 @@ func TestSetupFreshThenNothingToDo(t *testing.T) {
 			t.Errorf("%s line %q lacks %q\n%s", prefix, l, want, out)
 		}
 	}
-	want := []string{"plugin marketplace add " + f.modDir(), "plugin install code-index-search@code-index --config binary=" + bin}
+	want := []string{"plugin marketplace add " + f.modDir(), "plugin install code-index@code-index --config binary=" + bin}
 	if got := f.mutating(f.calls(t)); !reflect.DeepEqual(got, want) {
 		t.Errorf("claude calls:\n got %q\nwant %q", got, want)
 	}
@@ -242,16 +242,16 @@ func TestSetupUpgradeFromStandaloneSkillAndLocalPlugin(t *testing.T) {
 	if !strings.Contains(out, "WARN: the mod's binary option pointed at "+bin1) {
 		t.Errorf("no repoint warning:\n%s", out)
 	}
-	if got := f.state(t).Plugins["code-index-search@code-index"]["binary"]; got != bin2 {
+	if got := f.state(t).Plugins["code-index@code-index"]["binary"]; got != bin2 {
 		t.Errorf("binary option %q, want %q", got, bin2)
 	}
-	if got, want := f.mutating(f.calls(t)), []string{"plugin configure code-index-search@code-index --values-stdin"}; !reflect.DeepEqual(got, want) {
+	if got, want := f.mutating(f.calls(t)), []string{"plugin configure code-index@code-index --values-stdin"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("calls:\n got %q\nwant %q", got, want)
 	}
 	// a stale marketplace directory is rewritten and the plugin updated
 	os.WriteFile(filepath.Join(f.modDir(), "stale.txt"), []byte("x"), 0o644)
 	out = mustOK(t, setupArgs(bin2)...)
-	want := []string{"plugin marketplace update code-index", "plugin update code-index-search@code-index", "plugin configure code-index-search@code-index --values-stdin"}
+	want := []string{"plugin marketplace update code-index", "plugin update code-index@code-index", "plugin configure code-index@code-index --values-stdin"}
 	if got := f.mutating(f.calls(t)); !reflect.DeepEqual(got, want) {
 		t.Errorf("refresh calls:\n got %q\nwant %q", got, want)
 	}
@@ -343,10 +343,10 @@ func TestSetupRemovesTheLocalCopyWhenBothAreInstalled(t *testing.T) {
 	f.seedPublished(t, true)
 	f.calls(t)
 	out := mustOK(t, setupArgs(bin)...)
-	if l := setupLine(out, "plugin:"); !strings.Contains(l, publishedID+" in use") || !strings.Contains(l, "removed the duplicate code-index-search@code-index") {
+	if l := setupLine(out, "plugin:"); !strings.Contains(l, publishedID+" in use") || !strings.Contains(l, "removed the duplicate code-index@code-index") {
 		t.Errorf("plugin line %q", l)
 	}
-	want := []string{"plugin uninstall code-index-search@code-index", "plugin marketplace remove code-index"}
+	want := []string{"plugin uninstall code-index@code-index", "plugin marketplace remove code-index"}
 	if got := f.mutating(f.calls(t)); !reflect.DeepEqual(got, want) {
 		t.Errorf("calls:\n got %q\nwant %q", got, want)
 	}
@@ -354,7 +354,7 @@ func TestSetupRemovesTheLocalCopyWhenBothAreInstalled(t *testing.T) {
 	if _, ok := st.Plugins[publishedID]; !ok || len(st.Plugins) != 1 {
 		t.Errorf("plugins: %+v", st.Plugins)
 	}
-	if _, ok := st.Marketplaces["code-index-plugin"]; !ok || len(st.Marketplaces) != 1 {
+	if _, ok := st.Marketplaces["wammy-plugins"]; !ok || len(st.Marketplaces) != 1 {
 		t.Errorf("marketplaces: %+v", st.Marketplaces)
 	}
 	if _, err := os.Stat(f.modDir()); err == nil {
@@ -378,7 +378,7 @@ func TestSetupBothInstalledButMarketplaceIsNotOurs(t *testing.T) {
 	f.seedPublished(t, true)
 	f.calls(t)
 	out := mustOK(t, setupArgs(bin)...)
-	if got, want := f.mutating(f.calls(t)), []string{"plugin uninstall code-index-search@code-index"}; !reflect.DeepEqual(got, want) {
+	if got, want := f.mutating(f.calls(t)), []string{"plugin uninstall code-index@code-index"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("calls:\n got %q\nwant %q", got, want)
 	}
 	if !strings.Contains(out, "left registered") {
@@ -509,7 +509,7 @@ func TestSetupWithoutClaude(t *testing.T) {
 	// a plugin recorded in settings.json is still seen: no standalone skill beside it
 	os.Remove(skill)
 	os.MkdirAll(filepath.Join(tmp, "claude"), 0o755)
-	os.WriteFile(filepath.Join(tmp, "claude", "settings.json"), []byte(`{"enabledPlugins":{"code-index-search@code-index":true}}`), 0o644)
+	os.WriteFile(filepath.Join(tmp, "claude", "settings.json"), []byte(`{"enabledPlugins":{"code-index@code-index":true}}`), 0o644)
 	out = mustOK(t, setupArgs(bin)...)
 	if _, err := os.Stat(skill); err == nil || !strings.Contains(setupLine(out, "skill:"), "provided by the plugin") {
 		t.Errorf("skill beside a plugin: %q", setupLine(out, "skill:"))
@@ -632,7 +632,7 @@ func TestSetupMissingBinary(t *testing.T) {
 func TestDoctorFlagsDuplicates(t *testing.T) {
 	f := newFakeClaude(t)
 	f.writeSkill(t, embeddedSkill(t))
-	os.WriteFile(f.settings(), []byte(`{"enabledPlugins":{"code-index-search@code-index":true,"code-index-search@code-index-plugin":true}}`), 0o644)
+	os.WriteFile(f.settings(), []byte(`{"enabledPlugins":{"code-index@code-index":true,"code-index@wammy-plugins":true}}`), 0o644)
 	_, out, _ := cli(t, "doctor", "--no-index")
 	for _, w := range []string{"duplicate plugin", "duplicate skill"} {
 		if !strings.Contains(out, w) {
@@ -640,7 +640,7 @@ func TestDoctorFlagsDuplicates(t *testing.T) {
 		}
 	}
 	os.Remove(f.skillFile())
-	os.WriteFile(f.settings(), []byte(`{"enabledPlugins":{"code-index-search@code-index":true}}`), 0o644)
+	os.WriteFile(f.settings(), []byte(`{"enabledPlugins":{"code-index@code-index":true}}`), 0o644)
 	_, out, _ = cli(t, "doctor", "--no-index")
 	if strings.Contains(out, "duplicate") {
 		t.Errorf("doctor flags a single plugin:\n%s", out)
@@ -684,7 +684,7 @@ func TestModDirMatches(t *testing.T) {
 		t.Error("an extra file matches")
 	}
 	os.Remove(filepath.Join(dir, "extra"))
-	p := filepath.Join(dir, "plugins", "code-index-search", "README.md")
+	p := filepath.Join(dir, "plugins", "code-index", "README.md")
 	os.WriteFile(p, []byte("changed"), 0o644)
 	if modDirMatches(dir) {
 		t.Error("a changed file matches")
@@ -714,5 +714,16 @@ func TestSetupLeavesANativeInstallFromTheRepositoryMarketplace(t *testing.T) {
 	}
 	if st := f.state(t); st.Marketplaces["code-index"] != cache {
 		t.Errorf("marketplace replaced: %+v", st.Marketplaces)
+	}
+}
+
+func TestDoctorFlagsTheLegacyPluginName(t *testing.T) {
+	f := newFakeClaude(t)
+	os.WriteFile(f.settings(), []byte(`{"enabledPlugins":{"code-index-search@code-index-plugin":true}}`), 0o644)
+	_, out, _ := cli(t, "doctor", "--no-index")
+	for _, w := range []string{"legacy plugin", "code-index-search@code-index-plugin is the old plugin name", "claude plugin uninstall code-index-search@code-index-plugin", "claude plugin install code-index@wammy-plugins"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("doctor lacks %q:\n%s", w, out)
+		}
 	}
 }

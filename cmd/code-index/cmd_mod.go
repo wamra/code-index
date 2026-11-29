@@ -237,7 +237,7 @@ func (c claudeRunner) plugins() (list []pluginEntry, known bool) {
 	return list, true
 }
 
-// pluginInstalled reports whether code-index-search@code-index is installed.
+// pluginInstalled reports whether code-index@code-index is installed.
 func (c claudeRunner) pluginInstalled() (installed, known bool) {
 	list, known := c.plugins()
 	for _, e := range list {

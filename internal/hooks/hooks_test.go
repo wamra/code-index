@@ -226,10 +226,10 @@ func TestPluginEnabled(t *testing.T) {
 		}
 		return p
 	}
-	on := w("on.json", `{"enabledPlugins":{"code-index-search@code-index-plugin":true,"other@x":false}}`)
-	off := w("off.json", `{"enabledPlugins":{"code-index-search@code-index-plugin":false}}`)
-	other := w("other.json", `{"enabledPlugins":{"code-index-searcher@x":true,"code-index@x":true}}`)
-	odd := w("odd.json", `{"enabledPlugins":{"code-index-search@x":"yes"}}`)
+	on := w("on.json", `{"enabledPlugins":{"code-index@wammy-plugins":true,"other@x":false}}`)
+	off := w("off.json", `{"enabledPlugins":{"code-index@wammy-plugins":false,"code-index-search@code-index-plugin":false}}`)
+	other := w("other.json", `{"enabledPlugins":{"code-index-searcher@x":true,"code-indexer@x":true}}`)
+	odd := w("odd.json", `{"enabledPlugins":{"code-index@x":"yes"}}`)
 	bad := w("bad.json", `{`)
 	none := w("none.json", `{}`)
 	missing := filepath.Join(dir, "missing.json")
@@ -238,5 +238,21 @@ func TestPluginEnabled(t *testing.T) {
 	}
 	if PluginEnabled(off, other, odd, bad, none, missing) || PluginEnabled() {
 		t.Fatal("a disabled or different plugin counted as enabled")
+	}
+	legacy := w("legacy.json", `{"enabledPlugins":{"code-index-search@code-index-plugin":true}}`)
+	if !PluginEnabled(legacy) {
+		t.Fatal("legacy code-index-search plugin not found")
+	}
+	if !IsPluginKey("code-index@x") || !IsPluginKey("code-index-search@x") || IsPluginKey("code-indexer@x") {
+		t.Fatal("IsPluginKey")
+	}
+	if IsLegacyPluginKey("code-index@x") || !IsLegacyPluginKey("code-index-search@x") {
+		t.Fatal("IsLegacyPluginKey")
+	}
+	msg := LegacyPluginMessage("code-index-search@wammy-plugins")
+	for _, w := range []string{"old plugin name", "claude plugin uninstall code-index-search@wammy-plugins", "claude plugin install code-index@wammy-plugins"} {
+		if !strings.Contains(msg, w) {
+			t.Fatalf("legacy message %q lacks %q", msg, w)
+		}
 	}
 }

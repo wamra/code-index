@@ -23,7 +23,7 @@ func cmdInstallHooks(args []string, out, errw io.Writer) int {
 	binary := fs.String("binary", "", "binary the hooks run (default: this executable)")
 	dry := fs.Bool("dry-run", false, "print the diff and change nothing")
 	uninstall := fs.Bool("uninstall", false, "remove the code-index hooks (and nothing else)")
-	force := fs.Bool("force", false, "write the hooks even though the code-index-search plugin is enabled and runs the index itself (every trigger would then start two runs)")
+	force := fs.Bool("force", false, "write the hooks even though the code-index plugin is enabled and runs the index itself (every trigger would then start two runs)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil || len(pos) != 0 {
 		return 2

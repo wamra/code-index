@@ -12,7 +12,11 @@ import (
 	"github.com/wamra/code-index/internal/hooks"
 )
 
-const modPluginName = "code-index-search"
+const modPluginName = "code-index"
+
+// isModPluginKey reports whether an enabledPlugins or pluginConfigs key is the
+// plugin under its current name or the legacy one (code-index-search).
+func isModPluginKey(k string) bool { return k == modPluginName || hooks.IsPluginKey(k) }
 
 // pluginSettingsFiles lists the settings files that can enable a plugin: the
 // given user settings.json plus the project and local settings of the working
@@ -56,13 +60,13 @@ func modAutoStateFile(path string) (enabled, auto bool) {
 		return false, true
 	}
 	for k, on := range s.EnabledPlugins {
-		if on && (k == modPluginName || strings.HasPrefix(k, modPluginName+"@")) {
+		if on && isModPluginKey(k) {
 			enabled = true
 		}
 	}
 	auto = true
 	for k, c := range s.PluginConfigs {
-		if k == modPluginName || strings.HasPrefix(k, modPluginName+"@") {
+		if isModPluginKey(k) {
 			if v, ok := c.Options["auto_index"].(bool); ok && !v {
 				auto = false
 			}
@@ -71,7 +75,7 @@ func modAutoStateFile(path string) (enabled, auto bool) {
 	return enabled, auto
 }
 
-// enabledModPlugins lists the enabled code-index-search plugin ids in the Claude
+// enabledModPlugins lists the enabled code-index plugin ids (current and legacy name) in the Claude
 // Code settings.json at path, sorted.
 func enabledModPlugins(path string) []string {
 	b, err := os.ReadFile(path)
@@ -86,7 +90,7 @@ func enabledModPlugins(path string) []string {
 	}
 	var ids []string
 	for k, on := range s.EnabledPlugins {
-		if on && strings.HasPrefix(k, modPluginName+"@") {
+		if on && hooks.IsPluginKey(k) {
 			ids = append(ids, k)
 		}
 	}
@@ -102,6 +106,11 @@ func duplicateChecks(add func(level, name, format string, a ...any)) {
 	ids := enabledModPlugins(filepath.Join(claudeDir(), "settings.json"))
 	if len(ids) > 1 {
 		add("WARN", "duplicate plugin", "%s are all enabled: every tool is registered twice and each edit starts two automatic runs; run `code-index setup` (it keeps %s and removes the local copy)", strings.Join(ids, ", "), publishedPluginID)
+	}
+	for _, id := range ids {
+		if hooks.IsLegacyPluginKey(id) {
+			add("WARN", "legacy plugin", "%s", hooks.LegacyPluginMessage(id))
+		}
 	}
 	skill := filepath.Join(skillsDir(""), "code-search", "SKILL.md")
 	if _, err := os.Stat(skill); err == nil && len(ids) > 0 {

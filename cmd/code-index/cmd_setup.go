@@ -22,7 +22,7 @@ const publishedPluginID = modPlugin + "@" + codeindex.PublishedMarketplaceName
 
 // setup is what the installer scripts run after they have put the binary in
 // place. It converges the machine to exactly one of each: this binary, one copy
-// of the code-index-search plugin, one code-search skill, one trigger for the
+// of the code-index plugin, one code-search skill, one trigger for the
 // automatic runs. The decisions live here so install.sh and install.ps1 stay
 // thin and behave the same. Every run prints one line per item, and ends with
 // "setup: no changes" when it changed nothing.
@@ -184,7 +184,7 @@ func detectModPlugins(c *claudeRunner) (ours []pluginEntry, claudeKnown bool) {
 		}
 	}
 	for _, e := range all {
-		if strings.HasPrefix(e.ID, modPlugin+"@") {
+		if hooks.IsPluginKey(e.ID) {
 			ours = append(ours, e)
 		}
 	}
@@ -252,11 +252,17 @@ func (s *setupRun) plugin(c *claudeRunner, bin string, noMod bool) modState {
 		s.fail("plugin", "%v", err)
 		return serving(list)
 	}
-	// code-index-search@code-index installed from the repository marketplace (registered from
-	// GitHub, not from our directory) is the published plugin under the shared name: leave it
+	// code-index@code-index whose marketplace is registered from somewhere other than our
+	// directory is not the copy this command wrote (the published plugin under the shared
+	// name, or a checkout): leave it
 	if local != nil && gh == nil {
 		if found, atDir, known := c.marketplace(dir); known && found && !atDir {
 			gh, local = local, nil
+		}
+	}
+	for _, e := range list {
+		if hooks.IsLegacyPluginKey(e.ID) {
+			s.sub("WARN", "%s", hooks.LegacyPluginMessage(e.ID))
 		}
 	}
 	switch {

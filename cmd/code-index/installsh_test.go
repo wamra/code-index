@@ -90,7 +90,7 @@ func TestInstallShTwiceInstallsOnce(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("first run: exit %d\n%s", code, out)
 	}
-	for _, w := range []string{"binary: installed ", "plugin: installed code-index-search@code-index", "setup: 2 change(s) made", "== health check"} {
+	for _, w := range []string{"binary: installed ", "plugin: installed code-index@code-index", "setup: 2 change(s) made", "== health check"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("first run lacks %q:\n%s", w, out)
 		}
@@ -115,7 +115,7 @@ func TestInstallShTwiceInstallsOnce(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("second run: exit %d\n%s", code, out)
 	}
-	for _, w := range []string{"binary: already at ", "plugin: code-index-search@code-index up to date", "setup: no changes"} {
+	for _, w := range []string{"binary: already at ", "plugin: code-index@code-index up to date", "setup: no changes"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("second run lacks %q:\n%s", w, out)
 		}

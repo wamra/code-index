@@ -168,14 +168,14 @@ func TestDoctorReportsWhichAutomationIsActive(t *testing.T) {
 	b, _ := os.ReadFile(settings)
 	var m map[string]any
 	json.Unmarshal(b, &m)
-	m["enabledPlugins"] = map[string]any{"code-index-search@code-index": true}
+	m["enabledPlugins"] = map[string]any{"code-index@code-index": true}
 	b, _ = json.Marshal(m)
 	os.WriteFile(settings, b, 0o644)
 	if l := line(doctor()); !strings.HasPrefix(l, "WARN") || !strings.Contains(l, "BOTH") {
 		t.Errorf("both: %q", l)
 	}
 	// the mod's option off: hooks only
-	m["pluginConfigs"] = map[string]any{"code-index-search@code-index": map[string]any{"options": map[string]any{"auto_index": false}}}
+	m["pluginConfigs"] = map[string]any{"code-index@code-index": map[string]any{"options": map[string]any{"auto_index": false}}}
 	b, _ = json.Marshal(m)
 	os.WriteFile(settings, b, 0o644)
 	if l := line(doctor()); !strings.HasPrefix(l, "ok") || !strings.Contains(l, "install-hooks") || strings.Contains(l, "BOTH") {
@@ -189,7 +189,7 @@ func TestDoctorReportsWhichAutomationIsActive(t *testing.T) {
 	delete(m, "pluginConfigs")
 	b, _ = json.Marshal(m)
 	os.WriteFile(settings, b, 0o644)
-	if l := line(doctor()); !strings.HasPrefix(l, "ok") || !strings.Contains(l, "provided by the code-index-search plugin") {
+	if l := line(doctor()); !strings.HasPrefix(l, "ok") || !strings.Contains(l, "provided by the code-index plugin") {
 		t.Errorf("mod only: %q", l)
 	}
 	// auto off
@@ -209,7 +209,7 @@ func TestInstallHooksRefusesWhenThePluginIsEnabled(t *testing.T) {
 	e := setupOpts(t, "", "")
 	mustOK(t, "index", e.root, "--quiet")
 	settings := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "settings.json")
-	on := `{"enabledPlugins":{"code-index-search@code-index-plugin":true}}` + "\n"
+	on := `{"enabledPlugins":{"code-index@wammy-plugins":true}}` + "\n"
 	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestInstallHooksRefusesWhenThePluginIsEnabled(t *testing.T) {
 	}
 	// doctor with the plugin only
 	_, doc, _ := cli(t, "doctor")
-	if !strings.Contains(doc, "provided by the code-index-search plugin") {
+	if !strings.Contains(doc, "provided by the code-index plugin") {
 		t.Errorf("doctor, plugin only:\n%s", doc)
 	}
 	// uninstall is never refused
@@ -244,7 +244,7 @@ func TestInstallHooksRefusesWhenThePluginIsEnabled(t *testing.T) {
 	}
 	// the plugin's own runs turned off: the hooks are the only trigger, no --force needed
 	mustOK(t, "install-hooks", "--uninstall")
-	off := `{"enabledPlugins":{"code-index-search@code-index-plugin":true},"pluginConfigs":{"code-index-search@code-index-plugin":{"options":{"auto_index":false}}}}` + "\n"
+	off := `{"enabledPlugins":{"code-index@wammy-plugins":true},"pluginConfigs":{"code-index@wammy-plugins":{"options":{"auto_index":false}}}}` + "\n"
 	os.WriteFile(settings, []byte(off), 0o644)
 	mustOK(t, "install-hooks", "--binary", "/b/code-index")
 }
@@ -263,12 +263,52 @@ func TestPluginDetectionReadsUserProjectAndLocalSettings(t *testing.T) {
 		t.Fatal("enabled with no settings")
 	}
 	os.MkdirAll(filepath.Join(dir, ".claude"), 0o755)
-	os.WriteFile(files[2], []byte(`{"enabledPlugins":{"code-index-search@x":true}}`), 0o644)
+	os.WriteFile(files[2], []byte(`{"enabledPlugins":{"code-index@x":true}}`), 0o644)
 	if on, auto := modAutoState(files...); !on || !auto {
 		t.Fatalf("local settings not read: %v %v", on, auto)
 	}
-	os.WriteFile(files[1], []byte(`{"pluginConfigs":{"code-index-search@x":{"options":{"auto_index":false}}}}`), 0o644)
+	os.WriteFile(files[1], []byte(`{"pluginConfigs":{"code-index@x":{"options":{"auto_index":false}}}}`), 0o644)
 	if on, auto := modAutoState(files...); !on || auto {
 		t.Fatalf("auto_index off in project settings not read: %v %v", on, auto)
+	}
+}
+
+// An install under the old plugin name (code-index-search, v0.7.0) still counts as
+// the plugin: install-hooks refuses, doctor sees it as the trigger and says it is the
+// old name, with the two commands that move to the new one.
+func TestLegacyPluginNameIsDetected(t *testing.T) {
+	e := setupOpts(t, "", "")
+	mustOK(t, "index", e.root, "--quiet")
+	settings := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"enabledPlugins":{"code-index-search@wammy-plugins":true}}` + "\n"
+	if err := os.WriteFile(settings, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errw := cli(t, "install-hooks", "--binary", "/b/code-index")
+	if code == 0 || !strings.Contains(errw, "plugin is enabled") {
+		t.Fatalf("want a refusal for the legacy name, got %d %q", code, errw)
+	}
+	if got := readFileT(t, settings); got != legacy {
+		t.Fatalf("settings changed despite the refusal: %s", got)
+	}
+	_, doc, _ := cli(t, "doctor")
+	for _, w := range []string{
+		"provided by the code-index plugin",
+		"code-index-search@wammy-plugins is the old plugin name",
+		"claude plugin uninstall code-index-search@wammy-plugins",
+		"claude plugin install code-index@wammy-plugins",
+	} {
+		if !strings.Contains(doc, w) {
+			t.Errorf("doctor lacks %q:\n%s", w, doc)
+		}
+	}
+	// the new name alone: no legacy warning
+	os.WriteFile(settings, []byte(`{"enabledPlugins":{"code-index@wammy-plugins":true}}`+"\n"), 0o644)
+	_, doc, _ = cli(t, "doctor")
+	if strings.Contains(doc, "old plugin name") {
+		t.Errorf("doctor warns about the legacy name for the current one:\n%s", doc)
 	}
 }

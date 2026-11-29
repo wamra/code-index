@@ -675,8 +675,28 @@ func splitLines(b []byte) []string {
 }
 
 // PluginPrefix starts the key of the code-index plugin in enabledPlugins
-// ("code-index-search@<marketplace>").
-const PluginPrefix = "code-index-search@"
+// ("code-index@<marketplace>").
+const PluginPrefix = "code-index@"
+
+// LegacyPluginPrefix starts the key the plugin had in v0.7.0, when it was named
+// code-index-search. Such an install still runs the automatic index runs, so
+// every check treats it like the current name.
+const LegacyPluginPrefix = "code-index-search@"
+
+// IsPluginKey reports whether an enabledPlugins key names the code-index plugin
+// under its current or its legacy name.
+func IsPluginKey(k string) bool {
+	return strings.HasPrefix(k, PluginPrefix) || IsLegacyPluginKey(k)
+}
+
+// IsLegacyPluginKey reports whether an enabledPlugins key uses the old plugin name.
+func IsLegacyPluginKey(k string) bool { return strings.HasPrefix(k, LegacyPluginPrefix) }
+
+// LegacyPluginMessage says that id carries the old plugin name and prints the
+// two commands that move to the new one.
+func LegacyPluginMessage(id string) string {
+	return fmt.Sprintf("%s is the old plugin name (now code-index); move with `claude plugin uninstall %s` then `claude plugin install code-index@wammy-plugins`", id, id)
+}
 
 // PluginEnabled reports whether any of the settings files enables the code-index
 // plugin. The plugin starts the same automatic index runs, so with it enabled
@@ -695,7 +715,7 @@ func PluginEnabled(settingsPaths ...string) bool {
 			continue
 		}
 		for k, v := range root.Enabled {
-			if on, _ := v.(bool); on && strings.HasPrefix(k, PluginPrefix) {
+			if on, _ := v.(bool); on && IsPluginKey(k) {
 				return true
 			}
 		}

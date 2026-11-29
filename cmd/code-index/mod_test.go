@@ -264,22 +264,22 @@ func TestInstallModFresh(t *testing.T) {
 	bin := fakeBinary(t)
 	dir := filepath.Join(f.xdg, "code-index", "marketplace")
 	out := mustOK(t, "install-mod", "--binary", bin)
-	for _, p := range []string{".claude-plugin/marketplace.json", "plugins/code-index-search/.claude-plugin/plugin.json", "plugins/code-index-search/hooks/hooks.json", "plugins/code-index-search/hooks/register.ts", "plugins/code-index-search/README.md"} {
+	for _, p := range []string{".claude-plugin/marketplace.json", "plugins/code-index/.claude-plugin/plugin.json", "plugins/code-index/hooks/hooks.json", "plugins/code-index/hooks/register.ts", "plugins/code-index/README.md"} {
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(p))); err != nil {
 			t.Errorf("missing %s: %v", p, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "plugins", "code-index-search", "hooks", "register.test.ts")); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, "plugins", "code-index", "hooks", "register.test.ts")); err == nil {
 		t.Error("the test file was written")
 	}
 	want := []string{
 		"plugin marketplace add " + dir,
-		"plugin install code-index-search@code-index --config binary=" + bin,
+		"plugin install code-index@code-index --config binary=" + bin,
 	}
 	if got := f.mutating(f.calls(t)); !reflect.DeepEqual(got, want) {
 		t.Errorf("claude calls:\n got %q\nwant %q", got, want)
 	}
-	if st := f.state(t); st.Plugins["code-index-search@code-index"]["binary"] != bin {
+	if st := f.state(t); st.Plugins["code-index@code-index"]["binary"] != bin {
 		t.Errorf("state: %+v", st)
 	}
 	if !strings.Contains(out, "Restart Claude Code") {
@@ -302,13 +302,13 @@ func TestInstallModRepeatAndOtherBinary(t *testing.T) {
 	mustOK(t, "install-mod", "--binary", bin2)
 	want := []string{
 		"plugin marketplace update code-index",
-		"plugin update code-index-search@code-index",
-		"plugin configure code-index-search@code-index --values-stdin",
+		"plugin update code-index@code-index",
+		"plugin configure code-index@code-index --values-stdin",
 	}
 	if got := f.mutating(f.calls(t)); !reflect.DeepEqual(got, want) {
 		t.Errorf("repeat calls:\n got %q\nwant %q", got, want)
 	}
-	if st := f.state(t); st.Plugins["code-index-search@code-index"]["binary"] != bin2 {
+	if st := f.state(t); st.Plugins["code-index@code-index"]["binary"] != bin2 {
 		t.Errorf("binary option not updated: %+v", st)
 	}
 	if _, err := os.Stat(stale); err == nil {
@@ -331,7 +331,7 @@ func TestInstallModReplacesOtherSource(t *testing.T) {
 	want := []string{
 		"plugin marketplace remove code-index",
 		"plugin marketplace add " + dir,
-		"plugin install code-index-search@code-index --config binary=" + bin,
+		"plugin install code-index@code-index --config binary=" + bin,
 	}
 	if got := f.mutating(f.calls(t)); !reflect.DeepEqual(got, want) {
 		t.Errorf("calls:\n got %q\nwant %q", got, want)
@@ -345,7 +345,7 @@ func TestInstallModDefaultBinaryIsThisExecutable(t *testing.T) {
 	mustOK(t, "install-mod")
 	exe, _ := os.Executable()
 	exe, _ = filepath.EvalSymlinks(exe)
-	if got := f.state(t).Plugins["code-index-search@code-index"]["binary"]; got != exe {
+	if got := f.state(t).Plugins["code-index@code-index"]["binary"]; got != exe {
 		t.Errorf("binary = %q, want %q", got, exe)
 	}
 }
@@ -355,7 +355,7 @@ func TestInstallModDryRun(t *testing.T) {
 	bin := fakeBinary(t)
 	dir := filepath.Join(f.xdg, "code-index", "marketplace")
 	out := mustOK(t, "install-mod", "--dry-run", "--binary", bin)
-	for _, w := range []string{dir, "claude plugin marketplace add", "claude plugin install code-index-search@code-index --config " + quoteArg("binary="+bin)} {
+	for _, w := range []string{dir, "claude plugin marketplace add", "claude plugin install code-index@code-index --config " + quoteArg("binary="+bin)} {
 		if !strings.Contains(out, w) {
 			t.Errorf("dry run lacks %q:\n%s", w, out)
 		}
@@ -367,7 +367,7 @@ func TestInstallModDryRun(t *testing.T) {
 		t.Errorf("dry run called claude: %q", c)
 	}
 	out = mustOK(t, "install-mod", "--dry-run", "--uninstall")
-	if !strings.Contains(out, "claude plugin uninstall code-index-search@code-index") || !strings.Contains(out, "claude plugin marketplace remove code-index") {
+	if !strings.Contains(out, "claude plugin uninstall code-index@code-index") || !strings.Contains(out, "claude plugin marketplace remove code-index") {
 		t.Errorf("uninstall dry run:\n%s", out)
 	}
 }
@@ -390,7 +390,7 @@ func TestInstallModWithoutClaude(t *testing.T) {
 	if code == 0 || !strings.Contains(errw, "claude was not found on PATH") {
 		t.Errorf("exit %d, stderr %q", code, errw)
 	}
-	if !strings.Contains(out, "claude plugin marketplace add "+quoteArg(dir)) || !strings.Contains(out, "claude plugin install code-index-search@code-index --config "+quoteArg("binary="+bin)) {
+	if !strings.Contains(out, "claude plugin marketplace add "+quoteArg(dir)) || !strings.Contains(out, "claude plugin install code-index@code-index --config "+quoteArg("binary="+bin)) {
 		t.Errorf("commands not printed:\n%s", out)
 	}
 	if !isManagedModDir(dir) {
@@ -410,7 +410,7 @@ func TestInstallModUninstall(t *testing.T) {
 	f.calls(t)
 	mustOK(t, "install-mod", "--uninstall")
 	want := []string{
-		"plugin uninstall code-index-search@code-index",
+		"plugin uninstall code-index@code-index",
 		"plugin marketplace remove code-index",
 	}
 	if got := f.mutating(f.calls(t)); !reflect.DeepEqual(got, want) {
