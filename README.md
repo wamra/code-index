@@ -18,7 +18,7 @@ index instead of grepping and reading whole files: faster answers, far fewer tok
 
 ## Install
 
-Requires Claude Code.
+Requires Claude Code v2.1.287 or later (the plugin is a hooks module).
 
 ```
 claude plugin marketplace add wamra/wammy-plugins
@@ -34,7 +34,7 @@ claude plugin disable code-index@wammy-plugins
 claude plugin uninstall code-index@wammy-plugins
 ```
 
-Settings are optional: `/plugin configure code-index@wammy-plugins`. Updating or
+Settings are optional: `claude plugin configure code-index@wammy-plugins`. Updating or
 uninstalling never touches your indexes.
 
 ## License
