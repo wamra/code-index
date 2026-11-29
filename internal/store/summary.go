@@ -261,6 +261,14 @@ func PruneSummaries(ctx context.Context, db *sql.DB) (int, error) {
 	defer tx.Rollback()
 	const orphan = `NOT EXISTS (SELECT 1 FROM symbols s WHERE s.summary_key = summaries.content_key)
 		AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.summary_key = summaries.content_key)`
+	if HasTable(ctx, tx, "summary_vec") {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM summary_vec WHERE rowid IN (SELECT id FROM summaries WHERE `+orphan+`)`); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM summary_embeds WHERE summary_id IN (SELECT id FROM summaries WHERE `+orphan+`)`); err != nil {
+		return 0, err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM summary_fts WHERE rowid IN (SELECT id FROM summaries WHERE `+orphan+`)`); err != nil {
 		return 0, err
 	}
@@ -299,7 +307,8 @@ func putSummary(ctx context.Context, db *sql.DB, key, kind, fingerprint, text, r
 	var status string
 	var attempts int
 	var oldFP string
-	err = tx.QueryRow(`SELECT id, status, attempts, fingerprint FROM summaries WHERE content_key=?`, key).Scan(&id, &status, &attempts, &oldFP)
+	var oldText sql.NullString
+	err = tx.QueryRow(`SELECT id, status, attempts, fingerprint, text FROM summaries WHERE content_key=?`, key).Scan(&id, &status, &attempts, &oldFP, &oldText)
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -328,6 +337,12 @@ func putSummary(ctx context.Context, db *sql.DB, key, kind, fingerprint, text, r
 	}
 	if err != nil {
 		return err
+	}
+	if ok && exists && (!oldText.Valid || oldText.String != text) {
+		// the vector of the old text no longer describes the summary
+		if err := deleteSummaryVector(context.WithoutCancel(ctx), tx, id); err != nil {
+			return err
+		}
 	}
 	if ok {
 		if _, err := tx.Exec(`DELETE FROM summary_fts WHERE rowid=?`, id); err != nil {

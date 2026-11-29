@@ -285,3 +285,19 @@ func TestFactoryUnknownType(t *testing.T) {
 		t.Error("sentinel")
 	}
 }
+
+// The optional "provenance" key is read, round-trips, and is absent when unset.
+func TestParseLinesReadsOptionalProvenance(t *testing.T) {
+	in := `{"t":"call","name":"X","file":"/a.sh","line":1,"col":1,"resolution":"exact","provenance":"inferred"}` + "\n" +
+		`{"t":"call","name":"Y","file":"/a.sh","line":2,"col":1,"resolution":"exact"}` + "\n"
+	recs, skipped, err := ParseLines(strings.NewReader(in))
+	if err != nil || len(recs) != 2 || skipped != 0 {
+		t.Fatalf("recs=%+v skipped=%d err=%v", recs, skipped, err)
+	}
+	if recs[0].Provenance != "inferred" || recs[1].Provenance != "" {
+		t.Errorf("provenance = %q, %q", recs[0].Provenance, recs[1].Provenance)
+	}
+	if b, _ := json.Marshal(recs[1]); strings.Contains(string(b), "provenance") {
+		t.Errorf("marshal wrote an absent provenance: %s", b)
+	}
+}

@@ -14,13 +14,37 @@ import (
 
 const modPluginName = "code-index-search"
 
-// modAutoState reads the Claude Code settings.json at path and says whether
-// the code-index mod is enabled there and whether its automatic runs are on
-// (userConfig auto_index, default true). It reads only.
-func modAutoState(path string) (enabled, auto bool) {
+// pluginSettingsFiles lists the settings files that can enable a plugin: the
+// given user settings.json plus the project and local settings of the working
+// directory.
+func pluginSettingsFiles(user string) []string {
+	files := []string{user}
+	if wd, err := os.Getwd(); err == nil {
+		files = append(files, filepath.Join(wd, ".claude", "settings.json"), filepath.Join(wd, ".claude", "settings.local.json"))
+	}
+	return files
+}
+
+// modAutoState reads Claude Code settings files (user, project, local) and says
+// whether the code-index plugin is enabled in any of them and whether its
+// automatic runs are on (userConfig auto_index, default true; off when any file
+// turns it off). It reads only.
+func modAutoState(paths ...string) (enabled, auto bool) {
+	auto = true
+	for _, p := range paths {
+		on, a := modAutoStateFile(p)
+		enabled = enabled || on
+		auto = auto && a
+	}
+	return enabled, enabled && auto
+}
+
+// modAutoStateFile is modAutoState for one file; auto is false only when the
+// file turns the option off.
+func modAutoStateFile(path string) (enabled, auto bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return false, false
+		return false, true
 	}
 	var s struct {
 		EnabledPlugins map[string]bool `json:"enabledPlugins"`
@@ -29,7 +53,7 @@ func modAutoState(path string) (enabled, auto bool) {
 		} `json:"pluginConfigs"`
 	}
 	if json.Unmarshal(b, &s) != nil {
-		return false, false
+		return false, true
 	}
 	for k, on := range s.EnabledPlugins {
 		if on && (k == modPluginName || strings.HasPrefix(k, modPluginName+"@")) {
@@ -44,7 +68,7 @@ func modAutoState(path string) (enabled, auto bool) {
 			}
 		}
 	}
-	return enabled, enabled && auto
+	return enabled, auto
 }
 
 // enabledModPlugins lists the enabled code-index-search plugin ids in the Claude
@@ -91,7 +115,7 @@ func autoChecks(cfg config.Config, dbPath string, add func(level, name, format s
 	duplicateChecks(add)
 	settings := filepath.Join(claudeDir(), "settings.json")
 	events := hooks.Active(settings)
-	modOn, modAuto := modAutoState(settings)
+	modOn, modAuto := modAutoState(pluginSettingsFiles(settings)...)
 	x := cfg.Index
 	spend := ""
 	if *x.AutoEmbed {
@@ -112,7 +136,7 @@ func autoChecks(cfg config.Config, dbPath string, add func(level, name, format s
 	case len(events) > 0:
 		add("ok", "auto-index", "%s; triggered by install-hooks (%s in %s)", mode, strings.Join(events, ", "), settings)
 	case modAuto:
-		add("ok", "auto-index", "%s; triggered by the %s mod (option auto_index is on)", mode, modPluginName)
+		add("ok", "auto-index", "%s; provided by the %s plugin (its option auto_index is on)", mode, modPluginName)
 	case modOn:
 		add("WARN", "auto-index", "%s; the %s mod is installed but its option auto_index is off, and install-hooks is not installed: nothing triggers the runs", mode, modPluginName)
 	default:

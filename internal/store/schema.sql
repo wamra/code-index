@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS edges (
   line INTEGER, col INTEGER,
   source TEXT NOT NULL,           -- lsp | ast | lsp+ast
   confidence TEXT NOT NULL,       -- exact | alias | candidate | dynamic | unresolved
-  reason TEXT                     -- why the extractor chose this edge (direct, alias, call-hierarchy, ...); NULL when it said nothing
+  reason TEXT,                    -- why the extractor chose this edge (direct, alias, call-hierarchy, ...); NULL when it said nothing
+  provenance TEXT NOT NULL DEFAULT 'unknown'  -- exact | inferred | unknown (an edge written before provenance existed; rewritten when its language's edges are computed again)
 );
 CREATE INDEX IF NOT EXISTS edges_src ON edges(src_symbol_id);
 CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst_symbol_id);
@@ -119,3 +120,17 @@ CREATE TABLE IF NOT EXISTS vec_stash (
   embedding BLOB NOT NULL,
   PRIMARY KEY (file_id, text_sha256)
 ) WITHOUT ROWID;
+
+-- Which summaries have a vector, and for which embedder. summary_id is
+-- summaries.id and the rowid of summary_vec (created by store.EnsureVec once the
+-- embedding size is known, like chunk_vec). Summaries are content-addressed and
+-- keep their id when a file is re-indexed, so a vector stays valid for as long as
+-- the summary text and the embed fingerprint do. embedded_at is 'failed' for a
+-- summary the embedder refused (no vector row). The row goes when the summary
+-- text changes or the summary is pruned.
+CREATE TABLE IF NOT EXISTS summary_embeds (
+  summary_id INTEGER PRIMARY KEY,
+  content_key TEXT NOT NULL,
+  embed_fingerprint TEXT NOT NULL,
+  embedded_at TEXT NOT NULL
+);

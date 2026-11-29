@@ -11,13 +11,192 @@ const CHUNKS = 'mcp__code-index-search__chunks'
 const SUMMARIZE = 'mcp__code-index-search__summarize'
 const PATH = 'mcp__code-index-search__path'
 const STATUS = 'mcp__code-index-search__status'
+const MAP = 'mcp__code-index-search__map'
 const REINDEX = 'mcp__code-index-search__reindex'
 const MAX_TEXT = 12000
 
 // The one section the mod adds to the system prompt, only for a session whose directory is in a repo that has a code
 // index or will get one from the automatic run. It says which tool to reach for, nothing else.
 export const GUIDANCE_ID = 'code-index-search:guidance'
-export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X" and "find code that does Y", use the code-index tools first: ${SEARCH}, ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH} (also chunks, status, reindex). Fall back to Grep and Read for raw text, or when a tool reports no index or stale results; call ${REINDEX} when results look stale.`
+export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X (or my uncommitted diff: impact with diff)" and "find code that does Y", use the code-index tools first: ${SEARCH}, ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH} (also map: first overview; chunks, status, reindex). Fall back to Grep and Read for raw text, or when a tool reports no index or stale results; call ${REINDEX} when results look stale.`
+
+// The nudge: when the model calls Grep or Glob for what looks like one identifier, the call runs unchanged and the model reads
+// one short line after its result (the `context` of the tool.call result). At most NUDGE_CAP_DEFAULT per session unless the
+// nudge_cap option says otherwise.
+export const NUDGE_CAP_DEFAULT = 3
+const IDENT = '[A-Za-z_$][\\w$]{2,}'
+const IDENT_RE = new RegExp(`^${IDENT}(?:(?:\\.|::|#)[A-Za-z_$][\\w$]*)*$`)
+const DEFN_RE = new RegExp(`^(?:def|fn|func|function|class|struct|interface|type|enum|trait|const|let|var)\\s+(${IDENT})$`)
+
+// The name a Grep pattern looks up, or undefined for a broad regex: a bare identifier (optionally dotted or qualified), with
+// optional \b anchors or a trailing \( for a call, or a definition keyword followed by one.
+export function grepName(pattern: unknown): string | undefined {
+  if (typeof pattern !== 'string') return undefined
+  let p = pattern.trim()
+  if (p.length < 3 || p.length > 80) return undefined
+  p = p.replace(/^\\b/, '').replace(/\\b$/, '').replace(/\\\($/, '')
+  const d = DEFN_RE.exec(p)
+  if (d) return d[1]
+  return IDENT_RE.test(p) ? p : undefined
+}
+
+// The name a Glob pattern looks up: the file name part holds one identifier, with `*` around it and an optional extension
+// ("**/UserService*.ts"). `*.md`, `src/**`, `**/*.{ts,tsx}` and the like name no identifier.
+export function globName(pattern: unknown): string | undefined {
+  if (typeof pattern !== 'string') return undefined
+  const base = pattern.trim().split('/').pop() ?? ''
+  const core = base.replace(/\.\w+$/, '').replace(/^\*+|\*+$/g, '')
+  return base.length <= 80 && new RegExp(`^${IDENT}$`).test(core) && !core.endsWith('_') ? core : undefined
+}
+
+// ---- Bash searches ----------------------------------------------------------------------------------------------------
+// Builds of Claude Code without Grep and Glob search through Bash, so a command line that is one identifier search gets the
+// same hint. The parse is deliberately narrow: when anything is unclear (command substitution, a backslash outside quotes, an
+// unknown flag, a pattern file, two patterns, a regex) there is no hint.
+const OPS = new Set(['|', '||', '&&', ';', '&', '>', '>>', '<', '\n', '(', ')'])
+
+// Words and operators of a command line, or undefined for anything not worth guessing at.
+export function shellWords(cmd: string): { w: string; op: boolean }[] | undefined {
+  if (cmd.includes('`') || cmd.includes('$(') || cmd.includes('${') || cmd.length > 2000) return undefined
+  const out: { w: string; op: boolean }[] = []
+  let cur = ''
+  let has = false
+  const flush = () => {
+    if (has) out.push({ w: cur, op: false })
+    cur = ''
+    has = false
+  }
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i] as string
+    if (c === "'") {
+      const j = cmd.indexOf("'", i + 1)
+      if (j < 0) return undefined
+      cur += cmd.slice(i + 1, j)
+      has = true
+      i = j
+    } else if (c === '"') {
+      i++
+      while (i < cmd.length && cmd[i] !== '"') {
+        if (cmd[i] === '\\' && '"\\$`'.includes(cmd[i + 1] ?? 'x')) return undefined
+        cur += cmd[i]
+        i++
+      }
+      if (i >= cmd.length) return undefined
+      has = true
+    } else if (c === '\\') {
+      return undefined
+    } else if (c === ' ' || c === '\t') {
+      flush()
+    } else if ('|&;<>()\n'.includes(c)) {
+      flush()
+      const two = cmd.slice(i, i + 2)
+      const op = two === '||' || two === '&&' || two === '>>' ? two : c
+      out.push({ w: op, op: true })
+      i += op.length - 1
+    } else {
+      cur += c
+      has = true
+    }
+  }
+  flush()
+  return out
+}
+
+const NO_VALUE_SHORT = new Set('rRnNiIwlLcHhsvEFPoaqzuUSVxZ'.split(''))
+const NO_VALUE_LONG = new Set([
+  'recursive', 'line-number', 'ignore-case', 'word-regexp', 'files-with-matches', 'files-without-match', 'count', 'no-filename', 'with-filename',
+  'fixed-strings', 'extended-regexp', 'perl-regexp', 'smart-case', 'case-sensitive', 'hidden', 'no-ignore', 'no-heading', 'heading', 'color=never',
+  'no-index', 'cached', 'untracked', 'column', 'no-messages', 'binary', 'text', 'invert-match', 'only-matching', 'quiet', 'null', 'exclude-standard',
+  'no-line-number', 'follow', 'no-color', 'color', 'literal', 'pcre2', 'multiline', 'ignore-case',
+])
+const VALUE_SHORT: Record<string, string> = { grep: 'ABCmdD', rg: 'ABCmgtTjdM', ag: 'ABCmGp', ack: 'ABCmG', git: 'ABCm' }
+const VALUE_LONG = new Set([
+  'after-context', 'before-context', 'context', 'max-count', 'include', 'exclude', 'exclude-dir', 'glob', 'iglob', 'type', 'type-not', 'max-depth',
+  'depth', 'threads', 'max-columns', 'color', 'ignore', 'ignore-dir', 'colors',
+])
+
+// The identifier a grep-like command searches for, or undefined. words is the segment's words after the program name.
+function grepLikePattern(tool: string, words: string[]): string | undefined {
+  const vs = VALUE_SHORT[tool] ?? ''
+  let pattern: string | undefined
+  const rest: string[] = []
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i] as string
+    if (w === '--') {
+      rest.push(...words.slice(i + 1))
+      break
+    }
+    if (w.startsWith('--')) {
+      const [name, val] = [w.slice(2).split('=')[0] as string, w.includes('=')]
+      if (name === 'file' || name === 'files' || name === 'pre' || name === 'files-from') return undefined
+      if (name === 'regexp') {
+        if (pattern !== undefined) return undefined
+        pattern = val ? w.slice(w.indexOf('=') + 1) : words[++i]
+        if (pattern === undefined) return undefined
+      } else if (VALUE_LONG.has(name)) {
+        if (!val) i++
+      } else if (!NO_VALUE_LONG.has(name)) return undefined
+    } else if (w.startsWith('-') && w.length > 1) {
+      for (let k = 1; k < w.length; k++) {
+        const ch = w[k] as string
+        if (ch === 'f') return undefined
+        if (ch === 'e') {
+          if (pattern !== undefined) return undefined
+          pattern = k + 1 < w.length ? w.slice(k + 1) : words[++i]
+          if (pattern === undefined) return undefined
+          break
+        }
+        if (vs.includes(ch)) {
+          if (k + 1 >= w.length) i++
+          break
+        }
+        if (!NO_VALUE_SHORT.has(ch) && !/\d/.test(ch)) return undefined
+      }
+    } else rest.push(w)
+  }
+  if (pattern === undefined) pattern = rest.shift()
+  return pattern === undefined || pattern.includes('$') ? undefined : grepName(pattern)
+}
+
+// find ... -name PATTERN: exactly one -name or -iname, a file name made of one identifier.
+function findName(words: string[]): string | undefined {
+  const at = words.flatMap((w, i) => (w === '-name' || w === '-iname' ? [i] : []))
+  if (at.length !== 1) return undefined
+  const p = words[(at[0] as number) + 1]
+  return p === undefined || p.includes('$') || p.includes('/') ? undefined : globName(p)
+}
+
+// What a Bash command line searches for: its first command, or the first after `cd X &&`, when that is grep, rg, ag, ack,
+// git grep or find -name with one identifier. Pipes after it are fine.
+export function bashSearch(cmd: unknown): { kind: 'grep' | 'glob'; name: string } | undefined {
+  if (typeof cmd !== 'string') return undefined
+  const toks = shellWords(cmd)
+  if (!toks) return undefined
+  let i = 0
+  for (;;) {
+    let j = i
+    while (j < toks.length && !(toks[j] as { op: boolean }).op) j++
+    const seg = toks.slice(i, j).map((t) => t.w)
+    if (seg.length === 2 && seg[0] === 'cd' && toks[j]?.w === '&&') {
+      i = j + 1
+      continue
+    }
+    const prog = seg[0]?.split('/').pop()
+    if (prog === 'find') {
+      const n = findName(seg.slice(1))
+      return n ? { kind: 'glob', name: n } : undefined
+    }
+    const tool = prog === 'git' ? (seg[1] === 'grep' ? 'git' : undefined) : prog === 'grep' || prog === 'rg' || prog === 'ag' || prog === 'ack' ? prog : undefined
+    if (!tool) return undefined
+    const n = grepLikePattern(tool, seg.slice(tool === 'git' ? 2 : 1))
+    return n ? { kind: 'grep', name: n } : undefined
+  }
+}
+
+export const grepNudge = (name: string) =>
+  `[code-index hint: this repo is indexed. For where "${name}" is defined or who calls it, ${SEARCH} and ${CALLERS} answer from the index; Grep stays right for raw text.]`
+export const globNudge = (name: string) =>
+  `[code-index hint: this repo is indexed. To find the file or symbol "${name}", ${SEARCH} (kind "file" for files) answers from the index.]`
 
 type Hit = {
   target_kind?: string
@@ -41,18 +220,23 @@ type SearchInput = {
   lang?: string
   path?: string
   k?: number
+  peers?: boolean
   repo?: string
 }
 
 type ShowInput = { symbol: string; source?: boolean; repo?: string }
 
-type GraphInput = { symbol: string; depth?: number; repo?: string }
+type GraphInput = { symbol: string; depth?: number; exact?: boolean; repo?: string }
+
+type ImpactInput = { symbol?: string; diff?: string; depth?: number; limit?: number; exact?: boolean; repo?: string }
+
+type MapInput = { limit?: number; resolution?: number; exact?: boolean; repo?: string }
 
 type ChunksInput = { target: string; limit?: number; repo?: string }
 
 type SummarizeInput = { target: string; repo?: string }
 
-type PathInput = { from: string; to: string; repo?: string }
+type PathInput = { from: string; to: string; exact?: boolean; repo?: string }
 
 type RepoInput = { repo?: string }
 
@@ -124,6 +308,7 @@ function searchArgv(i: SearchInput): string[] {
   if (i.kind) argv.push('--kind', i.kind)
   if (i.lang) argv.push('--lang', i.lang)
   if (i.path) argv.push('--path', i.path)
+  if (i.peers === true) argv.push('--peers')
   argv.push('--', i.query)
   return argv
 }
@@ -155,8 +340,44 @@ function formatHits(stdout: string): string {
 function graphArgv(cmd: 'callers' | 'callees' | 'impact', i: GraphInput): string[] {
   const argv: string[] = [cmd]
   if (cmd === 'impact') argv.push('--depth', String(Math.min(Math.max(Math.trunc(i.depth ?? 3) || 3, 1), 10)))
+  if (i.exact === true) argv.push('--exact')
   argv.push('--', i.symbol)
   return argv
+}
+
+// "impact" has three shapes: a symbol (as before), the uncommitted changes (diff "HEAD") and everything since a ref (diff REF).
+// The CLI spells the diff forms --diff=REF and rejects a SYMBOL beside them and --limit without them; the tool refuses those
+// here with a message instead of running them. A ref is passed attached (--diff=REF), never as a separate word, and may not
+// start with a dash, so it cannot be read as an option by the CLI or by git.
+export function impactArgv(i: ImpactInput): { argv: string[] } | { refuse: string } {
+  const hasSymbol = typeof i.symbol === 'string' && i.symbol.trim() !== ''
+  const hasDiff = typeof i.diff === 'string' && i.diff.trim() !== ''
+  if (hasSymbol && hasDiff) return { refuse: 'Pass either symbol (callers of one symbol) or diff (callers of the changed symbols of a git diff), not both.' }
+  if (!hasSymbol && !hasDiff) return { refuse: 'Pass symbol, or diff: "HEAD" for the uncommitted changes, or a git ref such as "main" for everything since it.' }
+  const argv: string[] = ['impact', '--depth', String(Math.min(Math.max(Math.trunc(i.depth ?? 3) || 3, 1), 10))]
+  if (i.exact === true) argv.push('--exact')
+  if (hasSymbol) {
+    if (i.limit !== undefined) return { refuse: 'limit applies only with diff.' }
+    argv.push('--', i.symbol as string)
+    return { argv }
+  }
+  const ref = (i.diff as string).trim()
+  if (ref.startsWith('-') || /\s/.test(ref) || ref === 'true') return { refuse: `diff must be a git ref such as "HEAD" or "main" (got "${one(ref, 60)}").` }
+  if (i.limit !== undefined) argv.push('--limit', String(Math.min(Math.max(Math.trunc(i.limit) || 1, 1), 100)))
+  argv.push(`--diff=${ref}`)
+  return { argv }
+}
+
+// "map" prints the orientation view: communities, directory groups and hubs. Numbers are bounded here; a bad resolution is refused.
+export function mapArgv(i: MapInput): { argv: string[] } | { refuse: string } {
+  const argv: string[] = ['map']
+  if (i.limit !== undefined) argv.push('--limit', String(Math.min(Math.max(Math.trunc(i.limit) || 1, 1), 50)))
+  if (i.resolution !== undefined) {
+    if (typeof i.resolution !== 'number' || !Number.isFinite(i.resolution) || i.resolution <= 0) return { refuse: 'resolution must be a number greater than 0.' }
+    argv.push('--resolution', String(i.resolution))
+  }
+  if (i.exact === true) argv.push('--exact')
+  return { argv }
 }
 
 // "chunks" takes a symbol, a file path or path:line after "--" like the other tools; the number of chunks is bounded here
@@ -176,7 +397,7 @@ function summarizeArgv(i: SummarizeInput): string[] {
 
 // "path" prints the shortest call chain from one symbol to another; both go after "--" like the other symbols.
 function pathArgv(i: PathInput): string[] {
-  return ['path', '--', i.from, i.to]
+  return ['path', ...(i.exact === true ? ['--exact'] : []), '--', i.from, i.to]
 }
 
 // "status" is stats --brief: counts, summaries, embedder and how many files changed since indexing.
@@ -319,24 +540,87 @@ async function graph($: EngineInterface, bin: string, cmd: 'callers' | 'callees'
   return { result: leadLine() + clip(r.ok ? r.text.trim() || empty : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
 }
 
+async function impact($: EngineInterface, bin: string, e: unknown) {
+  const i = e as ImpactInput
+  const a = impactArgv(i)
+  if ('refuse' in a) return { deny: a.refuse }
+  const r = await run($, bin, a.argv, i.repo)
+  const empty = i.diff
+    ? `No callers recorded for the changed symbols against ${i.diff.trim()}: no changes, or none in an indexed symbol, or the call graph may not be indexed.`
+    : `No callers recorded for ${i.symbol}. The call graph may not be indexed: run 'code-index index' in the repo.`
+  return { result: leadLine() + clip(r.ok ? r.text.trim() || empty : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+}
+
+async function mapTool($: EngineInterface, bin: string, e: unknown) {
+  const i = e as MapInput
+  const a = mapArgv(i)
+  if ('refuse' in a) return { deny: a.refuse }
+  const r = await run($, bin, a.argv, i.repo)
+  return { result: leadLine() + clip(r.ok ? r.text.trim() || 'No map: the index is empty.' : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+}
+
 // Summarizing calls a model, one request per item, so it gets a longer timeout than the read-only tools.
 const SUMMARIZE_TIMEOUT_MS = 300_000
 
 const REPO = { type: 'string', description: 'Absolute path inside the repo to search. Default: the session directory.' } as const
 
+// The per-session state the nudge shares with the guidance: the cached probe answer, the session directory, hints given so far.
+type Session = { probe: Promise<boolean> | undefined; cwd: string | undefined; nudged: number }
+
+const probeOnce = ($: EngineInterface, sess: Session, bin: string, autoIndex: boolean) =>
+  (sess.probe ??= run($, bin, ['index', '--hook', '--probe'], sess.cwd, 10_000)
+    .then((x) => {
+      if (x.ok) offerNotes(probeNotes(x.text))
+      return x.ok && probeIndexed(x.text, autoIndex)
+    })
+    .catch(() => false))
+
+// The nudge. Grep and Glob run exactly as the model called them; after the result comes back, one hint line is added to its
+// `context` (what the model reads after the result). A deny (the call never ran), a subagent's call (e.agentId is set in a
+// subagent, the code-navigator included), an exhausted cap, a pattern that is not one identifier and a repo the probe does not
+// call indexed all return the result as it is. An error result (the tool ran and failed, as grep with no match does) gets the hint too: only `context` is appended, `isError`, `result` and `text` stay as they were. The probe is the session's cached one: no process per call.
+async function nudgeCall(
+  $: EngineInterface,
+  e: unknown,
+  next: (e: never) => Promise<unknown>,
+  kind: 'grep' | 'glob' | 'bash',
+  sess: Session,
+  bin: string,
+  autoIndex: boolean,
+  enabled: boolean,
+  cap: number,
+) {
+  const r = (await next(e as never)) as { deny?: string; isError?: boolean; context?: readonly string[] }
+  try {
+    if (!enabled || sess.nudged >= cap || r.deny) return r as never
+    const i = e as { pattern?: unknown; command?: unknown; agentId?: string }
+    if (i.agentId) return r as never
+    const found = kind === 'bash' ? bashSearch(i.command) : { kind, name: kind === 'grep' ? grepName(i.pattern) : globName(i.pattern) }
+    const name = found?.name
+    if (!name || !(await probeOnce($, sess, bin, autoIndex)) || sess.nudged >= cap) return r as never
+    sess.nudged++
+    return { ...r, context: [...(r.context ?? []), found?.kind === 'glob' ? globNudge(name) : grepNudge(name)] } as never
+  } catch {
+    return r as never
+  }
+}
+
 export const register: Register = (on, options) => {
   const bin = String((options as { binary?: string } | undefined)?.binary || DEFAULT_BIN)
   const autoIndex = (options as { auto_index?: boolean } | undefined)?.auto_index !== false
   const guidance = (options as { guidance?: boolean } | undefined)?.guidance !== false
+  const nudge = (options as { nudge?: boolean } | undefined)?.nudge !== false
+  const capOpt = Number((options as { nudge_cap?: number } | undefined)?.nudge_cap)
+  const nudgeCap = Number.isFinite(capOpt) && capOpt >= 0 ? Math.floor(capOpt) : NUDGE_CAP_DEFAULT
   let auto: ReturnType<typeof autoRunner> | undefined
-  // Asked once per session, when the first system prompt is composed, and answered from the cache afterwards.
-  let probe: Promise<boolean> | undefined
-  let sessionCwd: string | undefined
+  // Asked once per session, by the first system prompt composed or the first nudge candidate, and answered from the cache afterwards.
+  const sess: Session = { probe: undefined, cwd: undefined, nudged: 0 }
 
   on('session.start', async ($, e, next) => {
     auto = autoRunner($, bin, autoIndex)
-    sessionCwd = e.cwd
-    probe = undefined
+    sess.cwd = e.cwd
+    sess.probe = undefined
+    sess.nudged = 0
     resetNotes()
     await $.tool.register({
       name: 'search',
@@ -351,6 +635,7 @@ export const register: Register = (on, options) => {
           lang: { type: 'string', description: "Only this language, as named in the config, for example 'powershell'." },
           path: { type: 'string', description: 'Only files whose path contains this text.' },
           k: { type: 'number', description: 'Hits to return, 1 to 30 (default 10).' },
+          peers: { type: 'boolean', description: 'Also search the peer repos the config lists (read-only). Default false: this repo only.' },
           repo: REPO,
         },
         required: ['query'],
@@ -401,29 +686,51 @@ export const register: Register = (on, options) => {
       },
       isDeferred: false,
     })
+    const EXACT = { type: 'boolean', description: 'Follow only edges with provenance exact; leave out inferred and unknown ones. Default false: every edge, each tagged.' } as const
     const SYMBOL = { type: 'string', description: 'Qualified name, name, or path:line. A file path means the top-level code of that file.' } as const
     await $.tool.register({
       name: 'callers',
       description:
         "Find who calls a symbol instead of grepping its name: returns resolved call edges, one per call site as path:line, the calling function and [source confidence reason]; exact is resolved, alias went through an alias, candidate needs checking, dynamic cannot be resolved statically. Use it before changing a function.",
-      inputSchema: { type: 'object', properties: { symbol: SYMBOL, repo: REPO }, required: ['symbol'] },
+      inputSchema: { type: 'object', properties: { symbol: SYMBOL, exact: EXACT, repo: REPO }, required: ['symbol'] },
       isDeferred: false,
     })
     await $.tool.register({
       name: 'callees',
       description:
         "List what a function calls, from the call graph, instead of reading its body: one line per call site with path:line, the callee and [source confidence reason]. Pass a file path for that file's top-level calls. Dynamic calls (& $var, Invoke-Expression) show their expression with confidence dynamic.",
-      inputSchema: { type: 'object', properties: { symbol: SYMBOL, repo: REPO }, required: ['symbol'] },
+      inputSchema: { type: 'object', properties: { symbol: SYMBOL, exact: EXACT, repo: REPO }, required: ['symbol'] },
       isDeferred: false,
     })
     await $.tool.register({
       name: 'impact',
       description:
-        "Find everything a change could affect instead of chasing callers by hand with grep: the transitive callers of a symbol, one line per call edge, d1 direct callers, d2 their callers (default depth 3, up to 10). Run it before changing or removing a widely used function.",
+        "Find everything a change could affect instead of chasing callers by hand with grep: transitive callers, one line per call edge (d1 direct; depth 3 default, max 10). Give symbol, or diff for the changed symbols of a git diff (\"HEAD\" = uncommitted, a ref = since it). Run before changing a widely used function or committing.",
       inputSchema: {
         type: 'object',
-        properties: { symbol: SYMBOL, depth: { type: 'number', description: 'Caller levels to follow, 1 to 10 (default 3).' }, repo: REPO },
-        required: ['symbol'],
+        properties: {
+          symbol: { ...SYMBOL, description: SYMBOL.description + ' Not with diff.' },
+          diff: { type: 'string', description: 'Instead of symbol: a git ref. "HEAD" = uncommitted changes; "main" = everything since main. Not with symbol.' },
+          depth: { type: 'number', description: 'Caller levels to follow, 1 to 10 (default 3).' },
+          limit: { type: 'number', description: 'Only with diff: most call sites listed per changed symbol, 1 to 100.' },
+          exact: EXACT,
+          repo: REPO,
+        },
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: 'map',
+      description:
+        "Orientation view of the repo from its call graph: subsystems (communities of symbols with their main directory and files), and the most-connected symbols (hubs). Use it for a first look at an unfamiliar repo, before broad searching. Read-only.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number', description: 'Most communities and hubs listed, 1 to 50 (default 10).' },
+          resolution: { type: 'number', description: 'Community granularity, greater than 0 (default 1): larger gives more, smaller communities.' },
+          exact: EXACT,
+          repo: REPO,
+        },
       },
       isDeferred: false,
     })
@@ -436,6 +743,7 @@ export const register: Register = (on, options) => {
         properties: {
           from: { type: 'string', description: 'The caller end: qualified name, name, or path:line.' },
           to: { type: 'string', description: 'The callee end: qualified name, name, or path:line.' },
+          exact: EXACT,
           repo: REPO,
         },
         required: ['from', 'to'],
@@ -472,13 +780,7 @@ export const register: Register = (on, options) => {
     const r = await next(e)
     try {
       if (!guidance || e.traits.includes('bare')) return r
-      probe ??= run($, bin, ['index', '--hook', '--probe'], sessionCwd, 10_000)
-        .then((x) => {
-          if (x.ok) offerNotes(probeNotes(x.text))
-          return x.ok && probeIndexed(x.text, autoIndex)
-        })
-        .catch(() => false)
-      if (!(await probe)) return r
+      if (!(await probeOnce($, sess, bin, autoIndex))) return r
       if (r.sections.some((x) => x.id === GUIDANCE_ID)) return r
       return { sections: [...r.sections, { id: GUIDANCE_ID, text: GUIDANCE_TEXT, scope: 'session' as const }] }
     } catch {
@@ -553,9 +855,15 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'Write' }, async ($, e, next) => afterEdit(e, next as never)).catch(($, e, next) => next(e))
   on('tool.call', { tool: 'NotebookEdit' }, async ($, e, next) => afterEdit(e, next as never)).catch(($, e, next) => next(e))
 
+  // The nudge: see nudgeCall.
+  on('tool.call', { tool: 'Grep' }, async ($, e, next) => nudgeCall($, e, next as never, 'grep', sess, bin, autoIndex, nudge, nudgeCap)).catch(($, e, next) => next(e))
+  on('tool.call', { tool: 'Glob' }, async ($, e, next) => nudgeCall($, e, next as never, 'glob', sess, bin, autoIndex, nudge, nudgeCap)).catch(($, e, next) => next(e))
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => nudgeCall($, e, next as never, 'bash', sess, bin, autoIndex, nudge, nudgeCap)).catch(($, e, next) => next(e))
+
   on('tool.call', { tool: CALLERS }, async ($, e) => graph($, bin, 'callers', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: CALLEES }, async ($, e) => graph($, bin, 'callees', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
-  on('tool.call', { tool: IMPACT }, async ($, e) => graph($, bin, 'impact', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+  on('tool.call', { tool: MAP }, async ($, e) => mapTool($, bin, e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+  on('tool.call', { tool: IMPACT }, async ($, e) => impact($, bin, e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
 
   on('command.run', { command: 'code' }, async ($, e) => {
     const args = e.args.trim()
@@ -576,6 +884,17 @@ export const register: Register = (on, options) => {
       // --embed is a no-op with a note when no embedder is configured.
       const r = await run($, bin, ['index', '--embed'], undefined, 600_000)
       return { text: clip(r.text.trim() || 'No output.', MAX_TEXT) }
+    }
+    if (args === 'map') {
+      const r = await run($, bin, ['map'])
+      return { text: clip(r.text.trim() || 'No map: the index is empty.', MAX_TEXT) }
+    }
+    const df = /^diff(?:\s+(\S+))?$/.exec(args)
+    if (df) {
+      const a = impactArgv({ diff: df[1] ?? 'HEAD' })
+      if ('refuse' in a) return { text: a.refuse }
+      const r = await run($, bin, a.argv)
+      return { text: clip(r.text.trim() || 'No callers recorded for the changed symbols.', MAX_TEXT) }
     }
     const m = /^show\s+(.+)$/.exec(args)
     if (m) {

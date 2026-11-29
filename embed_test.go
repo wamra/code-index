@@ -66,7 +66,7 @@ func TestEmbeddedModIsConsistent(t *testing.T) {
 			Source string `json:"source"`
 		} `json:"plugins"`
 	}
-	b, _ := Mod.ReadFile(".claude-plugin/marketplace.json")
+	b, _ := ModFile(MarketplacePath)
 	if err := json.Unmarshal(b, &mkt); err != nil || mkt.Name != MarketplaceName {
 		t.Fatalf("marketplace: %v %+v", err, mkt)
 	}
@@ -120,5 +120,29 @@ func TestEmbeddedModHasSkillAndAgent(t *testing.T) {
 	}
 	if b, _ := Mod.ReadFile(SkillPath); strings.Count(string(b), "\n") > 120 {
 		t.Error("the skill is longer than 120 lines")
+	}
+}
+
+// main carries no marketplace manifest (only the published plugin branch installs
+// from GitHub); install-mod's local one is generated and deterministic.
+func TestNoMarketplaceOnMainAndTheLocalOneIsGenerated(t *testing.T) {
+	if _, err := os.Stat(filepath.Join(".claude-plugin", "marketplace.json")); err == nil {
+		t.Fatal(".claude-plugin/marketplace.json is back on main: main would install without the binaries")
+	}
+	if _, err := Mod.ReadFile(MarketplacePath); err == nil {
+		t.Fatal("the marketplace is embedded again")
+	}
+	a, err := ModFile(MarketplacePath)
+	b, _ := ModFile(MarketplacePath)
+	if err != nil || string(a) != string(b) || ModFiles()[0] != MarketplacePath {
+		t.Fatalf("generated marketplace: %v", err)
+	}
+	var pj map[string]any
+	raw, _ := Mod.ReadFile("plugins/" + PluginName + "/.claude-plugin/plugin.json")
+	if err := json.Unmarshal(raw, &pj); err != nil {
+		t.Fatal(err)
+	}
+	if _, pinned := pj["version"]; pinned {
+		t.Fatal("plugin.json pins a version: users would never update until it changes")
 	}
 }

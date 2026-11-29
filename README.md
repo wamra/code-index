@@ -21,6 +21,54 @@ and chunks. Hooks and an LSP proxy are planned.
 
 ## Install
 
+Use **one** route, not both: the plugin, or the no-plugin route below. The plugin and the
+`settings.json` hooks are not deduplicated by Claude Code, so both together start every index run twice
+(`install-hooks` refuses while the plugin is enabled, and `code-index doctor` warns when both are present).
+
+### 1. The Claude Code plugin (recommended)
+
+The plugin carries everything: the model tools, `/code`, the `code-search` skill, the `code-navigator`
+agent, the automatic first index and refresh, and the `code-index` binary for macOS, Linux and Windows.
+In Claude Code:
+
+```
+/plugin marketplace add wamra/code-index#plugin
+/plugin install code-index-search@code-index-plugin
+```
+
+or from a terminal: `claude plugin marketplace add wamra/code-index#plugin`, then
+`claude plugin install code-index-search@code-index-plugin`. Restart Claude Code. There is nothing else
+to run: no `config init`, no first `index`, no option to set.
+
+| | command |
+| --- | --- |
+| update | `claude plugin marketplace update code-index-plugin`, then `claude plugin update code-index-search@code-index-plugin` |
+| disable / enable | `claude plugin disable code-index-search@code-index-plugin` / `claude plugin enable ...` |
+| uninstall | `claude plugin uninstall code-index-search@code-index-plugin` |
+
+- The repository is private: the machine needs git access to it (`gh auth login && gh auth setup-git`,
+  or SSH). Never paste a token into a chat.
+- `main` carries no marketplace, so it cannot be installed without the binaries; only the `plugin`
+  branch installs. That branch is rebuilt for each release tag and pins no version, so each release is
+  an update. Auto-update is off by default for third-party marketplaces; turn it on under `/plugin`,
+  Marketplaces, or run the two update commands.
+- The plugin's `bin/` is on the PATH of Claude's Bash tool while the plugin is enabled, not on your own
+  shell's PATH. For `code-index` in your terminal, see route 2.
+- Your indexes (`<repo>/.index/`) and `~/.config/code-index/config.json` live outside the plugin, so
+  updating or uninstalling it never touches them.
+
+### 2. The terminal binary (optional, alongside the plugin)
+
+`scripts/install.sh` (below) puts `code-index` on your PATH. With the plugin enabled it adds nothing to
+Claude Code: `code-index setup` reports the plugin as in use and installs no second copy.
+
+### 3. Without the plugin
+
+`scripts/install.sh --no-mod`, then `code-index install-hooks` (the `settings.json` hooks that refresh
+the index) and `code-index install-skill`. Offline or without access to the `plugin` branch,
+`scripts/install.sh` alone writes a local copy of the plugin from the binary (`install-mod`); it still
+counts as the plugin, so do not add `install-hooks` to it.
+
 Building from source needs Go 1.27.4 or newer. Semantic search needs Ollama
 with `embeddinggemma`, or another provider (see Configure). Without one, search
 falls back to names and full text.
@@ -99,28 +147,16 @@ scripts run it through `code-index setup`, which skips it when the GitHub plugin
 
 The binary is self-contained (no CGO).
 
-**Claude Code plugin with the binaries bundled (the one-command install):** CI builds
-the `plugin` branch from every push to `main`: the `code-index-search` plugin plus the
+**What the plugin branch is:** the release workflow builds
+the `plugin` branch for every version tag: the `code-index-search` plugin plus the
 `code-index` binary for macOS, Linux and Windows (amd64, arm64), and a launcher that
 runs the bundled binary and falls back to `code-index` on PATH. The branch is also a
-marketplace named `code-index-plugin`. One command adds it and installs the plugin:
-
-```
-claude plugin install code-index-search --marketplace <owner>/<repo>#plugin
-```
-
-(or `claude plugin marketplace add <owner>/<repo>#plugin`, then
-`claude plugin install code-index-search@code-index-plugin`). The repository is
-`wamra/code-index` today. The plugin cannot
-read the repository unless the machine has git access to it: the repo is private, so
-`git clone` over SSH or an HTTPS credential (`gh auth login && gh auth setup-git`) must
-already work. Without the `#plugin` ref you get the folder plugin from `main`, which has no
-binaries and needs `code-index` on PATH. Use it, as
-`code-index-search@code-index` from `marketplace add <owner>/<repo>`, when developing the mod.
-The plugin and `code-index install-mod` are two installs of the same mod: use one.
+marketplace named `code-index-plugin`. Route 1 above installs it. To develop the mod itself, run it from the folder:
+`claude --plugin-dir plugins/code-index-search`. The plugin and `code-index install-mod` are two
+installs of the same mod: use one.
 
 Restart Claude Code and that is all: there is no `config init`, no first `index`, no
-`install-skill` and no option to set. (`claude plugin install` prints "3 userConfig options not yet set": `claude` prints that for
+`install-skill` and no option to set. (`claude plugin install` prints "5 userConfig options not yet set": `claude` prints that for
 any declared option, defaults included; ignore it, the defaults apply.) What happens by itself:
 
 - **Languages.** Discovery follows the `languages` section, not the file. While no config file
@@ -161,7 +197,7 @@ Access: every path below needs read access to the repository (private today): gi
 credentials for the plugin and a source checkout, `gh` or a browser login for release assets.
 
 **Plugin.** The built plugin pins no version: its version is the commit of the `plugin`
-branch, so each push to `main` is an update. Refresh the marketplace, then update:
+branch, which is rebuilt for each release tag, so each release is an update. Refresh the marketplace, then update:
 
 ```
 claude plugin marketplace update code-index-plugin
@@ -259,9 +295,10 @@ A language lists its `extensions` and the **extractors** that serve it, and the
       "symbols": true
     }
   },
-  "paths": { "db": "{root}/.index/code.db" },
+  "paths": { "db": "{root}/.index/code.db", "peers": [] },
   "search": { "default_k": 10, "rrf_k": 60, "candidate_multiplier": 3, "min_candidates": 30,
-              "path_filter_multiplier": 5, "path_filter_max": 1000, "embed_timeout_ms": 3000, "max_terms": 24 },
+              "path_filter_multiplier": 5, "path_filter_max": 1000, "embed_timeout_ms": 3000, "max_terms": 24,
+              "include_peers": false },
   "embed": { "provider": "ollama", "model": "embeddinggemma", "enabled": true },
   "index": { "ignore": ["node_modules", "dist"], "max_file_size": 1048576,
              "auto": "edit", "auto_debounce_ms": 10000, "auto_deadline_s": 120,
@@ -293,6 +330,11 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
 - `embed`: providers `ollama`, `openai` (any OpenAI-compatible server) and
   `bedrock`. Embeddings are off unless `enabled` is true or a provider/model is
   given. `api_key_env` names an environment variable; keys are never printed.
+  `summaries` (default `true`) also embeds the summaries (see Summaries) so that
+  `search` finds code by what its summary says; `false` embeds chunks only and
+  leaves summary vectors that already exist out of search. Like the rest of the
+  `embed` section, a repo's own `.index/config.json` cannot set it unless the repo
+  is trusted; a `repos` entry of the central file can.
 - `summarize`: the model that writes the one- or two-sentence summaries of
   functions and chunks (see Summaries). Providers `ollama` (default, model
   `gemma4:e4b`), `openai` (any OpenAI-compatible server), `anthropic` (default
@@ -319,6 +361,12 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
   platform (not empty, `.` or `..`, none of `< > : " | ? *` or control characters, not ending in a
   space or a dot, not a Windows device name such as `NUL`); anything else is a configuration
   error. See [Renaming or moving the database](#renaming-or-moving-the-database).
+- `paths.peers`: other repo roots whose indexes `search` may also read (default none). Each entry is
+  an absolute path or starts with `~/`; a relative path is a configuration error. See
+  [Searching several repos](#searching-several-repos). It is honoured from the central file and from
+  a `repos` entry, never from a repo's own file unless that repo is trusted. A layer that
+  leaves `peers` out keeps the list of the layer below, and `"peers": []` clears it.
+  `CODE_INDEX_PEERS` replaces the list.
 - `search`: `default_k` (hits when `--k` is not given, default 10), `rrf_k` (the
   reciprocal-rank-fusion constant, 60), `candidate_multiplier` (3) and
   `min_candidates` (30): each search leg fetches `candidate_multiplier` times the
@@ -329,7 +377,9 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
   its embedding before the search falls back to full text (the route is shown as
   usual and a note says the embedder timed out; `--mode vector` fails instead);
   `max_terms` (24): the most query terms used for full-text matching (the name
-  leg and the chunk leg). 0 or unset means the default; a negative value is an
+  leg and the chunk leg); `include_peers` (`false`): search the `paths.peers` repos too without
+  `--peers` (`--peers=false` turns it off for one call; a repo's own file cannot turn it on unless
+  trusted). 0 or unset means the default; a negative value is an
   error. The BM25 column weights, the stop-word list and the minimum term lengths
   are not settings.
 - `index.ignore`: `.gitignore`-style patterns on top of the `.gitignore` files
@@ -343,7 +393,8 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
   `CODE_INDEX_DB=myindex.sqlite` means `./myindex.sqlite`, unlike `paths.db`),
   `CODE_INDEX_EMBED_{PROVIDER,MODEL,BASE_URL}` and
   `CODE_INDEX_SUMMARIZE_{PROVIDER,MODEL,BASE_URL}` (override the same keys of
-  `embed` and `summarize`), `CODE_INDEX_AUTO` (`off`, `session` or `edit`:
+  `embed` and `summarize`), `CODE_INDEX_PEERS` (`paths.peers`: entries separated by the OS path-list
+  separator, `:` or `;` on Windows; replaces the list from the files), `CODE_INDEX_OLLAMA` (one address for both base URLs while the provider is `ollama`; the specific `*_BASE_URL` variables win), `CODE_INDEX_AUTO` (`off`, `session` or `edit`:
   overrides `index.auto`, for one shell or one hook command),
   `CODE_INDEX_CPUPROFILE` (write a CPU profile of the run to this file; read it
   with `go tool pprof -top code-index FILE`).
@@ -351,8 +402,8 @@ Code plugin's `.lsp.json` entry), optionally with `"extractor": "powershell-ast"
 **Rule.** Everything is configured in this one file; the only thing outside it is
 the file's own location (`CODE_INDEX_CONFIG`). Environment variables override the
 file, and command-line flags (`--k`) override both. `code-index config` prints
-the effective values with the defaults filled in, and `_db`, the database path
-for the current repo.
+the effective values with the defaults filled in, `_db`, the database path
+for the current repo, and `_peers`, the `paths.peers` list with `~` expanded.
 
 ### Per-repo configuration
 
@@ -366,8 +417,10 @@ places are read, each decoded as the same `config` shape:
 
 Merge order: built-in defaults, central top level, the matching `repos` entry,
 the repo's own file, environment. Each step merges section by section:
-`languages` per language key, `extractors` per extractor name, `paths`, `embed`,
-`summarize`, `search` and `index` replaced as whole sections when the file has them. Any of
+`languages` per language key, `extractors` per extractor name, `embed`,
+`summarize`, `search` and `index` replaced as whole sections when the file has them, and `paths`
+key by key (a layer that sets only `paths.peers` keeps the `paths.db` of the layer below, and one
+that sets only `paths.db` keeps its peers). Any of
 the three places may be missing: central-only, repo-file-only and both work.
 
 ```json
@@ -413,7 +466,8 @@ read through an allowlist:
   language, `embed` and `summarize`, `index.auto_embed` and `index.auto_summarize`
   (a repo file cannot make automatic runs spend money or compute; `index.auto`,
   `auto_debounce_ms`, `auto_deadline_s`, `ignore` and `max_file_size` stay allowed),
-  and `paths.db` unless it is a bare file name (a repo file cannot choose where the index
+  `paths.peers` and `search.include_peers` (a cloned repo cannot make the tool read other
+  directories), and `paths.db` unless it is a bare file name (a repo file cannot choose where the index
   is written unless trusted: a path could point the database at any file you can write; a
   bare name such as `"myindex.sqlite"` can only name a file inside `.index/`, so it is kept,
   as long as `.index` is not a symbolic link; see
@@ -505,11 +559,15 @@ code-index sweep [--embed] [--summarize] [--force] [--no-edges]          re-inde
 code-index summarize [TARGET] [--kind function|chunk|all] [--limit N] [--force] [--dry-run] [--quiet]
 code-index chunks TARGET [--limit 20] [--json]   the indexed chunks of a symbol or file, with summaries
 code-index search QUERY [--mode auto|vector|fts|hybrid] [--kind K] [--lang L] [--path SUBSTR] [--k N] [--json]
+                          [--peers] [--peer DIR]...   also search paths.peers / these repos (read-only)
 code-index show SYMBOL [--source] [--json]    qualified name, name or path:line
-code-index callers SYMBOL [--json]            who calls SYMBOL
-code-index callees SYMBOL [--json]            what SYMBOL calls (a file path: its top-level calls)
-code-index impact SYMBOL [--depth 3] [--json] transitive callers
-code-index path FROM TO [--json]              shortest call path
+code-index callers SYMBOL [--exact] [--json]   who calls SYMBOL
+code-index callees SYMBOL [--exact] [--json]   what SYMBOL calls (a file path: its top-level calls)
+code-index impact SYMBOL [--depth 3] [--exact] [--json]   transitive callers
+code-index impact --diff [REF] [--depth 3] [--limit N] [--exact] [--json]   impact of the symbols a git diff changes
+code-index map [--limit 10] [--resolution 1.0] [--exact] [--json]   subsystem map: communities and hubs of the call graph
+code-index map --report [FILE]                write the map as Markdown (default <root>/.index/MAP.md)
+code-index path FROM TO [--exact] [--json]    shortest call path
 code-index stats [--brief]
 code-index vacuum                             checkpoint and VACUUM the database under the run locks
 code-index doctor
@@ -517,7 +575,7 @@ code-index config [init [--force]]
 code-index setup [--no-mod] [--no-skill] [--write-config] [--dry-run] [--binary PATH]
 code-index install-skill [--dir SKILLS_DIR]
 code-index install-mod [--dir DIR] [--binary PATH] [--dry-run] [--uninstall]
-code-index install-hooks [--settings PATH] [--binary PATH] [--dry-run] [--uninstall]
+code-index install-hooks [--settings PATH] [--binary PATH] [--dry-run] [--uninstall] [--force]
 code-index version
 ```
 
@@ -527,6 +585,51 @@ names and paths; anything else goes to the vector index when embeddings exist,
 and to full-text search over the symbol text otherwise. Each hit shows kind,
 qualified name, `path:line`, signature, and a `[stale: ...]` marker when the
 file changed since it was indexed, and the summary when it has one.
+
+### Searching several repos
+
+`code-index search QUERY --peers` searches the current repo and every repo listed in `paths.peers`;
+`--peer DIR` (repeatable, `~/` and relative paths accepted on the command line) adds a repo for
+that call only, on top of `--peers` or alone. `search.include_peers: true` makes `--peers` the
+default. With neither, `search` reads the current repo only, exactly as before.
+
+```json
+{ "paths": { "peers": ["~/dev/shared-lib", "/work/api"] }, "search": { "include_peers": true } }
+```
+
+- **Finding a peer's index.** The layered configuration is evaluated for the peer's root, so its own
+  `paths.db` (its `repos` entry, or a bare name in its own file) decides where its database is.
+  `CODE_INDEX_DB` names the current repo's database and is not applied to peers.
+- **Read-only.** A peer's database is opened read-only and nothing is created, migrated, moved or
+  adopted there: no `.Wammy` to `.index` rename, no `code.sqlite` to `code.db` rename, no schema
+  migration, no lock or state file, no WAL or shared-memory file. A peer that nobody has open is read
+  immutable; one that another process has open is read through its existing WAL. A peer that is
+  missing, has no index at the place its configuration names, has an index made by an older release
+  (one that `index` would migrate), or has a write-ahead log without its shared-memory file is
+  skipped with one line on stderr (`search: peer NAME skipped: ...`); the search still succeeds.
+  Run `index` or `search` inside that repo once to bring it up to date. The peer's own errors during
+  the search are skipped the same way; an error in the current repo is still an error.
+- **Merging.** Each repo runs the usual search and returns its ranked list (`--k` hits at most). The
+  lists are merged by reciprocal-rank fusion with `search.rrf_k`: a hit at rank r in its repo scores
+  `1/(rrf_k + r + 1)`, so the merge interleaves the repos by rank. Raw scores are not compared,
+  because they are not on one scale: depending on the route a score is a name-match rank, BM25 (which
+  depends on that index's own term statistics) or a cosine similarity. A tie (the same rank in two
+  repos) goes to the current repo, then to the peers in order of their canonical path, so the same
+  call always gives the same list. `--k` applies to the merged list, and the shown score is the
+  fused score, comparable only inside one call (`--json` keeps the repo's own score as
+  `repo_score`). A hit found in two repos (two checkouts of one project) appears twice.
+- **Embedding.** The query is embedded once, with the current repo's embedder, and shared by every
+  index it is searched in. A peer whose index was embedded with another model or setting (its stored
+  fingerprint differs) is searched without the vector leg, with a note.
+- **Output.** When more than one repo was searched, text hits end with `(repo: LABEL)` and the
+  `route:` line lists each repo's route; `--json` hits carry `repo` and `root`, and the result has a
+  `repos` list. The label is the base name of the root, with parent directories added when two repos
+  share one (`one/proj`, `two/proj`). Paths stay relative to their own repo root. If no peer could
+  be searched, the output is the one of a single repo.
+- **`show`, `callers` and the other commands** act on the repo of the working directory and take no
+  peer option: run them with the peer as the working directory (`cd ~/dev/shared-lib && code-index
+  show SYMBOL`). They open that repo's index normally, as they always do, which can migrate an old
+  one.
 
 ## Keeping the index current
 
@@ -650,8 +753,28 @@ code-index summarize [TARGET] [--kind function|chunk|all] [--limit N] [--force] 
 - Use. `show SYMBOL` prints `summary:` and `--json` has `summary`; each `search` hit
   prints its summary under the signature and `--json` hits have `summary`; the summary
   text is full-text searchable (table `summary_fts`, with the `fts` and `hybrid` modes and the
-  `fts` fallback of `auto`; it is not embedded); `stats` counts done, pending and failed per
-  kind and `doctor` reports the summarizer like the embedder.
+  `fts` fallback of `auto`) and, when an embedder is configured, embedded too (below); `stats`
+  counts done, pending and failed per kind, then the summary vectors (`vectors: embedded N,
+  pending N, failed N`), and `doctor` reports the summarizer like the embedder and warns while
+  summary vectors are pending.
+- Semantic search. `index --embed` (also `sweep --embed`, and the automatic runs with
+  `index.auto_embed`) embeds, after the chunks, every summary that is done, still describes a
+  chunk and has no vector for the current embedder (config `embed.summaries`, default `true`).
+  A vector is stored once per summary, in `summary_vec`, under the summary's content key (table
+  `summary_embeds` records the key and the embed fingerprint), so a summary shared by several
+  symbols or chunks is embedded once and survives a re-index like the summary itself. It is
+  made again when the summary text changes, and all of them are made again when the embedder
+  changes (same rule as chunk vectors); a summary the embedder refuses is parked as failed.
+  The embed cost guards cover it: `embed.enabled`, the `embed.max_items_per_day` cap (chunks
+  and summaries count together), and the `embed.lock` file. `search` embeds the query once and adds a leg to the
+  vector search: the nearest summary vectors, mapped to the symbols and files whose chunks
+  carry that summary, fused by reciprocal rank with the chunk vector leg (and, in `hybrid`
+  mode, the full-text legs). The route then reads `vector+summaries` or `hybrid
+  (fts+vector+summaries)`. The leg is left out silently when no summary has a vector, when
+  `embed.summaries` is false, and with the rest of the vector search when the embedder is
+  off, unreachable or slower than `search.embed_timeout_ms`. A database made by an earlier
+  release opens as it is (the table is added on open) and only the summaries are embedded on
+  the next `index --embed`; no chunk is re-embedded.
 - `code-index chunks TARGET [--limit N] [--json]` prints the indexed chunks of a symbol,
   a file or `path:line`: kind, name, file and line range, the text that is embedded and
   searched, and the summary. A file lists its own chunk first, then one per symbol. At
@@ -715,25 +838,124 @@ length of the run), not in memory.
 
 ```
 $ code-index callers Get-Widget
-lib.ps1:10  Invoke-Helper  [lsp+ast exact]
-main.ps1:3  main.ps1 (top level)  [lsp+ast exact]
-main.ps1:4  main.ps1 (top level) (via gw)  [ast alias]
+lib.ps1:10  Invoke-Helper  [lsp+ast exact] [exact]
+main.ps1:3  main.ps1 (top level)  [lsp+ast exact] [exact]
+main.ps1:4  main.ps1 (top level) (via gw)  [ast alias] [inferred]
 
 $ code-index callers lib/util.sh:4        # build_release; the bare name is ambiguous
-dyn.sh:4  dyn.sh (top level)  [ast exact direct]
-main.sh:6  deploy  [ast exact direct]
-main.sh:7  deploy (via build_release)  [ast alias alias]
-main.sh:9  deploy  [ast candidate variable-constant]
-main.sh:10  deploy  [ast candidate string-eval]
+dyn.sh:4  dyn.sh (top level)  [ast exact direct] [exact]
+main.sh:6  deploy  [ast exact direct] [exact]
+main.sh:7  deploy (via build_release)  [ast alias alias] [inferred]
+main.sh:9  deploy  [ast candidate variable-constant] [inferred]
+main.sh:10  deploy  [ast candidate string-eval] [inferred]
 ```
 
-The tag is `[source confidence]`, or `[source confidence reason]` when the extractor
-gave a reason.
+The first tag is `[source confidence]`, or `[source confidence reason]` when the
+extractor gave a reason. The second is the **provenance** of the edge: how its
+destination was found.
+
+- `exact`: resolved precisely: a language server's call hierarchy or references lookup
+  (so a references-only server's edge is `[lsp candidate references] [exact]`: the
+  server knows which symbol the site refers to, `candidate` only says a reference is not
+  necessarily a call), or an extractor that named the callee's definition (a `call` with
+  `to` and resolution `exact`), or a file edge (`dot_sources`, `imports`, `invokes`) whose
+  path the extractor gave in full.
+- `inferred`: matched by name, alias or any other heuristic: a name-only call (so every
+  PowerShell AST call), a call through an alias, an `alias_of` edge, a `dynamic` call,
+  a call the extractor marked `candidate`, a relative dot-source path or a bare module
+  name. When the code cannot tell, it says `inferred`.
+- `unknown`: an edge an exec extractor wrote before provenance existed. It shows as
+  `[unknown]`, ranks below `inferred`, and is rewritten with a real value when a file of
+  its language is indexed again (a changed file or `index --force`); adding the column
+  forces no re-index. Edges a language server wrote before then are marked `exact` when
+  the column is added, the same value a new index gives them.
+
+When a server and an exec extractor report the same call site, the merged row is `exact` if
+either is. An exec extractor can state its own provenance with the optional record key
+`provenance` (`extractors/README.md`, 1.7).
+
+`--exact` (on `callers`, `callees`, `impact` and `path`) follows only `exact` edges: with it,
+`impact` stops walking at an edge that is not exact and `path` looks for a path made of exact
+hops only. On an index that still has only `unknown` edges it finds nothing and says so.
+`--json` edges carry a `provenance` field. `path` also prints the weakest hop of the path it
+found (`weakest hop: [inferred] hop 2 of 3, ...`; `--json`: `weakest_provenance` and
+`weakest_hop`); without `--exact` it is the shortest path, showing the most trustworthy edge
+where several call sites join the same two functions.
 
 `impact` follows callers up to `--depth` levels (default 3, cycles are followed
 once); `path` prints the shortest chain of calls. `callees` accepts a file path
 for the calls made at the top level of that file. `stats` shows the edge counts
-by kind, source and confidence.
+by kind, source, confidence and provenance.
+
+### Impact of a change
+
+`code-index impact --diff [REF]` answers "what does this change break" from git. With
+no REF it reads the uncommitted work of the working tree against `HEAD` (staged and
+unstaged); `--diff REF` (or `--diff=REF`) compares REF with the working tree, so
+`--diff main` on a branch covers committed and uncommitted work. It runs
+`git diff -U0 --find-renames --relative` as a subprocess (an argument list, no
+shell; a REF must name a commit and cannot start with `-`), maps the changed line
+ranges to the indexed symbols, and runs the `impact` traversal (`--depth`, default 3)
+for each. A line belongs to the innermost symbol that contains it, so an edit inside
+a method names the method, not its class. `--limit N` lists at most N call sites per
+changed symbol (the count still shows them all). Every edge carries the provenance tag and JSON edges the `provenance` field, as in `impact SYMBOL`; `--exact` follows only exact edges (the output then says so, and JSON has `exact_only`). `impact SYMBOL` is otherwise unchanged;
+a SYMBOL together with `--diff` is an error (a bare word after `--diff` is read as
+the REF and rejected when it is not a revision).
+
+```
+$ code-index impact --diff
+impact --diff HEAD: 1 changed file(s), 1 changed symbol(s), depth 3
+
+cycle.ps1  (modified)
+  function Gamma  cycle.ps1:7-9  (5 call site(s))
+    d1  cycle.ps1:5  Beta -> Gamma  [lsp candidate references] [exact]
+    ...
+
+affected files (1):
+  cycle.ps1  (5 call site(s), changed)
+```
+
+Changed symbols are grouped by file, then the de-duplicated affected files close the
+output. A file deleted by the diff lists its symbols as `[removed]` (found under its old
+path while the index still has it, with the callers that now break); a rename is
+followed to the new path. `--json` prints the same structure (`base`, `depth`, `files[]`
+with `symbols[]` and their `edges`, and `affected_files[]`). Exit status: 0 when the
+diff was read (a note on stderr says when there are no changes, or no changed
+indexed symbol), 1 for `git is not on PATH`, `not a git repository`, a REF that is not a
+revision or any other failure, 2 for a usage error. Limits: the index reflects the
+working tree as of its last run. A changed file whose size or modification time
+differs from what the index recorded is flagged ("changed after it was indexed") and
+matched against both the old and the new line ranges; run `code-index sweep` first
+for exact results. A function deleted from a file that was already re-indexed is no
+longer in the index, so it cannot be named. Untracked files are not part of `git diff`
+and are not read; lines outside any symbol (top-level code) are flagged, not analysed.
+
+### Subsystem map
+
+`code-index map` orients you in a repo from the call graph alone, without a model. It
+clusters the symbols with Louvain modularity optimisation (`internal/community`,
+deterministic: the same index gives the same map) over the undirected graph of
+caller/callee pairs (one pair counts once, however many call sites). `--resolution F`
+(default 1.0, F > 0) tunes the granularity: larger gives more and smaller communities.
+Symbols of code kinds (functions, methods, classes and the like) that no call edge
+touches are not forced into singleton clusters; they are grouped by directory
+(`D1`, `D2`, ...).
+
+For each community (`C1`, `C2`, largest first) the output gives a label made of the
+dominant directory and the most central symbol (most links inside the community),
+its size, the files it spans, its top symbols by degree (`in` = distinct callers,
+`out` = distinct callees) and its strongest links to other communities (pairs
+calling out of and into it). A final list shows the hubs, the most connected symbols
+overall. `--limit N` (default 10, 0 = all) caps the communities, directory groups and
+hubs listed. `--json` prints the same data (`communities`, `directory_groups`, `hubs` and
+totals). `map --report [FILE]` writes a Markdown report instead and prints its
+absolute path; the default `<root>/.index/MAP.md` is inside the index directory,
+which git already ignores. Edges of every confidence and every provenance count,
+including `candidate` ones from reference-based servers and `[inferred]` and `[unknown]`
+ones (the first output line says "edges of every provenance"), so a noisy extractor gives
+a noisier map. `--exact` builds the map from edges with provenance exact only (the line
+then says "exact edges only", JSON has `exact_only`); on an index that still has only
+`unknown` edges that leaves every symbol grouped by directory.
 
 ## Tests
 

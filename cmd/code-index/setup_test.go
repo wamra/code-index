@@ -690,3 +690,29 @@ func TestModDirMatches(t *testing.T) {
 		t.Error("a changed file matches")
 	}
 }
+
+// The plugin installed from the repository marketplace (registered from GitHub
+// under the name code-index) is the published plugin: setup changes nothing.
+func TestSetupLeavesANativeInstallFromTheRepositoryMarketplace(t *testing.T) {
+	f := newFakeClaude(t)
+	bin := fakeBinary(t)
+	cache := t.TempDir() // where claude keeps the marketplace it cloned
+	os.MkdirAll(filepath.Join(cache, ".claude-plugin"), 0o755)
+	os.WriteFile(filepath.Join(cache, ".claude-plugin", "marketplace.json"), []byte(`{"name":"code-index"}`), 0o644)
+	f.writeState(t, fakeState{Marketplaces: map[string]string{"code-index": cache}, Plugins: map[string]map[string]string{modPluginID: {}}})
+	f.writeSkill(t, embeddedSkill(t))
+	f.calls(t)
+	out := mustOK(t, setupArgs(bin)...)
+	if l := setupLine(out, "plugin:"); !strings.Contains(l, modPluginID+" in use") {
+		t.Errorf("plugin line %q", l)
+	}
+	if got := f.mutating(f.calls(t)); len(got) != 0 {
+		t.Errorf("claude was changed: %q", got)
+	}
+	if _, err := os.Stat(f.modDir()); err == nil {
+		t.Error("the local marketplace was written over it")
+	}
+	if st := f.state(t); st.Marketplaces["code-index"] != cache {
+		t.Errorf("marketplace replaced: %+v", st.Marketplaces)
+	}
+}

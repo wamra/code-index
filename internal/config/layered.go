@@ -41,8 +41,9 @@ type layer struct {
 // files of the same schema; any may be missing. The merge is section by section:
 // "languages" per language key, "extractors" per extractor name (an entry
 // replaces a built-in or earlier entry of the same name as a whole), "embed",
-// "summarize", "paths", "search" and "index" replaced as whole sections when the
-// layer has them.
+// "summarize", "search" and "index" replaced as whole sections when the layer has
+// them; "paths" key by key (a layer that sets only paths.peers keeps the db of
+// the layer below, and one that sets only paths.db keeps its peers).
 //
 // The repo's own file is untrusted unless the matching repos entry has
 // trust_repo_config true. An untrusted file keeps languages.<n>.extensions,
@@ -228,10 +229,26 @@ func autoRank(a string) int {
 // mergeInto applies l over c, recording sources.
 func (l layer) mergeInto(c *Config, src Sources) {
 	if l.sections["paths"] {
+		// key by key: a layer that leaves db or peers out keeps the earlier
+		// value (a repos entry that only sets peers keeps the central db, and one
+		// that only sets db keeps the central peers); "peers": [] clears the list
+		prev := c.Paths
 		c.Paths, src["paths"] = l.cfg.Paths, l.source
+		if c.Paths.DB == "" {
+			c.Paths.DB = prev.DB
+		}
+		if c.Paths.Peers == nil {
+			c.Paths.Peers = prev.Peers
+		}
 	}
 	if l.sections["search"] {
+		prev := c.Search
 		c.Search, src["search"] = l.cfg.Search, l.source
+		if !l.trusted {
+			// an untrusted file cannot turn include_peers on; gateLayer cleared its
+			// value, so the section keeps what an earlier layer chose
+			c.Search.IncludePeers = prev.IncludePeers
+		}
 	}
 	if l.sections["embed"] {
 		c.Embed, src["embed"] = l.cfg.Embed, l.source
@@ -318,10 +335,22 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 	for k, v := range l.sections {
 		out.sections[k] = v
 	}
+	if l.sections["paths"] && l.cfg.Paths.Peers != nil {
+		if len(l.cfg.Paths.Peers) > 0 {
+			drop("paths.peers", "a repo file cannot make the tool read other directories unless trusted")
+		}
+		out.cfg.Paths.Peers = nil
+	}
+	if l.sections["search"] && l.cfg.Search.IncludePeers {
+		drop("search.include_peers", "a repo file cannot make searches read other repos unless trusted")
+		out.cfg.Search.IncludePeers = false
+	}
 	if l.sections["paths"] {
 		// a bare file name can only land inside <root>/.index/; it is kept unless
 		// .index itself is a symlink (then it could land anywhere)
 		switch name := l.cfg.Paths.DB; {
+		case name == "" && l.cfg.Paths.Peers != nil:
+			// a paths section that only holds peers (dropped above): no db to drop
 		case !workspace.IsBareName(name) || workspace.CheckDBName(name) != nil:
 			drop("paths.db "+strconv.Quote(name), where)
 			out.sections["paths"], out.cfg.Paths = false, Paths{}
@@ -441,6 +470,9 @@ func (c Config) validateRepos() error {
 		}
 		if err := workspace.ValidateDB(e.Paths.DB); err != nil {
 			return fmt.Errorf("repos.%q.%w", key, err)
+		}
+		if err := validatePeers(fmt.Sprintf("repos.%q.paths.", key), e.Paths.Peers); err != nil {
+			return err
 		}
 		if err := e.Search.validate(fmt.Sprintf("repos.%q.", key)); err != nil {
 			return err

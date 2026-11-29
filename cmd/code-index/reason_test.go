@@ -15,7 +15,7 @@ func TestEdgeReasonCandidateAndInvokesOutput(t *testing.T) {
 	e := setupOpts(t, "", "refs")
 	graphTree(t, e)
 	mustOK(t, "index", e.root, "--quiet")
-	if got := mustOK(t, "callers", "Gamma"); got != "cycle.ps1:5  Beta  [lsp candidate references]\ncycle.ps1:11  Delta  [lsp candidate references]\n" {
+	if got := mustOK(t, "callers", "Gamma"); got != "cycle.ps1:5  Beta  [lsp candidate references] [exact]\ncycle.ps1:11  Delta  [lsp candidate references] [exact]\n" {
 		t.Fatalf("a references-only server gives candidate edges with the reason references:\n%s", got)
 	}
 
@@ -35,10 +35,10 @@ func TestEdgeReasonCandidateAndInvokesOutput(t *testing.T) {
 	}
 	st.Close()
 
-	if got := mustOK(t, "callers", "Gamma"); got != "cycle.ps1:5  Beta  [lsp candidate call-hierarchy]\ncycle.ps1:11  Delta  [lsp candidate]\n" {
+	if got := mustOK(t, "callers", "Gamma"); got != "cycle.ps1:5  Beta  [lsp candidate call-hierarchy] [exact]\ncycle.ps1:11  Delta  [lsp candidate] [exact]\n" {
 		t.Errorf("callers:\n%s", got)
 	}
-	if got := mustOK(t, "impact", "Gamma", "--depth", "1"); !strings.Contains(got, "d1  cycle.ps1:5  Beta -> Gamma  [lsp candidate call-hierarchy]\n") {
+	if got := mustOK(t, "impact", "Gamma", "--depth", "1"); !strings.Contains(got, "d1  cycle.ps1:5  Beta -> Gamma  [lsp candidate call-hierarchy] [exact]\n") {
 		t.Errorf("impact:\n%s", got)
 	}
 	var js struct {

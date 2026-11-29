@@ -250,6 +250,13 @@ func (s *setupRun) plugin(c *claudeRunner, bin string, noMod bool) modState {
 		s.fail("plugin", "%v", err)
 		return serving(list)
 	}
+	// code-index-search@code-index installed from the repository marketplace (registered from
+	// GitHub, not from our directory) is the published plugin under the shared name: leave it
+	if local != nil && gh == nil {
+		if found, atDir, known := c.marketplace(dir); known && found && !atDir {
+			gh, local = local, nil
+		}
+	}
 	switch {
 	case gh != nil && local != nil:
 		s.removeLocal(*c, dir, local, gh)

@@ -43,6 +43,7 @@ type edgeRow struct {
 	lsp, ast  bool
 	conf      string
 	reason    string // why the extractor chose the edge; empty when it said nothing
+	prov      string // store.ProvExact or store.ProvInferred: how the destination was found (see provOf)
 	hasTo     bool   // the record named the target file ("to"): authoritative for its call site
 }
 
@@ -52,6 +53,48 @@ func (e *edgeRow) key() string {
 		k += "|" + e.dstName
 	}
 	return k
+}
+
+// provenance is the value stored in edges.provenance: what the row says, or inferred
+// when nothing set it (when in doubt, inferred).
+func (e *edgeRow) provenance() string {
+	if e.prov == store.ProvExact {
+		return store.ProvExact
+	}
+	return store.ProvInferred
+}
+
+// strongerProv is the more trustworthy of two provenance values (exact beats
+// inferred; empty counts as inferred), so merging edges does not depend on the order.
+func strongerProv(a, b string) string {
+	if a == store.ProvExact || b == store.ProvExact {
+		return store.ProvExact
+	}
+	return store.ProvInferred
+}
+
+// recordProv is the provenance of the edge a record produced. def is what the
+// indexer concluded from how it found the destination. The record's optional
+// "provenance" key can lower that to inferred; it can raise it to exact only where
+// canExact is set: the destination was named by the record (call with to) or is a
+// file (dotsource, import, invoke), never when the indexer picked it by name.
+func recordProv(r extract.Record, def string, canExact bool) string {
+	switch r.Provenance {
+	case store.ProvInferred:
+		return store.ProvInferred
+	case store.ProvExact:
+		if canExact {
+			return store.ProvExact
+		}
+	}
+	return def
+}
+
+// literalIsAbs reports whether a dotsource or import path literal (as resolveFile
+// reads it) is an absolute path.
+func literalIsAbs(lit string) bool {
+	lit = strings.Trim(strings.ReplaceAll(strings.TrimSpace(lit), `\`, "/"), `"'`)
+	return lit != "" && filepath.IsAbs(filepath.FromSlash(lit))
 }
 
 func (e *edgeRow) sourceName() string {
@@ -223,6 +266,7 @@ func (s *edgeSet) add(e edgeRow) {
 	}
 	old.lsp = old.lsp || e.lsp
 	old.ast = old.ast || e.ast
+	old.prov = strongerProv(old.prov, e.prov)
 	if e.ast && e.dstName != "" {
 		old.dstName = e.dstName
 	}
@@ -390,8 +434,8 @@ func computeEdges(ctx context.Context, st *store.Store, o Options, root, lang st
 		if e.dst != 0 {
 			dst = e.dst
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO edges(src_symbol_id, dst_symbol_id, dst_name, kind, file_id, line, col, source, confidence, reason)
-			VALUES (?,?,?,?,?,?,?,?,?,?)`, src, dst, nullIf(e.dstName), e.kind, e.file, e.line, e.col, e.sourceName(), e.conf, nullIf(e.reason)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO edges(src_symbol_id, dst_symbol_id, dst_name, kind, file_id, line, col, source, confidence, reason, provenance)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?)`, src, dst, nullIf(e.dstName), e.kind, e.file, e.line, e.col, e.sourceName(), e.conf, nullIf(e.reason), e.provenance()); err != nil {
 			return es, err
 		}
 		es.Edges++
@@ -508,6 +552,7 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []sourced, se
 		}
 		e := edgeRow{file: f.id, line: max(r.Line-1, 0), col: max(r.Col-1, 0), lsp: r.lsp, ast: !r.lsp, reason: r.Reason}
 		rres, valid := extract.NormalizeResolution(r.T, r.Resolution, r.Reason)
+		def, canExact := store.ProvInferred, false
 		switch r.T {
 		case extract.TypeAlias:
 			id, ok := aliasID[strings.ToLower(r.Alias)]
@@ -518,6 +563,7 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []sourced, se
 			if t := resolve(r.Target, f.id); t != nil {
 				e.dst, e.conf = t.id, ConfExact
 			}
+			def = store.ProvInferred // the target is found by name, through the alias table
 		case extract.TypeCall:
 			if r.Name == "" {
 				continue
@@ -539,6 +585,12 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []sourced, se
 					continue
 				}
 				e.dst, e.conf, e.hasTo = t.id, rres, !r.lsp // an lsp edge is evidence, not the authority on its site
+				// a server's lookup, or a definition the record named: exact, unless the extractor itself
+				// says it is a candidate or reached through an alias
+				if r.lsp || rres == ConfExact {
+					def = store.ProvExact
+				}
+				canExact = true
 				break
 			}
 			// Name only. The alias table and pickFunc decide as they always did;
@@ -575,6 +627,11 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []sourced, se
 				continue
 			}
 			e.src, e.dstName, e.conf = srcOf(r.Record, f), target.path, ConfExact
+			// an absolute path names the file; a relative path or a bare module name is a search
+			if literalIsAbs(r.Path) {
+				def = store.ProvExact
+			}
+			canExact = true
 		case extract.TypeInvoke:
 			if rres == ConfUnresolved {
 				continue
@@ -584,9 +641,14 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []sourced, se
 				continue
 			}
 			e.kind, e.src, e.dstName, e.conf = EdgeInvokes, srcOf(r.Record, f), target.path, rres
+			if rres == ConfExact {
+				def = store.ProvExact // the record gave the absolute path of the file
+			}
+			canExact = true
 		default:
 			continue
 		}
+		e.prov = recordProv(r.Record, def, canExact)
 		set.add(e)
 	}
 	return res, nil
