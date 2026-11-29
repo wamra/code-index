@@ -93,7 +93,7 @@ if [ "$DRY" = 0 ] && [ "$YES" = 0 ]; then
   if [ "${NS:-0}" = 1 ] && [ "${NM:-0}" = 1 ]; then ASK=0; fi
   OK=0
   if [ "$ASK" = 1 ] && [ -t 0 ] && [ -t 1 ]; then
-    printf "Let setup change ~/.claude (the code-index-search plugin, the code-search skill, the automatic-index trigger)? [y/N] "
+    printf "Let setup change ~/.claude (the code-index plugin, the code-search skill, the automatic-index trigger)? [y/N] "
     read -r reply || reply=""
     case "$reply" in y|Y|yes|YES) OK=1 ;; esac
   fi

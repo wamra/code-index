@@ -10,10 +10,10 @@ import (
 	"testing"
 )
 
-// Files under plugins/code-index-search that are not needed at run time.
+// Files under plugins/code-index that are not needed at run time.
 var notRuntime = map[string]bool{
-	"plugins/code-index-search/hooks/register.test.ts": true,
-	"plugins/code-index-search/tsconfig.json":          true,
+	"plugins/code-index/hooks/register.test.ts": true,
+	"plugins/code-index/tsconfig.json":          true,
 }
 
 func TestEmbeddedModMatchesTree(t *testing.T) {
@@ -38,7 +38,7 @@ func TestEmbeddedModMatchesTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	// every runtime file in the tree is embedded
-	for _, root := range []string{".claude-plugin", "plugins/code-index-search"} {
+	for _, root := range []string{".claude-plugin", "plugins/code-index"} {
 		filepath.WalkDir(filepath.FromSlash(root), func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err

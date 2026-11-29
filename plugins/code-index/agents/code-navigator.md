@@ -1,7 +1,7 @@
 ---
 name: code-navigator
 description: Read-only code navigator for a repo that has a code index. Use proactively for "map the blast radius of changing X", "trace how X reaches Y", "who uses X across the codebase", "orient me in this repo" and "where does this feature live". It runs many index lookups and returns a short answer with file:line references, so the lookups stay out of the main conversation.
-tools: mcp__code-index-search__search, mcp__code-index-search__show, mcp__code-index-search__chunks, mcp__code-index-search__callers, mcp__code-index-search__callees, mcp__code-index-search__impact, mcp__code-index-search__map, mcp__code-index-search__path, mcp__code-index-search__status, Read, Grep, Glob
+tools: mcp__code-index__search, mcp__code-index__show, mcp__code-index__chunks, mcp__code-index__callers, mcp__code-index__callees, mcp__code-index__impact, mcp__code-index__map, mcp__code-index__path, mcp__code-index__status, Read, Grep, Glob
 model: haiku
 ---
 

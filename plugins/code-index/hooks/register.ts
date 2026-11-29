@@ -2,22 +2,22 @@ import type { EngineInterface, Register } from 'claude-code'
 
 const DEFAULT_BIN = 'code-index'
 
-const SEARCH = 'mcp__code-index-search__search'
-const SHOW = 'mcp__code-index-search__show'
-const CALLERS = 'mcp__code-index-search__callers'
-const CALLEES = 'mcp__code-index-search__callees'
-const IMPACT = 'mcp__code-index-search__impact'
-const CHUNKS = 'mcp__code-index-search__chunks'
-const SUMMARIZE = 'mcp__code-index-search__summarize'
-const PATH = 'mcp__code-index-search__path'
-const STATUS = 'mcp__code-index-search__status'
-const MAP = 'mcp__code-index-search__map'
-const REINDEX = 'mcp__code-index-search__reindex'
+const SEARCH = 'mcp__code-index__search'
+const SHOW = 'mcp__code-index__show'
+const CALLERS = 'mcp__code-index__callers'
+const CALLEES = 'mcp__code-index__callees'
+const IMPACT = 'mcp__code-index__impact'
+const CHUNKS = 'mcp__code-index__chunks'
+const SUMMARIZE = 'mcp__code-index__summarize'
+const PATH = 'mcp__code-index__path'
+const STATUS = 'mcp__code-index__status'
+const MAP = 'mcp__code-index__map'
+const REINDEX = 'mcp__code-index__reindex'
 const MAX_TEXT = 12000
 
 // The one section the mod adds to the system prompt, only for a session whose directory is in a repo that has a code
 // index or will get one from the automatic run. It says which tool to reach for, nothing else.
-export const GUIDANCE_ID = 'code-index-search:guidance'
+export const GUIDANCE_ID = 'code-index:guidance'
 export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X (or my uncommitted diff: impact with diff)" and "find code that does Y", use the code-index tools first: ${SEARCH}, ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH} (also map: first overview; chunks, status, reindex). Fall back to Grep and Read for raw text, or when a tool reports no index or stale results; call ${REINDEX} when results look stale.`
 
 // The nudge: when the model calls Grep or Glob for what looks like one identifier, the call runs unchanged and the model reads
@@ -428,7 +428,7 @@ async function run($: EngineInterface, bin: string, argv: string[], repo?: strin
     if (r.exitCode !== 0) return { ok: false as const, text: clip(`code-index exited ${r.exitCode}: ${r.stderr.trim() || r.stdout.trim()}`, MAX_TEXT), notes }
     return { ok: true as const, text: r.stdout, notes }
   } catch (err) {
-    return { ok: false as const, text: `Could not run '${bin}': ${String(err)}. Set the code-index-search "binary" option to the executable's full path.`, notes: [] as string[] }
+    return { ok: false as const, text: `Could not run '${bin}': ${String(err)}. Set the code-index "binary" option to the executable's full path.`, notes: [] as string[] }
   }
 }
 
@@ -793,47 +793,47 @@ export const register: Register = (on, options) => {
     if (typeof i.query !== 'string' || i.query.trim() === '') return { deny: 'query is required.' }
     const r = await run($, bin, searchArgv(i), i.repo)
     return { result: leadLine() + (r.ok ? formatHits(r.text) : r.text), ...(r.ok ? {} : { isError: true as const }) } as never
-  }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+  }).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: SHOW }, async ($, e) => {
     const i = e as unknown as ShowInput
     if (typeof i.symbol !== 'string' || i.symbol.trim() === '') return { deny: 'symbol is required.' }
     const r = await run($, bin, ['show', ...(i.source ? ['--source'] : []), '--', i.symbol], i.repo)
     return { result: leadLine() + clip(r.text.trim() || 'No such symbol.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
-  }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+  }).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: CHUNKS }, async ($, e) => {
     const i = e as unknown as ChunksInput
     if (typeof i.target !== 'string' || i.target.trim() === '') return { deny: 'target is required.' }
     const r = await run($, bin, chunksArgv(i), i.repo)
     return { result: leadLine() + clip(r.text.trim() || 'No chunks.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
-  }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+  }).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: SUMMARIZE }, async ($, e) => {
     const i = e as unknown as SummarizeInput
     if (typeof i.target !== 'string' || i.target.trim() === '') return { deny: 'target is required.' }
     const r = await run($, bin, summarizeArgv(i), i.repo, SUMMARIZE_TIMEOUT_MS)
     return { result: leadLine() + clip(r.text.trim() || 'No output.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
-  }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+  }).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: PATH }, async ($, e) => {
     const i = e as unknown as PathInput
     if (typeof i.from !== 'string' || i.from.trim() === '' || typeof i.to !== 'string' || i.to.trim() === '') return { deny: 'from and to are required.' }
     const r = await run($, bin, pathArgv(i), i.repo)
     return { result: leadLine() + clip(r.ok ? r.text.trim() || `No call path from ${i.from} to ${i.to}.` : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
-  }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+  }).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: STATUS }, async ($, e) => {
     const r = await run($, bin, STATUS_ARGV, (e as unknown as RepoInput).repo)
     // stats --brief ends with every configuration note, so none of them needs a lead line afterwards
     settleNotes(r.notes)
     return { result: clip(r.text.trim() || 'No output.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
-  }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+  }).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: REINDEX }, async ($, e) => {
     const r = await run($, bin, REINDEX_ARGV, (e as unknown as RepoInput).repo, REINDEX_TIMEOUT_MS)
     return { result: leadLine() + clip(r.text.trim() || 'No output.', MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
-  }).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+  }).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
 
   // After a file-editing tool call that succeeded, start an automatic run. The tool's own result is returned unchanged,
   // whatever happens here; a failed or refused edit starts nothing. Edit, Write and NotebookEdit are the built-in tools
@@ -860,10 +860,10 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: 'Glob' }, async ($, e, next) => nudgeCall($, e, next as never, 'glob', sess, bin, autoIndex, nudge, nudgeCap)).catch(($, e, next) => next(e))
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => nudgeCall($, e, next as never, 'bash', sess, bin, autoIndex, nudge, nudgeCap)).catch(($, e, next) => next(e))
 
-  on('tool.call', { tool: CALLERS }, async ($, e) => graph($, bin, 'callers', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
-  on('tool.call', { tool: CALLEES }, async ($, e) => graph($, bin, 'callees', e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
-  on('tool.call', { tool: MAP }, async ($, e) => mapTool($, bin, e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
-  on('tool.call', { tool: IMPACT }, async ($, e) => impact($, bin, e)).catch(() => ({ deny: 'code-index-search failed unexpectedly; try the code-index command in Bash.' }))
+  on('tool.call', { tool: CALLERS }, async ($, e) => graph($, bin, 'callers', e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
+  on('tool.call', { tool: CALLEES }, async ($, e) => graph($, bin, 'callees', e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
+  on('tool.call', { tool: MAP }, async ($, e) => mapTool($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
+  on('tool.call', { tool: IMPACT }, async ($, e) => impact($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
 
   on('command.run', { command: 'code' }, async ($, e) => {
     const args = e.args.trim()

@@ -32,7 +32,7 @@ test('the search tool runs the binary with --json, puts the query after -- and f
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const out = await $.tool.call({ tool: 'mcp__code-index-search__search', query: '-Name widget', kind: 'function', k: 3, repo: '/work/repo' })
+  const out = await $.tool.call({ tool: 'mcp__code-index__search', query: '-Name widget', kind: 'function', k: 3, repo: '/work/repo' })
   expect(seen[0]).toBe('sh')
   expect(seen[1]).toBe('-c')
   expect(seen[3]).toMatch(/\/bin\/code-index$/)
@@ -54,7 +54,7 @@ test('the show tool passes --source and the symbol after --', async ($, on) => {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const out = await $.tool.call({ tool: 'mcp__code-index-search__show', symbol: 'lib.ps1:5', source: true })
+  const out = await $.tool.call({ tool: 'mcp__code-index__show', symbol: 'lib.ps1:5', source: true })
   expect(seen[0]).toBe('sh')
   expect(seen.slice(4)).toEqual(['show', '--source', '--', 'lib.ps1:5'])
   expect(String((out as { result?: unknown }).result)).toContain('Widgets/Widgets.psm1:6-16')
@@ -67,9 +67,9 @@ test('an empty query is refused and a failing binary is an error result', async 
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const empty = await $.tool.call({ tool: 'mcp__code-index-search__search', query: ' ' })
+  const empty = await $.tool.call({ tool: 'mcp__code-index__search', query: ' ' })
   expect((empty as { deny?: string }).deny).toBeDefined()
-  const bad = await $.tool.call({ tool: 'mcp__code-index-search__search', query: 'x' })
+  const bad = await $.tool.call({ tool: 'mcp__code-index__search', query: 'x' })
   expect(JSON.stringify(bad)).toContain('no index')
 })
 
@@ -86,7 +86,7 @@ test('without the bundled launcher (sh exits 127) it falls back to code-index on
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const out = await $.tool.call({ tool: 'mcp__code-index-search__show', symbol: 'lib.ps1:5' })
+  const out = await $.tool.call({ tool: 'mcp__code-index__show', symbol: 'lib.ps1:5' })
   expect(calls).toEqual(['sh', 'code-index'])
   expect(String((out as { result?: unknown }).result)).toContain('Widgets/Widgets.psm1:6-16')
 })
@@ -102,18 +102,18 @@ test('callers, callees and impact run the matching subcommand with the symbol af
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const callers = await $.tool.call({ tool: 'mcp__code-index-search__callers', symbol: 'Get-Widget', repo: '/work/repo' })
+  const callers = await $.tool.call({ tool: 'mcp__code-index__callers', symbol: 'Get-Widget', repo: '/work/repo' })
   expect(String((callers as { result?: unknown }).result)).toContain('lib.ps1:10  Invoke-Helper  [lsp+ast exact]')
-  await $.tool.call({ tool: 'mcp__code-index-search__callees', symbol: '-Name' })
-  await $.tool.call({ tool: 'mcp__code-index-search__impact', symbol: 'Get-Widget', depth: 99 })
-  await $.tool.call({ tool: 'mcp__code-index-search__impact', symbol: 'Get-Widget' })
+  await $.tool.call({ tool: 'mcp__code-index__callees', symbol: '-Name' })
+  await $.tool.call({ tool: 'mcp__code-index__impact', symbol: 'Get-Widget', depth: 99 })
+  await $.tool.call({ tool: 'mcp__code-index__impact', symbol: 'Get-Widget' })
   expect(seen).toEqual([
     ['callers', '--', 'Get-Widget'],
     ['callees', '--', '-Name'],
     ['impact', '--depth', '10', '--', 'Get-Widget'],
     ['impact', '--depth', '3', '--', 'Get-Widget'],
   ])
-  const none = await $.tool.call({ tool: 'mcp__code-index-search__callers', symbol: '' })
+  const none = await $.tool.call({ tool: 'mcp__code-index__callers', symbol: '' })
   expect((none as { deny?: string }).deny).toBeDefined()
 })
 
@@ -135,12 +135,12 @@ test('exact adds --exact to callers, callees, impact and path, and only when it 
   for (const n of ['callers', 'callees', 'impact', 'path']) {
     expect(registered.find((t) => t.name === n)?.inputSchema.properties.exact?.type).toBe('boolean')
   }
-  await $.tool.call({ tool: 'mcp__code-index-search__callers', symbol: 'Get-Widget', exact: true })
-  await $.tool.call({ tool: 'mcp__code-index-search__callees', symbol: 'Get-Widget', exact: true })
-  await $.tool.call({ tool: 'mcp__code-index-search__impact', symbol: 'Get-Widget', depth: 2, exact: true })
-  await $.tool.call({ tool: 'mcp__code-index-search__path', from: 'A', to: 'B', exact: true })
-  await $.tool.call({ tool: 'mcp__code-index-search__callers', symbol: 'Get-Widget', exact: false })
-  await $.tool.call({ tool: 'mcp__code-index-search__path', from: 'A', to: 'B', exact: 'yes' })
+  await $.tool.call({ tool: 'mcp__code-index__callers', symbol: 'Get-Widget', exact: true })
+  await $.tool.call({ tool: 'mcp__code-index__callees', symbol: 'Get-Widget', exact: true })
+  await $.tool.call({ tool: 'mcp__code-index__impact', symbol: 'Get-Widget', depth: 2, exact: true })
+  await $.tool.call({ tool: 'mcp__code-index__path', from: 'A', to: 'B', exact: true })
+  await $.tool.call({ tool: 'mcp__code-index__callers', symbol: 'Get-Widget', exact: false })
+  await $.tool.call({ tool: 'mcp__code-index__path', from: 'A', to: 'B', exact: 'yes' })
   expect(seen).toEqual([
     ['callers', '--exact', '--', 'Get-Widget'],
     ['callees', '--exact', '--', 'Get-Widget'],
@@ -159,10 +159,10 @@ test('an empty callers answer explains itself and an error is an error result', 
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const empty = await $.tool.call({ tool: 'mcp__code-index-search__callers', symbol: 'Lone' })
+  const empty = await $.tool.call({ tool: 'mcp__code-index__callers', symbol: 'Lone' })
   expect(String((empty as { result?: unknown }).result)).toContain('No callers recorded for Lone')
   fail = true
-  const bad = await $.tool.call({ tool: 'mcp__code-index-search__callers', symbol: 'x' })
+  const bad = await $.tool.call({ tool: 'mcp__code-index__callers', symbol: 'x' })
   expect(JSON.stringify(bad)).toContain('no symbol matches')
 })
 
@@ -194,7 +194,7 @@ test('when sh cannot start at all (no sh on the machine) it falls back to code-i
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const out = await $.tool.call({ tool: 'mcp__code-index-search__show', symbol: 'lib.ps1:5' })
+  const out = await $.tool.call({ tool: 'mcp__code-index__show', symbol: 'lib.ps1:5' })
   expect(calls).toEqual(['sh', 'code-index'])
   expect(String((out as { result?: unknown }).result)).toContain('Widgets/Widgets.psm1:6-16')
 })
@@ -218,7 +218,7 @@ test('search hits show their summary and the summary tool path is not run by sea
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const out = await $.tool.call({ tool: 'mcp__code-index-search__search', query: 'widget' })
+  const out = await $.tool.call({ tool: 'mcp__code-index__search', query: 'widget' })
   const text = String((out as { result?: unknown }).result)
   expect(text).toContain('   summary: Looks a widget up by name and returns it.')
   expect(text.split('\n').filter((l) => l.includes('summary:')).length).toBe(1)
@@ -239,9 +239,9 @@ test('the chunks tool bounds the limit and puts the target after --', async ($, 
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const out = await $.tool.call({ tool: 'mcp__code-index-search__chunks', target: '-Name', limit: 500, repo: '/work/repo' })
-  await $.tool.call({ tool: 'mcp__code-index-search__chunks', target: 'lib.ps1' })
-  await $.tool.call({ tool: 'mcp__code-index-search__chunks', target: 'lib.ps1', limit: 0 })
+  const out = await $.tool.call({ tool: 'mcp__code-index__chunks', target: '-Name', limit: 500, repo: '/work/repo' })
+  await $.tool.call({ tool: 'mcp__code-index__chunks', target: 'lib.ps1' })
+  await $.tool.call({ tool: 'mcp__code-index__chunks', target: 'lib.ps1', limit: 0 })
   expect(seen).toEqual([
     ['chunks', '--limit', '50', '--', '-Name'],
     ['chunks', '--limit', '10', '--', 'lib.ps1'],
@@ -249,7 +249,7 @@ test('the chunks tool bounds the limit and puts the target after --', async ($, 
   ])
   expect(cwds[0]).toBe('/work/repo')
   expect(String((out as { result?: unknown }).result)).toContain('summary: Looks a widget up.')
-  const none = await $.tool.call({ tool: 'mcp__code-index-search__chunks', target: ' ' })
+  const none = await $.tool.call({ tool: 'mcp__code-index__chunks', target: ' ' })
   expect((none as { deny?: string }).deny).toBeDefined()
 })
 
@@ -277,15 +277,15 @@ test('the summarize tool runs one bounded summarize of the named target, with a 
   expect(tool?.description).toContain('CALLS THE CONFIGURED MODEL')
   expect(registered.map((t) => t.name)).toEqual(['search', 'show', 'chunks', 'summarize', 'callers', 'callees', 'impact', 'map', 'path', 'status', 'reindex'])
 
-  const ok = await $.tool.call({ tool: 'mcp__code-index-search__summarize', target: 'Get-Widget', repo: '/work/repo' })
+  const ok = await $.tool.call({ tool: 'mcp__code-index__summarize', target: 'Get-Widget', repo: '/work/repo' })
   expect(seen).toEqual([['summarize', '--limit', '5', '--quiet', '--', 'Get-Widget']])
   expect(timeout).toBeGreaterThan(90_000)
   expect(String((ok as { result?: unknown }).result)).toContain('summarized 1 function(s)')
   fail = true
-  const bad = await $.tool.call({ tool: 'mcp__code-index-search__summarize', target: 'lib.ps1' })
+  const bad = await $.tool.call({ tool: 'mcp__code-index__summarize', target: 'lib.ps1' })
   expect(JSON.stringify(bad)).toContain('summarize.enabled is false')
   expect((bad as { isError?: boolean }).isError).toBe(true)
-  const none = await $.tool.call({ tool: 'mcp__code-index-search__summarize', target: '' })
+  const none = await $.tool.call({ tool: 'mcp__code-index__summarize', target: '' })
   expect((none as { deny?: string }).deny).toBeDefined()
 })
 
@@ -455,13 +455,13 @@ test('the path tool runs path FROM TO with both symbols after -- and says when t
   on('ui.status', () => ({ value: undefined }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
-  const r = await $.tool.call({ tool: 'mcp__code-index-search__path', from: '-Main', to: 'Get-Widget', repo: '/work/repo' })
+  const r = await $.tool.call({ tool: 'mcp__code-index__path', from: '-Main', to: 'Get-Widget', repo: '/work/repo' })
   expect(seen[0]).toEqual(['path', '--', '-Main', 'Get-Widget'])
   expect(String((r as { result?: unknown }).result)).toContain('Main -> Get-Widget')
   out = ''
-  const none = await $.tool.call({ tool: 'mcp__code-index-search__path', from: 'A', to: 'B' })
+  const none = await $.tool.call({ tool: 'mcp__code-index__path', from: 'A', to: 'B' })
   expect(String((none as { result?: unknown }).result)).toContain('No call path from A to B')
-  const bad = await $.tool.call({ tool: 'mcp__code-index-search__path', from: 'A', to: ' ' })
+  const bad = await $.tool.call({ tool: 'mcp__code-index__path', from: 'A', to: ' ' })
   expect((bad as { deny?: string }).deny).toBeDefined()
 })
 
@@ -490,14 +490,14 @@ test('the status tool runs stats --brief; the reindex tool runs a bounded quiet 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   expect(registered.find((t) => t.name === 'reindex')?.description).toContain('MAY START LANGUAGE SERVERS')
 
-  const st = await $.tool.call({ tool: 'mcp__code-index-search__status', repo: '/work/repo' })
+  const st = await $.tool.call({ tool: 'mcp__code-index__status', repo: '/work/repo' })
   expect(String((st as { result?: unknown }).result)).toContain('STALE: 1 file(s) modified')
-  const re = await $.tool.call({ tool: 'mcp__code-index-search__reindex' })
+  const re = await $.tool.call({ tool: 'mcp__code-index__reindex' })
   expect(String((re as { result?: unknown }).result)).toContain('indexed 1 (2 symbols')
   expect(seen).toEqual([['stats', '--brief'], ['index', '--quiet']])
   expect(timeouts[1]).toBe(300_000)
   fail = true
-  const bad = await $.tool.call({ tool: 'mcp__code-index-search__reindex' })
+  const bad = await $.tool.call({ tool: 'mcp__code-index__reindex' })
   expect(JSON.stringify(bad)).toContain('no languages configured')
   expect((bad as { isError?: boolean }).isError).toBe(true)
 })
@@ -549,11 +549,11 @@ test('the guidance section is added when the probe says the repo is indexed', as
   const calls: (readonly string[])[] = []
   guidanceKit(on as never, { stdout: '{"state":"indexed","root":"/work/repo"}\n' }, calls)
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
-  expect(await ids($ as never)).toEqual(['intro', 'code-index-search:guidance'])
-  const sec = (await $.prompt.compose(MODEL)).sections.find((s) => s.id === 'code-index-search:guidance') as Section
+  expect(await ids($ as never)).toEqual(['intro', 'code-index:guidance'])
+  const sec = (await $.prompt.compose(MODEL)).sections.find((s) => s.id === 'code-index:guidance') as Section
   expect(sec.scope).toBe('session')
-  expect(sec.text).toContain('mcp__code-index-search__search')
-  expect(sec.text).toContain('mcp__code-index-search__impact')
+  expect(sec.text).toContain('mcp__code-index__search')
+  expect(sec.text).toContain('mcp__code-index__impact')
   expect(sec.text).toContain('Grep and Read')
   expect(sec.text.split(/\s+/).length).toBeLessThan(90)
   const probeCall = calls.find((c) => c.includes('--probe'))
@@ -563,7 +563,7 @@ test('the guidance section is added when the probe says the repo is indexed', as
 test('the guidance section is added when the repo will be indexed by the automatic run', async ($, on) => {
   guidanceKit(on as never, { stdout: '{"state":"will_index","root":"/work/repo"}\n' })
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
-  expect(await ids($ as never)).toContain('code-index-search:guidance')
+  expect(await ids($ as never)).toContain('code-index:guidance')
 })
 
 for (const [name, probe] of [
@@ -602,7 +602,7 @@ test('no guidance in the one-line bare prompt', async ($, on) => {
   guidanceKit(on as never, { stdout: '{"state":"indexed"}' })
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
   expect(await ids($ as never, { traits: ['bare'] })).toEqual(['intro'])
-  expect(await ids($ as never)).toContain('code-index-search:guidance')
+  expect(await ids($ as never)).toContain('code-index:guidance')
 })
 
 test('with auto_index off a repo that only will be indexed gets no guidance, an indexed one does', { options: { auto_index: false } } as never, async ($, on) => {
@@ -614,7 +614,7 @@ test('with auto_index off a repo that only will be indexed gets no guidance, an 
 test('with auto_index off an already indexed repo still gets the guidance', { options: { auto_index: false } } as never, async ($, on) => {
   guidanceKit(on as never, { stdout: '{"state":"indexed"}' })
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
-  expect(await ids($ as never)).toContain('code-index-search:guidance')
+  expect(await ids($ as never)).toContain('code-index:guidance')
 })
 
 test('every tool description is short, and the lookup tools say what they replace', async ($, on) => {
@@ -666,7 +666,7 @@ test('a note on stderr leads the next tool result once per session and again onl
   on('ui.status', () => ({ value: undefined }))
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
 
-  const text = async (tool: string, extra: object) => String(((await $.tool.call({ tool: `mcp__code-index-search__${tool}`, ...extra })) as { result?: unknown }).result)
+  const text = async (tool: string, extra: object) => String(((await $.tool.call({ tool: `mcp__code-index__${tool}`, ...extra })) as { result?: unknown }).result)
   const first = await text('search', { query: 'widget' })
   expect(first.split('\n')[0]).toBe('[code-index note: /work/repo/.index/config.json: ignored paths.db ".index/x.sqlite" (a repo file may only name the database with a bare file name)]')
   expect(first).toContain('function Get-Widget')
@@ -694,10 +694,10 @@ test('the status tool lists the notes itself and settles them', async ($, on) =>
   on('ui.status', () => ({ value: undefined }))
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
 
-  const st = String(((await $.tool.call({ tool: 'mcp__code-index-search__status' })) as { result?: unknown }).result)
+  const st = String(((await $.tool.call({ tool: 'mcp__code-index__status' })) as { result?: unknown }).result)
   expect(st).toContain('ignored paths.db')
   expect(st).not.toContain('[code-index note')
-  const after = String(((await $.tool.call({ tool: 'mcp__code-index-search__search', query: 'widget' })) as { result?: unknown }).result)
+  const after = String(((await $.tool.call({ tool: 'mcp__code-index__search', query: 'widget' })) as { result?: unknown }).result)
   expect(after).not.toContain('code-index note')
 })
 
@@ -706,9 +706,9 @@ test('notes from the probe and from an automatic run reach the model too', async
   guidanceKit(on as never, { stdout: `{"state":"indexed","root":"/work/repo","notes":["${NOTE_A.slice(6).replace(/"/g, '\\"')}"]}\n` }, calls)
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
   await $.prompt.compose(MODEL)
-  const out = String(((await $.tool.call({ tool: 'mcp__code-index-search__search', query: 'widget' })) as { result?: unknown }).result)
+  const out = String(((await $.tool.call({ tool: 'mcp__code-index__search', query: 'widget' })) as { result?: unknown }).result)
   expect(out.split('\n')[0]).toContain('[code-index note: /work/repo/.index/config.json: ignored paths.db')
-  const again = String(((await $.tool.call({ tool: 'mcp__code-index-search__search', query: 'widget' })) as { result?: unknown }).result)
+  const again = String(((await $.tool.call({ tool: 'mcp__code-index__search', query: 'widget' })) as { result?: unknown }).result)
   expect(again).not.toContain('code-index note')
 })
 
@@ -718,7 +718,7 @@ test('an automatic run that prints a note says so on the status line and hands t
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
   await settle()
   expect(k.status).toContain('code-index: a configuration note needs attention (the status tool shows it)')
-  const out = String(((await $.tool.call({ tool: 'mcp__code-index-search__search', query: 'widget' })) as { result?: unknown }).result)
+  const out = String(((await $.tool.call({ tool: 'mcp__code-index__search', query: 'widget' })) as { result?: unknown }).result)
   expect(out.split('\n')[0]).toContain('[code-index note: /work/repo/.index/config.json: ignored paths.db')
 })
 
@@ -759,8 +759,8 @@ test('an identifier-like Grep in an indexed repo gets one hint after its unchang
   expect(out.context?.[0]).toBe('existing')
   expect(out.context?.length).toBe(2)
   expect(out.context?.[1]).toContain('"parseConfig"')
-  expect(out.context?.[1]).toContain('mcp__code-index-search__search')
-  expect(out.context?.[1]).toContain('mcp__code-index-search__callers')
+  expect(out.context?.[1]).toContain('mcp__code-index__search')
+  expect(out.context?.[1]).toContain('mcp__code-index__callers')
   expect(out.context?.[1]?.includes('\n')).toBe(false)
 })
 
@@ -789,7 +789,7 @@ test('Glob hints for a name pattern and not for file-type globs', async ($, on) 
   const hit = await call('**/UserService*.ts')
   expect(hit.context?.length).toBe(2)
   expect(hit.context?.[1]).toContain('"UserService"')
-  expect(hit.context?.[1]).toContain('mcp__code-index-search__search')
+  expect(hit.context?.[1]).toContain('mcp__code-index__search')
 })
 
 test('at most three hints per session by default, then silence; a new session starts again', async ($, on) => {
@@ -907,7 +907,7 @@ for (const [cmd, name] of [
     expect(out.context?.length).toBe(2)
     expect(out.context?.[0]).toBe('existing')
     expect(out.context?.[1]).toContain(`"${name}"`)
-    expect(out.context?.[1]).toContain('mcp__code-index-search__search')
+    expect(out.context?.[1]).toContain('mcp__code-index__search')
   })
 }
 
@@ -1017,7 +1017,7 @@ function cliKit(on: (...a: never[]) => unknown, seen: (readonly string[])[], std
   o2('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
 }
 const call = ($: { tool: { call: (a: never) => Promise<unknown> } }, tool: string, input: object) =>
-  $.tool.call({ tool: 'mcp__code-index-search__' + tool, ...input } as never) as Promise<{ result?: unknown; deny?: string; isError?: boolean }>
+  $.tool.call({ tool: 'mcp__code-index__' + tool, ...input } as never) as Promise<{ result?: unknown; deny?: string; isError?: boolean }>
 
 test('the map tool runs map with only the options given, bounded, and passes the output through', async ($, on) => {
   const seen: (readonly string[])[] = []

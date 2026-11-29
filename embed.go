@@ -1,5 +1,5 @@
-// Package codeindex embeds the Claude Code mod (the marketplace and the
-// code-index-search plugin) that `code-index install-mod` writes to disk.
+// Package codeindex embeds the Claude Code mod (a local marketplace and the
+// code-index plugin) that `code-index install-mod` writes to disk.
 package codeindex
 
 import (
@@ -8,32 +8,33 @@ import (
 	"io/fs"
 )
 
-// MarketplaceName is the name in .claude-plugin/marketplace.json.
+// MarketplaceName is the name in the local .claude-plugin/marketplace.json
+// that `install-mod` generates.
 const MarketplaceName = "code-index"
 
 // PluginName is the plugin the marketplace lists.
-const PluginName = "code-index-search"
+const PluginName = "code-index"
 
-// PublishedMarketplaceName is the marketplace the GitHub plugin branch publishes
-// (scripts/plugin-marketplace.json): the same plugin with the binaries bundled.
-const PublishedMarketplaceName = "code-index-plugin"
+// PublishedMarketplaceName is the public marketplace (wamra/wammy-plugins) that
+// lists the plugin build with the binaries bundled.
+const PublishedMarketplaceName = "wammy-plugins"
 
 // Mod holds the runtime files of the mod, at their repository paths: the
 // plugin manifest, hooks and hooks module, the skill and the
 // agent. Tests, the tsconfig and the generated .claude-plugin/types are not part
 // of it.
 //
-//go:embed plugins/code-index-search/.claude-plugin/plugin.json
-//go:embed plugins/code-index-search/hooks/hooks.json
-//go:embed plugins/code-index-search/hooks/register.ts
-//go:embed plugins/code-index-search/README.md
-//go:embed plugins/code-index-search/skills/code-search/SKILL.md
-//go:embed plugins/code-index-search/agents/code-navigator.md
+//go:embed plugins/code-index/.claude-plugin/plugin.json
+//go:embed plugins/code-index/hooks/hooks.json
+//go:embed plugins/code-index/hooks/register.ts
+//go:embed plugins/code-index/README.md
+//go:embed plugins/code-index/skills/code-search/SKILL.md
+//go:embed plugins/code-index/agents/code-navigator.md
 var Mod embed.FS
 
 // MarketplacePath is where `install-mod` writes its marketplace manifest. The
-// repository carries no marketplace on main (only the published plugin branch is
-// installable from GitHub), so this one is generated.
+// repository carries no marketplace (the published one is wamra/wammy-plugins),
+// so this one is generated.
 const MarketplacePath = ".claude-plugin/marketplace.json"
 
 // LocalPluginSource is the plugin source in that manifest: the plugin folder
@@ -76,4 +77,4 @@ func ModFile(p string) ([]byte, error) {
 // SkillPath is the code-search skill inside Mod and inside the plugin: the one
 // source that `install-skill`, `install-mod`, scripts/build-plugin.sh and the
 // release archive all read.
-const SkillPath = "plugins/code-index-search/skills/code-search/SKILL.md"
+const SkillPath = "plugins/code-index/skills/code-search/SKILL.md"

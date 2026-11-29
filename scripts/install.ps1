@@ -78,7 +78,7 @@ try {
   if (-not $DryRun -and -not $Yes -and -not ($NoSkill -and $NoMod)) {
     $ok = $false
     if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
-      $ok = ((Read-Host 'Let setup change ~\.claude (the code-index-search plugin, the code-search skill, the automatic-index trigger)? [y/N]') -match '^(y|yes)$')
+      $ok = ((Read-Host 'Let setup change ~\.claude (the code-index plugin, the code-search skill, the automatic-index trigger)? [y/N]') -match '^(y|yes)$')
     }
     if (-not $ok) {
       Write-Host 'skipped: the ~\.claude steps (not confirmed; pass -Yes to do them, or run code-index setup later)'

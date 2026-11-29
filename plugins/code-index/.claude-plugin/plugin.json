@@ -1,6 +1,6 @@
 {
-  "name": "code-index-search",
-  "description": "Search and read a repo's code index through the code-index binary: eleven model tools (search, show, chunks, summarize, callers, callees, impact, map, path, status, reindex), automatic first index and refresh at session start and after edits, a /code command, the code-search skill and the code-navigator agent.",
+  "name": "code-index",
+  "description": "Search and read a repo's code index: eleven model tools (search, show, chunks, summarize, callers, callees, impact, map, path, status, reindex), automatic first index and refresh at session start and after edits, a /code command, the code-search skill and the code-navigator agent. The code-index binaries for macOS, Linux and Windows are bundled.",
   "userConfig": {
     "binary": {
       "type": "string",

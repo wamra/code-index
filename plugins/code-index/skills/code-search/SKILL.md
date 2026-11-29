@@ -9,7 +9,7 @@ description: Navigate a codebase through its code index instead of grepping. Use
 
 `code-index` keeps one SQLite index per repo (where it lives is configurable: `code-index config` shows it as `_db`): every symbol with kind, qualified name, `path:line`, signature and doc comment, plus the call graph. It refreshes itself and a git repo with source files gets its first index automatically; nothing has to be set up.
 
-Tools: with the code-index-search plugin the model has `mcp__code-index-search__search`, `show`, `chunks`, `summarize`, `callers`, `callees`, `impact`, `map`, `path`, `status` and `reindex` (same suffixes). Without it, run the same commands with Bash: `code-index search "..."`, `code-index show SYMBOL`, and so on. The recipes use the short names.
+Tools: with the plugin installed the model has `mcp__code-index__search`, `show`, `chunks`, `summarize`, `callers`, `callees`, `impact`, `map`, `path`, `status` and `reindex` (same suffixes). Without it, run the same commands with Bash: `code-index search "..."`, `code-index show SYMBOL`, and so on. The recipes use the short names.
 
 A query or symbol that starts with a dash goes after `--` on the command line, for example `code-index search -- "-Name widget"`.
 
