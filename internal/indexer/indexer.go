@@ -304,9 +304,6 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 		res.Elapsed = time.Since(start)
 		return res, err
 	}
-	if err := syncBody(ctx, st, cfg, root, seen, o, &res); err != nil {
-		return res, err
-	}
 	if edgesRan {
 		n, err := refreshLinks(ctx, st)
 		if err != nil {
@@ -329,6 +326,11 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 		if _, err := store.PruneSummaries(ctx, st.DB()); err != nil {
 			return res, err
 		}
+	}
+	// Last, so a cancelled or timed-out fill leaves nothing undone that the next run would not redo:
+	// the per-file markers resume it, while the steps above are not repeated once their results are stored.
+	if err := syncBody(ctx, st, cfg, root, seen, o, &res); err != nil {
+		return res, err
 	}
 	if err := st.SetMeta(ctx, "last_index_at", time.Now().UTC().Format(time.RFC3339)); err != nil {
 		return res, err
