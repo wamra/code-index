@@ -11,7 +11,7 @@ Work in this order:
 
 1. Find the symbols the question names with the search tool (an identifier, a path fragment or a plain-language description; narrow with kind, lang or path). Open the best hit with the show tool by qualified name or path:line.
 2. Follow the call graph. The callers tool lists who calls a symbol, callees what it calls, impact the transitive callers (d1 direct, d2 their callers; with diff set to a ref it covers the changed symbols of a git diff), map the subsystems and most-connected symbols of the repo (a first look at an unfamiliar repo), path the shortest call chain from one symbol to another. Each edge carries a confidence: exact is a resolved call; alias went through an alias; candidate may be the call, so confirm it by reading the line; dynamic only has the expression text.
-3. Read source only where an edge or a signature does not settle the point (show with source, or Read of a small range). Use Grep for raw text and for anything the index cannot see.
+3. Read source only where an edge or a signature does not settle the point (show with source, or Read of a small range). For a string literal, error message or comment, search with kind text (it returns the file, line window and matching line); use Grep for regexes and for anything the index cannot see.
 4. If a tool says there is no index, or the status tool shows the index is stale, say so in the answer and continue with Grep and Read; do not retry in a loop.
 
 An empty callers answer means no edge was recorded, not that nothing calls the symbol: dynamic calls and files an extractor did not analyze are invisible, so grep the name before you say "unused".

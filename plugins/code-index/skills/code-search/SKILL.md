@@ -1,6 +1,6 @@
 ---
 name: code-search
-description: Navigate a codebase through its code index instead of grepping. Use when asked "where is X defined", "who calls X", "what does X call", "call graph", "impact of changing X", "what breaks if I change", "find the function that does Y", "how does X reach Y", "navigate this codebase", "unfamiliar repo", or "where should I start". Returns symbols with signatures, doc comments and summaries, and resolved call edges with a confidence, which text search cannot give.
+description: Navigate a codebase through its code index instead of grepping. Use when asked "where is X defined", "who calls X", "what does X call", "call graph", "impact of changing X", "what breaks if I change", "find the function that does Y", "where does this error message or string appear", "how does X reach Y", "navigate this codebase", "unfamiliar repo", or "where should I start". Returns symbols with signatures, doc comments and summaries, resolved call edges with a confidence, and the text inside functions (comments, literals, error messages) by words.
 ---
 
 # code-search
@@ -16,8 +16,12 @@ A query or symbol that starts with a dash goes after `--` on the command line, f
 ## Recipes
 
 **Where is X defined / find code that does Y**
-1. `search` with the identifier, a path fragment, or a plain-language description. An identifier-shaped query ranks the definition first; a description goes to semantic or full-text search (the `route:` line says which). Narrow with `kind` (function, class, method, file), `lang`, `path`. `peers: true` also searches the peer repos listed in the config (read-only; the tool takes no directory).
+1. `search` with the identifier, a path fragment, or a plain-language description. An identifier-shaped query ranks the definition first; a description goes to semantic or full-text search (the `route:` line says which). Narrow with `kind` (function, class, method, file, text), `lang`, `path`. `peers: true` also searches the peer repos listed in the config (read-only; the tool takes no directory).
 2. `show` the best hit by qualified name or `path:line`; set `source` to get its lines. Read the file only when `show` is not enough.
+
+**Find a string, error message, comment or config value**
+- `search` with `kind: text` returns only body-text hits: `path:START-END` of a 24-line window and the matching line as a snippet, for the text inside functions, comments, string literals and config keys of every indexed file (a file type with no configured language is not indexed). Without a `kind`, text hits are mixed into the usual hits when they rank, and the `route:` line shows `body`. Quote the distinctive words (`retry with backoff`, the error message); it matches words, not regexes, and does not split `camelCase`. Open the file at the hit with Read.
+- Secret files, ignored files and files over the size limit are never in it. If the repo's config turned it off (`index.body_search`), `kind: text` says so.
 
 **Who calls X / what does X call**
 - `callers SYMBOL` lists call sites as `path:line  caller  [source confidence reason] [provenance]`; `callees SYMBOL` lists what it calls (a file path lists that file's top-level calls).
@@ -48,7 +52,7 @@ A query or symbol that starts with a dash goes after `--` on the command line, f
 
 ## When to use Grep or Read instead
 
-- Raw text: a string literal, an error message, a config key, a TODO, a regex.
+- A regex, a punctuation or whitespace pattern, an exact count of occurrences, or text in a file type with no configured language (`search` with `kind: text` covers words, not patterns).
 - A language or file type with no configured extractor, or code the index does not hold (generated, vendored, ignored files).
 - A tool says the repo has no index (a non-git directory, or no file of a configured language), or `status` shows the index is stale and `reindex` fails.
 - An empty `callers` answer means no edge was recorded, not that nothing calls it: dynamic calls, other languages and files an extractor did not analyze are invisible. Grep the name when it matters.

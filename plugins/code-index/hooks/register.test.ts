@@ -1095,3 +1095,31 @@ test('/code map and /code diff [REF] run map and impact --diff', async ($, on) =
   expect((await run('diff --exec=x')).text).toContain('git ref')
   expect(seen).toEqual([['map'], ['impact', '--depth', '3', '--diff=HEAD'], ['impact', '--depth', '3', '--diff=main']])
 })
+
+test('search with kind text passes it on and lists text hits with their window and snippet', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  on('process.run', (_, e) => {
+    seen.push(e.argv.slice(4))
+    return OK(
+      JSON.stringify({
+        hits: [
+          { target_kind: 'text', kind: 'text', path: 'internal/search/search.go', line: 181, end_line: 204, match_line: 200, snippet: 'return fmt.Sprintf("the embedder timed out after %s", e.After)', score: 14.2 },
+          { target_kind: 'text', kind: 'text', path: 'a.sh', line: 3, end_line: 3, match_line: 3, snippet: 'echo retry', score: 1, stale: true },
+        ],
+        route: 'body',
+      }),
+    )
+  })
+  on('tool.register', () => ({ value: { tool: 'x' } }))
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const out = await $.tool.call({ tool: 'mcp__code-index__search', query: 'embedder timed out after', kind: 'text', k: 5 })
+  const text = String((out as { result?: unknown }).result)
+  expect(seen[0]).toEqual(['search', '--json', '--k', '5', '--kind', 'text', '--', 'embedder timed out after'])
+  expect(text).toContain('route: body')
+  expect(text).toContain('1. text  internal/search/search.go:181-204  score: 14.200')
+  expect(text).toContain('   200: return fmt.Sprintf("the embedder timed out after %s", e.After)')
+  expect(text).toContain('2. text  a.sh:3  score: 1.000  [file changed since indexing]')
+})

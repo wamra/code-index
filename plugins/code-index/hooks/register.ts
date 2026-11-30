@@ -18,7 +18,7 @@ const MAX_TEXT = 12000
 // The one section the mod adds to the system prompt, only for a session whose directory is in a repo that has a code
 // index or will get one from the automatic run. It says which tool to reach for, nothing else.
 export const GUIDANCE_ID = 'code-index:guidance'
-export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X (or my uncommitted diff: impact with diff)" and "find code that does Y", use the code-index tools first: ${SEARCH}, ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH} (also map: first overview; chunks, status, reindex). Fall back to Grep and Read for raw text, or when a tool reports no index or stale results; call ${REINDEX} when results look stale.`
+export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X (or my uncommitted diff: impact with diff)" and "find code that does Y", use the code-index tools first: ${SEARCH} (kind text: strings, comments, errors), ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH} (also map, chunks, status, reindex). Fall back to Grep and Read for regexes, or when a tool reports no index or stale results; call ${REINDEX} when results look stale.`
 
 // The nudge: when the model calls Grep or Glob for what looks like one identifier, the call runs unchanged and the model reads
 // one short line after its result (the `context` of the tool.call result). At most NUDGE_CAP_DEFAULT per session unless the
@@ -194,7 +194,7 @@ export function bashSearch(cmd: unknown): { kind: 'grep' | 'glob'; name: string 
 }
 
 export const grepNudge = (name: string) =>
-  `[code-index hint: this repo is indexed. For where "${name}" is defined or who calls it, ${SEARCH} and ${CALLERS} answer from the index; Grep stays right for raw text.]`
+  `[code-index hint: this repo is indexed. For where "${name}" is defined or who calls it, ${SEARCH} and ${CALLERS} answer from the index; Grep stays right for regexes; search with kind text finds strings and comments.]`
 export const globNudge = (name: string) =>
   `[code-index hint: this repo is indexed. To find the file or symbol "${name}", ${SEARCH} (kind "file" for files) answers from the index.]`
 
@@ -209,6 +209,9 @@ type Hit = {
   signature?: string
   doc?: string
   summary?: string
+  end_line?: number
+  match_line?: number
+  snippet?: string
   score?: number
   stale?: boolean
 }
@@ -321,9 +324,14 @@ function formatHits(stdout: string): string {
     return clip(stdout.trim() || 'No output from code-index.', MAX_TEXT)
   }
   const hits = parsed.hits ?? []
-  if (hits.length === 0) return 'No matching symbols or files.'
+  if (hits.length === 0) return 'No matching symbols, files or text.'
   const lines = hits.map((h, n) => {
     const where = `${h.path ?? '?'}${h.line ? `:${h.line}` : ''}`
+    if (h.target_kind === 'text') {
+      // a window of file text: the line range, the matching line as the snippet
+      const range = h.end_line && h.end_line > (h.line ?? 0) ? `${where}-${h.end_line}` : where
+      return `${n + 1}. text  ${range}  score: ${(h.score ?? 0).toFixed(3)}${h.stale ? '  [file changed since indexing]' : ''}\n   ${h.match_line ?? h.line ?? '?'}: ${one(h.snippet ?? '', 200)}`
+    }
     const what = h.target_kind === 'file' ? 'file' : `${h.kind ?? 'symbol'} ${h.qualified_name || h.name || '?'}`
     const rows = [`${n + 1}. ${what}  ${where}  score: ${(h.score ?? 0).toFixed(3)}${h.stale ? '  [file changed since indexing]' : ''}`]
     if (h.signature) rows.push(`   ${one(h.signature, 200)}`)
@@ -625,13 +633,13 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'search',
       description:
-        "Find where something is defined, or which code does something, instead of grepping: searches the repo's code index of functions, classes, methods and files and returns each hit with path:line, signature, doc comment and, where made, a one-line summary. Plain-language queries work; identifiers and paths match by name. If the repo has no index the result says so; then use Grep.",
+        "Find where something is defined, or which code does something, instead of grepping: searches the repo's code index (symbols, files, and the text inside functions: comments, string literals, error messages) and returns hits with path:line, signature or snippet, and a one-line summary where made. Plain-language queries work; kind 'text' returns text hits only. No index: use Grep.",
       inputSchema: {
         type: 'object',
         properties: {
           query: { type: 'string', description: 'An identifier, a path fragment, or a plain-language description of the code.' },
           mode: { type: 'string', enum: ['auto', 'vector', 'fts', 'hybrid'], description: "Default 'auto'." },
-          kind: { type: 'string', description: "Only this kind: 'function', 'class', 'method', ... or 'file'." },
+          kind: { type: 'string', description: "Only this kind: 'function', 'class', 'method', ... or 'file'; 'text' for comments, string literals, error messages and config values inside files (no symbols)." },
           lang: { type: 'string', description: "Only this language, as named in the config, for example 'powershell'." },
           path: { type: 'string', description: 'Only files whose path contains this text.' },
           k: { type: 'number', description: 'Hits to return, 1 to 30 (default 10).' },
