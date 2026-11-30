@@ -235,7 +235,7 @@ func TestEndToEndWithEmbedder(t *testing.T) {
 		t.Fatalf("index --embed output: %s", out)
 	}
 	out = mustOK(t, "search", "function that returns a widget by name", "--k", "3")
-	if !strings.HasSuffix(strings.TrimSpace(out), "route: vector") || !strings.Contains(strings.Split(out, "\n")[0], "function Get-Widget") {
+	if !strings.HasSuffix(strings.TrimSpace(out), "route: vector+body") || !strings.Contains(strings.Split(out, "\n")[0], "function Get-Widget") {
 		t.Fatalf("vector search:\n%s", out)
 	}
 	out = mustOK(t, "stats")
@@ -250,7 +250,7 @@ func TestEndToEndWithEmbedder(t *testing.T) {
 	// unreachable provider: search degrades to full text with a warning, exit 0
 	srv.Down.Store(true)
 	code, out, errw := cli(t, "search", "function that returns a widget by name")
-	if code != 0 || !strings.Contains(errw, "using full-text search") || !strings.HasSuffix(strings.TrimSpace(out), "route: fts") {
+	if code != 0 || !strings.Contains(errw, "using full-text search") || !strings.HasSuffix(strings.TrimSpace(out), "route: fts+body") {
 		t.Errorf("provider down: %d\n%s\n%s", code, out, errw)
 	}
 	if code, _, errw := cli(t, "search", "x", "--mode", "vector"); code != 1 || !strings.Contains(errw, "unreachable") {

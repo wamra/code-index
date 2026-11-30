@@ -339,6 +339,9 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status, probe bool
 		fmt.Fprintf(errw, "index --hook: failed %s\n", fe)
 	}
 	summary := fmt.Sprintf("indexed %d file(s), %d unchanged, %d deleted, %d failed (%s)", res.Indexed, res.Unchanged, res.Deleted, res.Failed, res.Elapsed.Round(time.Millisecond))
+	if res.BodyFilled > 0 {
+		summary += fmt.Sprintf("; body text added for %d unchanged file(s)", res.BodyFilled)
+	}
 	outcome := "ok"
 	if res.Failed > 0 || len(res.LangErrors) > 0 {
 		outcome = "partial"

@@ -144,6 +144,9 @@ func runIndex(st *store.Store, root string, force, doEmbed, doSummarize, quiet, 
 	if res.Binary > 0 {
 		fmt.Fprintf(out, ", skipped binary %d", res.Binary)
 	}
+	if res.BodyFilled > 0 {
+		fmt.Fprintf(out, ", body text added for %d unchanged file(s)", res.BodyFilled)
+	}
 	fmt.Fprintf(out, " (%s)\n", res.Elapsed.Round(1e6))
 	if res.EdgeLangs > 0 {
 		fmt.Fprintf(out, "edges: %d written, %d alias symbol(s)\n", res.Edges, res.Aliases)

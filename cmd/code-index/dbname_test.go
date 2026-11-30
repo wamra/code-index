@@ -358,7 +358,7 @@ func TestMoveKeepsVectorsAndSummaries(t *testing.T) {
 	if after != before {
 		t.Errorf("vectors, summaries or counts changed")
 	}
-	if out := mustOK(t, "search", "function that returns a widget by name", "--k", "3"); !strings.HasSuffix(strings.TrimSpace(out), "route: vector") {
+	if out := mustOK(t, "search", "function that returns a widget by name", "--k", "3"); !strings.HasSuffix(strings.TrimSpace(out), "route: vector+body") {
 		t.Errorf("vector search after the move:\n%s", out)
 	}
 	if sum.Calls.Load() == 0 {

@@ -19,7 +19,7 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 	fs := newFlags("search", errw)
 	mode := fs.String("mode", "auto", "auto|vector|fts|hybrid")
 	k := fs.Int("k", config.DefaultSearchK, "max hits (default: search.default_k, 10)")
-	kind := fs.String("kind", "", "symbol kind (function, class, method, ...) or file")
+	kind := fs.String("kind", "", "symbol kind (function, class, method, ...), file, or text (only body text: comments, literals and code inside functions)")
 	lang := fs.String("lang", "", "language name from the config")
 	pathSub := fs.String("path", "", "only files whose path contains this text")
 	asJSON := fs.Bool("json", false, "print JSON")
@@ -59,7 +59,7 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 	query := strings.Join(pos, " ")
 	opts := search.Opts{
 		Mode: *mode, K: limit, Tuning: cfg.Search, Kind: *kind, Lang: *lang, Path: *pathSub,
-		Embedder: emb, Root: root, NoSummaryVectors: !cfg.EmbedSummaries(),
+		Embedder: emb, Root: root, NoSummaryVectors: !cfg.EmbedSummaries(), NoBody: !cfg.Index.BodySearchOn(),
 		Warn: func(m string) { fmt.Fprintf(errw, "search: warning: %s\n", m) },
 	}
 	withConfigured := cfg.Search.IncludePeers
@@ -112,6 +112,11 @@ func printHits(hits []search.Hit, route string, asJSON bool, out, errw io.Writer
 		stale := ""
 		if h.Stale != "" {
 			stale = "  [stale: " + h.Stale + "]"
+		}
+		if h.TargetKind == "text" {
+			fmt.Fprintf(out, "[%.3f] text  %s:%d-%d%s\n", h.Score, h.Path, h.Line, max(h.EndLine, h.Line), stale)
+			fmt.Fprintf(out, "        %d: %s\n", h.MatchLine, h.Snippet)
+			continue
 		}
 		fmt.Fprintf(out, "[%.3f] %s %s  %s:%d%s\n", h.Score, h.Kind, h.Qualified, h.Path, h.Line, stale)
 		if h.Signature != "" {
@@ -171,6 +176,11 @@ func searchMany(st *store.Store, root string, roots []string, query string, opts
 		stale := ""
 		if h.Stale != "" {
 			stale = "  [stale: " + h.Stale + "]"
+		}
+		if h.TargetKind == "text" {
+			fmt.Fprintf(out, "[%.3f] text  %s:%d-%d  (repo: %s)%s\n", h.Score, h.Path, h.Line, max(h.EndLine, h.Line), h.Repo, stale)
+			fmt.Fprintf(out, "        %d: %s\n", h.MatchLine, h.Snippet)
+			continue
 		}
 		fmt.Fprintf(out, "[%.3f] %s %s  %s:%d  (repo: %s)%s\n", h.Score, h.Kind, h.Qualified, h.Path, h.Line, h.Repo, stale)
 		if h.Signature != "" {

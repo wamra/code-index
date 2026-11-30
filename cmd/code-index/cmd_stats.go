@@ -83,6 +83,7 @@ func cmdStats(args []string, out, errw io.Writer) int {
 	done := count(ctx, db, `SELECT count(*) FROM chunks WHERE embedded_at IS NOT NULL AND embedded_at <> 'failed'`)
 	failed := count(ctx, db, `SELECT count(*) FROM chunks WHERE embedded_at = 'failed'`)
 	fmt.Fprintf(out, "chunks:      %d (embedded %d, pending %d, failed %d)\n", total, done, total-done-failed, failed)
+	fmt.Fprintf(out, "body text:   %d window(s) in %d file(s)\n", count(ctx, db, `SELECT count(*) FROM body_chunks`), count(ctx, db, `SELECT count(DISTINCT file_id) FROM body_chunks`))
 	fmt.Fprintf(out, "edges:       %d\n", count(ctx, db, `SELECT count(*) FROM edges`))
 	fmt.Fprintf(out, "  by kind:   %s\n", breakdown(ctx, db, `SELECT kind, count(*) FROM edges GROUP BY kind ORDER BY count(*) DESC, kind`))
 	fmt.Fprintf(out, "  by source: %s\n", breakdown(ctx, db, `SELECT source, count(*) FROM edges GROUP BY source ORDER BY count(*) DESC, source`))
@@ -289,7 +290,7 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 	if cerr == nil {
 		autoChecks(cfg, st.Path(), add)
 	}
-	for _, t := range []string{"chunk_fts", "name_fts"} {
+	for _, t := range []string{"chunk_fts", "name_fts", "body_fts"} {
 		if err := store.FTSCommand(ctx, db, t, "integrity-check"); err != nil {
 			add("FAIL", t, "integrity check: %v", err)
 		} else {
@@ -302,6 +303,13 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 		add("FAIL", "fts rows", "symbols %d vs name_fts %d, chunks %d vs chunk_fts %d (re-run `code-index index --force`)", syms, nameRows, chunks, ftsRows)
 	} else {
 		add("ok", "fts rows", "symbols %d = name_fts %d, chunks %d = chunk_fts %d", syms, nameRows, chunks, ftsRows)
+	}
+	if bodyRows, bodyFTS := count(ctx, db, `SELECT count(*) FROM body_chunks`), count(ctx, db, `SELECT count(*) FROM body_fts`); bodyRows != bodyFTS {
+		add("FAIL", "body rows", "body_chunks %d vs body_fts %d (re-run `code-index index --force`)", bodyRows, bodyFTS)
+	} else if !cfg.Index.BodySearchOn() {
+		add("ok", "body rows", "body search is off (index.body_search); %d window(s) stored", bodyRows)
+	} else {
+		add("ok", "body rows", "%d window(s) of file text = body_fts %d", bodyRows, bodyFTS)
 	}
 
 	if cerr == nil {
