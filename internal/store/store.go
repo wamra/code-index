@@ -132,6 +132,7 @@ func migrate(db *sql.DB) error {
 		{"edges", "provenance", "TEXT NOT NULL DEFAULT 'unknown'"},
 		{"symbols", "summary_key", "TEXT"},
 		{"chunks", "summary_key", "TEXT"},
+		{"files", "body_sha", "TEXT"},
 	} {
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			return err

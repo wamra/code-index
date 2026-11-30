@@ -123,6 +123,7 @@ func DeleteFileData(ctx context.Context, tx *sql.Tx, fileID int64, hasVec bool) 
 	stmts := []string{
 		`DELETE FROM name_fts WHERE rowid IN (SELECT id FROM symbols WHERE file_id=?1)`,
 		`DELETE FROM chunk_fts WHERE rowid IN (SELECT id FROM chunks WHERE file_id=?1)`,
+		`DELETE FROM body_fts WHERE rowid IN (SELECT id FROM body_chunks WHERE file_id=?1)`,
 	}
 	if hasVec {
 		stmts = append(stmts, `DELETE FROM chunk_vec WHERE rowid IN (SELECT id FROM chunks WHERE file_id=?1)`)
@@ -130,6 +131,7 @@ func DeleteFileData(ctx context.Context, tx *sql.Tx, fileID int64, hasVec bool) 
 	stmts = append(stmts,
 		`DELETE FROM edges WHERE file_id=?1`,
 		`DELETE FROM chunks WHERE file_id=?1`,
+		`DELETE FROM body_chunks WHERE file_id=?1`,
 		`DELETE FROM symbols WHERE file_id=?1`,
 	)
 	for _, q := range stmts {

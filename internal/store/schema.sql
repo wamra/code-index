@@ -134,3 +134,22 @@ CREATE TABLE IF NOT EXISTS summary_embeds (
   embed_fingerprint TEXT NOT NULL,
   embedded_at TEXT NOT NULL
 );
+
+-- Body text: line windows of every indexed file's text, comments and literals
+-- included, for full-text search over what chunk_fts does not hold (the code
+-- inside functions). body_fts keeps the window text itself, rowid = body_chunks.id,
+-- so the text is stored once. files.body_sha is the sha256 of the file content
+-- whose windows are stored ('' or NULL = none yet); store.Open adds that column
+-- to an index made before this table existed, and the next `index` fills it.
+CREATE TABLE IF NOT EXISTS body_chunks (
+  id INTEGER PRIMARY KEY,
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  start_line INTEGER NOT NULL,    -- 1-based, inclusive
+  end_line INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS body_chunks_file ON body_chunks(file_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS body_fts USING fts5(
+  text,
+  tokenize='unicode61'
+);
