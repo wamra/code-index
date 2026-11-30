@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
-# Runs inside the smoke image. /src is the repo (read-only); code-index is on PATH.
+# Runs inside the smoke image: a consumer machine with Claude Code only. It installs the published plugin the way the README says.
 set -uo pipefail
 fail=0
 check() { if eval "$2" >/dev/null 2>&1; then echo "PASS  $1"; else echo "FAIL  $1"; fail=1; fi; }
 
 claude --version
 echo "== marketplace"
-claude plugin marketplace add /src
-check "marketplace listed" "claude plugin marketplace list | grep -q code-index"
+claude plugin marketplace add wamra/wammy-plugins
+check "marketplace listed" "claude plugin marketplace list | grep -q wammy-plugins"
 
 echo "== plugin"
-claude plugin install code-index@code-index
+claude plugin install code-index@wammy-plugins
 check "plugin enabled" "claude plugin list | grep -A4 code-index | grep -q enabled"
+check "bundled binary runs" "$(ls -d ~/.claude/plugins/cache/wammy-plugins/code-index/*/)bin/code-index version | grep -q ^code-index"
+claude plugin uninstall code-index@wammy-plugins
+check "plugin gone after uninstall" "! claude plugin list | grep -q code-index@wammy-plugins"
+claude plugin install code-index@wammy-plugins
 
 echo "== claude -p"
 if [ -z "${ANTHROPIC_API_KEY:-}${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
