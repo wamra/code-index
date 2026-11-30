@@ -130,7 +130,7 @@ Choices, and why:
 | kind | commands |
 |---|---|
 | definition | `code-index search SYMBOL` |
-| concept | `code-index search "QUERY"` |
+| concept | `code-index search "QUERY"` (names, signatures, docs, summaries and, since the body leg, the text of the files; a text hit cites its 24-line window) |
 | callers | `code-index callers SYMBOL`; if the output says the name is ambiguous, `code-index callers PATH:LINE` for the candidate in the question's `defined_in` file |
 | impact | `code-index impact SYMBOL` (default depth 3), with the same disambiguation step |
 
