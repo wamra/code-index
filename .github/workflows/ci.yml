@@ -55,10 +55,10 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  # Builds and checks the installable plugin tree (launcher plus the six binaries, no pinned version) so a
+  # Builds and checks the installable plugin tree (launcher plus the six binaries) so a
   # change that breaks it is caught before a release. It publishes nothing: release.yml pushes the
-  # "plugin" branch for a version tag, because with no pinned version every push of that branch updates
-  # every user.
+  # "plugin" branch for a version tag; the tag is the plugin version, so users get an update only when the
+  # tag changes.
   plugin:
     needs: test
     runs-on: ubuntu-latest
@@ -67,5 +67,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
-      - run: scripts/build-plugin.sh "$RUNNER_TEMP/plugin" "${GITHUB_SHA::7}"
-      - run: scripts/check-plugin.sh "$RUNNER_TEMP/plugin" "${GITHUB_SHA::7}"
+      # A by-hand build (no version) must ship no version; a tag build must ship the tag's X.Y.Z.
+      - run: scripts/build-plugin.sh "$RUNNER_TEMP/plugin"
+      - run: scripts/check-plugin.sh "$RUNNER_TEMP/plugin"
+      - run: scripts/build-plugin.sh "$RUNNER_TEMP/plugin-tag" v0.0.0
+      - run: scripts/check-plugin.sh "$RUNNER_TEMP/plugin-tag" v0.0.0
