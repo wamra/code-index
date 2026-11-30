@@ -13,7 +13,7 @@ a live model chooses to do and it does not measure token billing. See
 
 ## Run it
 
-The questions describe one exact tree, the tracked files of commit `e5d7e6c`
+The questions describe one exact tree, the tracked files of commit `b9e0c5d`, the parent of the commit that added `bench/`
 of this repository. Export that tree into an empty directory and run the harness
 on the copy. Do not point `--repo` at a working copy that contains `bench/`: their text would be grepped and indexed too, and the line numbers
 of the ground truth would not match a different commit (the harness refuses to run
@@ -25,7 +25,7 @@ GOTOOLCHAIN=auto go build -o /private/tmp/code-index/bench-bin/code-index ./cmd/
 
 # the tree the questions describe
 mkdir -p /private/tmp/code-index/bench-src
-git archive e5d7e6c | tar -x -C /private/tmp/code-index/bench-src
+git archive b9e0c5d | tar -x -C /private/tmp/code-index/bench-src
 
 # run (builds a fresh index into a temp directory, prints text tables)
 GOTOOLCHAIN=auto go run ./bench/indexvsgrep \
