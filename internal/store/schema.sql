@@ -151,5 +151,6 @@ CREATE INDEX IF NOT EXISTS body_chunks_file ON body_chunks(file_id);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS body_fts USING fts5(
   text,
+  words,                          -- sub-words of the camelCase identifiers in text (store.BodyWords)
   tokenize='unicode61'
 );

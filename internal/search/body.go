@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"github.com/wamra/code-index/internal/store"
 )
 
 // Body text search: the full-text leg over body_fts, the line windows of every
@@ -80,11 +82,8 @@ ORDER BY bm25(body_fts), b.id LIMIT ?`, args...)
 			return nil, err
 		}
 		s.c.kind = "text"
-		have := map[string]bool{}
 		ws := words(text)
-		for _, w := range ws {
-			have[w] = true
-		}
+		have := wordSet(text)
 		for _, t := range toks {
 			if have[t] {
 				s.matched++
@@ -129,10 +128,7 @@ FROM body_chunks b JOIN files f ON f.id = b.file_id JOIN body_fts ON body_fts.ro
 	toks := ftsTokens(q)
 	best, bestN := 0, -1
 	for i, line := range strings.Split(text, "\n") {
-		have := map[string]bool{}
-		for _, w := range words(line) {
-			have[w] = true
-		}
+		have := wordSet(line)
 		n := 0
 		for _, t := range toks {
 			if have[t] {
@@ -151,6 +147,18 @@ FROM body_chunks b JOIN files f ON f.id = b.file_id JOIN body_fts ON body_fts.ro
 	h.Name = fmt.Sprintf("%s:%d-%d", h.Path, start, h.EndLine)
 	h.Qualified = h.Name
 	return mtime, size, sha, start, true, nil
+}
+
+// wordSet is the words of s plus the sub-words of its camelCase identifiers.
+func wordSet(s string) map[string]bool {
+	have := map[string]bool{}
+	for _, w := range words(s) {
+		have[w] = true
+	}
+	for _, w := range strings.Fields(store.BodyWords(s)) {
+		have[w] = true
+	}
+	return have
 }
 
 func capRunes(s string, n int) string {

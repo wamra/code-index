@@ -32,7 +32,7 @@ const (
 	// bodyLayout names the window layout; meta.body_layout holds it, and a
 	// different value (a release that cuts windows another way) clears the stored
 	// windows so the next run fills them again.
-	bodyLayout = "v1:24:4:4000:1000"
+	bodyLayout = "v2:24:4:4000:1000"
 )
 
 // bodyChunk is one window: 1-based inclusive line range and its text.
@@ -101,7 +101,7 @@ func writeBody(ctx context.Context, tx *sql.Tx, fileID int64, sha, text string) 
 			return err
 		}
 		id, _ := res.LastInsertId()
-		if _, err := tx.ExecContext(ctx, `INSERT INTO body_fts(rowid, text) VALUES (?,?)`, id, c.text); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO body_fts(rowid, text, words) VALUES (?,?,?)`, id, c.text, store.BodyWords(c.text)); err != nil {
 			return err
 		}
 	}

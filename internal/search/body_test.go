@@ -172,3 +172,13 @@ func TestPhraseWindowRanksFirst(t *testing.T) {
 		t.Errorf("hits = %s", names(hits))
 	}
 }
+
+func TestCamelCaseIdentifiersMatchTheirWords(t *testing.T) {
+	w := setupFiles(t, map[string]string{"scan.sh": "# helper\nlooksBinary() {\n  return 0\n}\n"})
+	for _, q := range []string{"binary", "binary files", "looks binary"} {
+		hits, _ := runBody(t, w, q, search.Opts{Kind: "text"})
+		if len(hits) != 1 || hits[0].Path != "scan.sh" || hits[0].MatchLine != 2 {
+			t.Errorf("%q: hits = %+v", q, hits)
+		}
+	}
+}
