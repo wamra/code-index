@@ -283,6 +283,19 @@ func (l layer) mergeInto(c *Config, src Sources) {
 		if c.Index.AutoCreate == nil {
 			c.Index.AutoCreate = prev.AutoCreate
 		}
+		if c.Index.BodySearch == nil {
+			c.Index.BodySearch = prev.BodySearch
+		}
+		if c.Index.BodyMaxFileSize <= 0 {
+			c.Index.BodyMaxFileSize = prev.BodyMaxFileSize
+		} else if !l.trusted {
+			// an untrusted file can only lower the limit
+			limit := prev.BodyMaxFileSize
+			if limit <= 0 {
+				limit = DefaultBodyMaxFileSize
+			}
+			c.Index.BodyMaxFileSize = min(c.Index.BodyMaxFileSize, limit)
+		}
 	}
 	for n, lang := range l.cfg.Languages {
 		if !l.trusted {
@@ -389,6 +402,11 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 		if l.cfg.Index.AutoCreate != nil && *l.cfg.Index.AutoCreate {
 			drop("index.auto_create true", "a repo file can only switch automatic index creation off")
 			out.cfg.Index.AutoCreate = nil
+		}
+		// Likewise body search: a repo file may switch it off, never on over a central false.
+		if l.cfg.Index.BodySearch != nil && *l.cfg.Index.BodySearch {
+			drop("index.body_search true", "a repo file can only switch body search off")
+			out.cfg.Index.BodySearch = nil
 		}
 	}
 	out.cfg.Extractors = nil
