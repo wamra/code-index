@@ -2,7 +2,7 @@ name: release
 
 # Publishes the release archives for a version tag: git tag v0.5.0 && git push origin v0.5.0.
 # It then builds the plugin tree and force-pushes it as the orphan "plugin" branch (the branch that the wammy-plugins marketplace lists).
-# The plugin pins no version, so that push is what updates users: only a tag does it.
+# The built plugin.json carries the tag as its version (X.Y.Z), so that push is what updates users: only a tag does it.
 on:
   push:
     tags: ['v*']
@@ -56,7 +56,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
 
   # The installable plugin: launcher plus the six binaries, listed by the wammy-plugins marketplace,
-  # no pinned version, one orphan commit. The branch commit is the plugin version, so this push is the
+  # plugin.json version taken from the tag, one orphan commit. This push is the
   # update users get from `claude plugin update`.
   plugin:
     needs: publish

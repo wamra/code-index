@@ -21,12 +21,16 @@ for f in skills/code-search/SKILL.md agents/code-navigator.md; do
 done
 sed -n '2,/^---$/p' "$OUT/agents/code-navigator.md" | grep -q "^tools: ." || fail "agents/code-navigator.md has no tools list"
 [ "$(wc -l < "$OUT/skills/code-search/SKILL.md")" -le 120 ] || fail "SKILL.md is longer than 120 lines"
-# The plugin pins no version, so the plugin branch commit is the version and every rebuild is an update.
+# With a tag, plugin.json carries its version X.Y.Z (no v); without one it carries none.
 # The description says the binaries are bundled and does not tell the user to put anything on PATH.
-node - "$OUT" <<'JS' || fail "manifest check failed"
-const fs = require('fs'), out = process.argv[2]
+node - "$OUT" "$WANT" <<'JS' || fail "manifest check failed"
+const fs = require('fs'), [out, want] = process.argv.slice(2)
 const plugin = JSON.parse(fs.readFileSync(`${out}/.claude-plugin/plugin.json`, 'utf8'))
-if ('version' in plugin) throw new Error('plugin.json pins a version')
+if (want) {
+  const exp = want.replace(/^v/, '')
+  if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(exp)) throw new Error(`expected version ${JSON.stringify(want)} is not X.Y.Z`)
+  if (plugin.version !== exp) throw new Error(`plugin.json version is ${JSON.stringify(plugin.version)}, not ${JSON.stringify(exp)}`)
+} else if ('version' in plugin) throw new Error('plugin.json pins a version in an untagged build')
 if (plugin.name !== 'code-index') throw new Error(`plugin name is ${JSON.stringify(plugin.name)}, not "code-index"`)
 const d = plugin.description || ''
 if (!d.includes('bundled')) throw new Error('plugin.json description does not say the binaries are bundled')
