@@ -71,7 +71,15 @@ func names(hits []search.Hit) string {
 	return strings.Join(out, ",")
 }
 
+// run searches without the body text leg, so the tests of the other legs see their own routes;
+// body_test.go searches with it (runBody).
 func run(t *testing.T, w *workspace, q string, o search.Opts) ([]search.Hit, string) {
+	t.Helper()
+	o.NoBody = true
+	return runBody(t, w, q, o)
+}
+
+func runBody(t *testing.T, w *workspace, q string, o search.Opts) ([]search.Hit, string) {
 	t.Helper()
 	o.Root = w.root
 	hits, route, err := search.Run(context.Background(), w.st, q, o)

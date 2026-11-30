@@ -31,7 +31,8 @@ const (
 type Opts struct {
 	Mode string
 	K    int
-	// Kind filters by symbol kind ("function", "class", ..., or "file").
+	// Kind filters by symbol kind ("function", "class", ..., or "file"); "text" returns
+	// body text hits only (windows of	TargetKind string  `json:"target_kind"` // symbol |kind  string // symbol | file | text | text text), see KindText.
 	Kind string
 	Lang string
 	// Path keeps hits whose file path contains this text.
@@ -40,6 +41,8 @@ type Opts struct {
 	Embedder provider.Embedder
 	// NoSummaryVectors turns off the summary vector leg (config embed.summaries false).
 	NoSummaryVectors bool
+	// NoBody leaves the body text leg out (config index.body_search false).
+	NoBody bool
 	// Root is the workspace root, used for the stale marker ("" disables it).
 	Root string
 	// Tuning is the "search" config section; zero fields mean the defaults.
@@ -58,8 +61,11 @@ type Hit struct {
 	Kind       string  `json:"kind"`
 	Lang       string  `json:"lang"`
 	Path       string  `json:"path"`
-	Line       int     `json:"line"` // 1-based
+	Line       int     `json:"line"`               // 1-based
+	EndLine    int     `json:"end_line,omitempty"` // text hits: last line of the window
 	Signature  string  `json:"signature,omitempty"`
+	MatchLine  int     `json:"match_line,omitempty"` // text hits: line number of the snippet
+	Snippet    string  `json:"snippet,omitempty"`    // text hits: the best matching line
 	Summary    string  `json:"summary,omitempty"`
 	Score      float64 `json:"score"`
 	Stale      string  `json:"stale,omitempty"` // "", "modified" or "deleted"
@@ -115,6 +121,22 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 	}
 	db := st.DB()
 
+	if strings.EqualFold(o.Kind, KindText) {
+		// body text only: no embedder, no other leg
+		if o.NoBody {
+			return nil, "", errors.New("body text search is off (index.body_search is false)")
+		}
+		if !hasBody(ctx, db) {
+			warn(o, "no body text is indexed yet (run `code-index index`)")
+		}
+		ranked, err := bodyLeg(ctx, db, q, n, o)
+		if err != nil {
+			return nil, "body", err
+		}
+		hits, err := hydrate(ctx, db, ranked, q, o, k)
+		return hits, "body", err
+	}
+
 	vecOK, vecWhy := vectorReady(ctx, st, o.Embedder)
 
 	var ranked []cand
@@ -122,8 +144,9 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 	var err error
 	switch mode {
 	case ModeFTS:
-		ranked, err = lexical(ctx, db, q, n, o)
-		route = "fts"
+		var body bool
+		ranked, body, err = lexical(ctx, db, q, n, o)
+		route = "fts" + bodyLabel(body)
 	case ModeVector:
 		if !vecOK {
 			return nil, "", fmt.Errorf("%w: %s", ErrNoVectors, vecWhy)
@@ -136,11 +159,12 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 	case ModeHybrid:
 		var legs [][]cand
 		var l []cand
-		if l, err = lexical(ctx, db, q, n, o); err != nil {
+		var body bool
+		if l, body, err = lexical(ctx, db, q, n, o); err != nil {
 			return nil, "", err
 		}
 		legs = append(legs, l)
-		route = "hybrid (fts"
+		route = "hybrid (fts" + bodyLabel(body)
 		if vecOK {
 			var vl [][]cand
 			if vl, err = vectorLegs(ctx, db, o.Embedder, q, n, o); err != nil {
@@ -177,6 +201,14 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 			legs, err = vectorLegs(ctx, db, o.Embedder, q, n, o)
 			if err == nil {
 				ranked, route = fuse(o.Tuning.RRFK, legs), vectorRoute(legs)
+				// body text is matched literally, which the vectors of names and docs cannot do: it joins the fusion
+				var b []cand
+				if b, err = bodyLeg(ctx, db, q, n, o); err != nil {
+					return nil, "", err
+				}
+				if len(b) > 0 {
+					ranked, route = rrf(o.Tuning.RRFK, append(append([][]cand{}, legs...), b)...), route+"+body"
+				}
 				break
 			}
 			if !isDown(err) {
@@ -188,13 +220,19 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 		}
 		ranked, err = chunkFTSLeg(ctx, db, q, n, o)
 		route = "fts"
+		if err == nil {
+			var b []cand
+			if b, err = bodyLeg(ctx, db, q, n, o); err == nil && len(b) > 0 {
+				ranked, route = rrf(o.Tuning.RRFK, ranked, b), route+"+body"
+			}
+		}
 	default:
 		return nil, "", fmt.Errorf("unknown mode %q (want auto, vector, fts or hybrid)", mode)
 	}
 	if err != nil {
 		return nil, route, err
 	}
-	hits, err := hydrate(ctx, db, ranked, o, k)
+	hits, err := hydrate(ctx, db, ranked, q, o, k)
 	return hits, route, err
 }
 
@@ -271,17 +309,30 @@ func rrf(rrfK int, legs ...[]cand) []cand {
 	return out
 }
 
-// lexical fuses the name leg and the chunk full-text leg.
-func lexical(ctx context.Context, db *sql.DB, q string, n int, o Opts) ([]cand, error) {
+// lexical fuses the name leg, the chunk full-text leg and the body text leg; the
+// bool says whether the body leg found anything.
+func lexical(ctx context.Context, db *sql.DB, q string, n int, o Opts) ([]cand, bool, error) {
 	a, err := nameLeg(ctx, db, q, n, o)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	b, err := chunkFTSLeg(ctx, db, q, n, o)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return rrf(o.Tuning.RRFK, a, b), nil
+	c, err := bodyLeg(ctx, db, q, n, o)
+	if err != nil {
+		return nil, false, err
+	}
+	return rrf(o.Tuning.RRFK, a, b, c), len(c) > 0, nil
+}
+
+// bodyLabel is the part of a route that says the body text leg took part.
+func bodyLabel(used bool) string {
+	if used {
+		return "+body"
+	}
+	return ""
 }
 
 func likeEscape(s string) string {
@@ -611,8 +662,9 @@ ORDER BY knn.distance, c.id LIMIT ?`, args...)
 
 // chunkFTSLeg and nameLeg already apply every filter in SQL; the vector leg's
 // path filter is applied here, and stale markers are computed.
-func hydrate(ctx context.Context, db *sql.DB, ranked []cand, o Opts, k int) ([]Hit, error) {
+func hydrate(ctx context.Context, db *sql.DB, ranked []cand, q string, o Opts, k int) ([]Hit, error) {
 	var hits []Hit
+	textShown := map[int64][][2]int{} // file id -> line ranges of the text hits already listed
 	for _, c := range ranked {
 		if len(hits) >= k {
 			break
@@ -631,6 +683,26 @@ func hydrate(ctx context.Context, db *sql.DB, ranked []cand, o Opts, k int) ([]H
 				FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?`, c.id).
 				Scan(&h.Name, &h.Qualified, &h.Kind, &h.Line, &sig, &doc, &h.FileID, &h.Path, &h.Lang, &mtime, &size, &sha)
 			h.Line++
+		case "text":
+			var start int
+			var found bool
+			mtime, size, sha, start, found, err = bodyHit(ctx, db, c.id, q, &h)
+			if err == nil && !found {
+				err = sql.ErrNoRows
+			}
+			if err == nil {
+				// overlapping windows repeat each other: a window whose best line lies in a window
+				// already listed adds nothing, and a file shows at most bodyPerFile windows
+				seen := textShown[h.FileID]
+				dup := len(seen) >= bodyPerFile
+				for _, r := range seen {
+					dup = dup || (h.MatchLine >= r[0] && h.MatchLine <= r[1])
+				}
+				if dup {
+					continue
+				}
+				textShown[h.FileID] = append(seen, [2]int{start, h.EndLine})
+			}
 		case "file":
 			h.TargetKind = "file"
 			h.Kind = "file"
@@ -658,6 +730,8 @@ func hydrate(ctx context.Context, db *sql.DB, ranked []cand, o Opts, k int) ([]H
 		h.Score = c.score
 		if c.kind == "symbol" {
 			h.Summary = firstLine(store.SymbolSummary(ctx, db, c.id))
+		} else if c.kind == "text" {
+			// no summary for a window of text
 		} else {
 			h.Summary = firstLine(store.FileSummary(ctx, db, c.id))
 		}
