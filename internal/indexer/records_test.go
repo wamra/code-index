@@ -94,7 +94,7 @@ func TestIndexFromRecordsWritesSymbolsWithExtractSource(t *testing.T) {
 		{T: "func", File: c.abs, Name: "deploy", Line: 4, Col: 1, EndLine: 6, EndCol: 2},
 		{T: "func", File: c.abs, Name: "f", Line: 8, Col: 1, EndLine: 10, EndCol: 2},
 	}
-	fs, err := indexFromRecords(ctx, st, c, []byte(bashSrc), sha256Hex([]byte(bashSrc)), 0, false, recs)
+	fs, err := indexFromRecords(ctx, st, c, []byte(bashSrc), sha256Hex([]byte(bashSrc)), 0, false, recs, 0)
 	if err != nil || fs.symbols != 2 || fs.chunks != 3 {
 		t.Fatalf("stats = %+v err=%v", fs, err)
 	}
@@ -143,7 +143,7 @@ func TestKnownSymbolsParentOrdinalsRestartPerFile(t *testing.T) {
 			{T: "symbol", Name: "A", Kind: "class", Line: 1, Col: 1, EndLine: 4, EndCol: 2},
 			{T: "symbol", Name: "run", Kind: "method", Line: 2, Col: 3, EndLine: 3, EndCol: 4, Parent: &zero},
 		}
-		if _, err := indexFromRecords(ctx, st, c, []byte(src), sha256Hex([]byte(name)), 0, false, recs); err != nil {
+		if _, err := indexFromRecords(ctx, st, c, []byte(src), sha256Hex([]byte(name)), 0, false, recs, 0); err != nil {
 			t.Fatal(err)
 		}
 	}

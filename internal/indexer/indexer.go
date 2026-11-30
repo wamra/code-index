@@ -35,6 +35,8 @@ type Options struct {
 	EmptyRetryDelays []time.Duration
 	// NoEdges skips call-graph edges (LSP references and AST extractors).
 	NoEdges bool
+	// bodyMax is the largest file size that gets body text (0 = none); Run sets it from the config.
+	bodyMax int64
 	// Extract replaces the subprocess of every exec extractor (a test seam, see
 	// extract.ExecFunc); nil means each exec extractor runs its configured command.
 	Extract ExtractFunc
@@ -48,9 +50,12 @@ type Result struct {
 	Failed    int
 	Deleted   int
 	TooLarge  int
-	Binary    int
-	Symbols   int
-	Chunks    int
+	// BodyFilled counts the files whose body text was stored without indexing the
+	// file again (an index made before body search, or body search turned on).
+	BodyFilled int
+	Binary     int
+	Symbols    int
+	Chunks     int
 	// LangErrors holds a message per language whose server could not be used.
 	LangErrors map[string]string
 	// FileErrors lists "path: reason" for files that failed.
@@ -104,6 +109,7 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 		return res, err
 	}
 
+	o.bodyMax = bodyLimit(cfg)
 	cands, ws, err := walk(root, cfg)
 	if err != nil {
 		return res, err
@@ -298,6 +304,9 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 		res.Elapsed = time.Since(start)
 		return res, err
 	}
+	if err := syncBody(ctx, st, cfg, root, seen, o, &res); err != nil {
+		return res, err
+	}
 	if edgesRan {
 		n, err := refreshLinks(ctx, st)
 		if err != nil {
@@ -389,7 +398,7 @@ func upsertFile(ctx context.Context, tx *sql.Tx, c candidate, sha string, oldID 
 		if err := store.DeleteFileData(ctx, tx, oldID, hasVec); err != nil {
 			return 0, err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE files SET lang=?, sha256=?, mtime=?, size=?, indexed_at=?, status=?, fail_reason=? WHERE id=?`,
+		_, err := tx.ExecContext(ctx, `UPDATE files SET lang=?, sha256=?, mtime=?, size=?, indexed_at=?, status=?, fail_reason=?, body_sha=NULL WHERE id=?`,
 			c.lang, sha, c.mtime, c.size, now, status, nullIf(reason), oldID)
 		return oldID, err
 	}
@@ -416,7 +425,7 @@ const (
 )
 
 // writeFileSource replaces the rows of a file with its symbols, storing source as symbols.source.
-func writeFileSource(ctx context.Context, st *store.Store, c candidate, sha string, oldID int64, hasVec bool, syms []flatSym, source string) (fileStats, error) {
+func writeFileSource(ctx context.Context, st *store.Store, c candidate, sha string, oldID int64, hasVec bool, syms []flatSym, source string, text string, bodyMax int64) (fileStats, error) {
 	var fs fileStats
 	tx, err := st.DB().BeginTx(ctx, nil)
 	if err != nil {
@@ -466,6 +475,11 @@ func writeFileSource(ctx context.Context, st *store.Store, c candidate, sha stri
 		return fs, err
 	}
 	fs.chunks++
+	if bodyMax > 0 && c.size <= bodyMax {
+		if err := writeBody(ctx, tx, fileID, sha, text); err != nil {
+			return fs, err
+		}
+	}
 	return fs, tx.Commit()
 }
 

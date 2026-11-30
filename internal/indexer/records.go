@@ -98,11 +98,11 @@ func recordSymbols(recs []extract.Record, lines []string) []flatSym {
 // The symbols are stored with symbols.source 'extract': 'ast' symbols are
 // deleted with every edge rebuild (deleteLangEdges), and these belong to the
 // file's own indexing, which unchanged files keep.
-func indexFromRecords(ctx context.Context, st *store.Store, c candidate, data []byte, sha string, oldID int64, hasVec bool, recs []extract.Record) (fileStats, error) {
+func indexFromRecords(ctx context.Context, st *store.Store, c candidate, data []byte, sha string, oldID int64, hasVec bool, recs []extract.Record, bodyMax int64) (fileStats, error) {
 	text := strings.ToValidUTF8(string(data), "\ufffd")
 	text = strings.TrimPrefix(text, "\ufeff") // the text the positions refer to, as for a language server
 	syms := recordSymbols(recs, splitLines(text))
-	return writeFileSource(ctx, st, c, sha, oldID, hasVec, syms, symSourceExtract)
+	return writeFileSource(ctx, st, c, sha, oldID, hasVec, syms, symSourceExtract, text, bodyMax)
 }
 
 // knownSymbols returns the symbol records of every indexed ('ok') file of lang,

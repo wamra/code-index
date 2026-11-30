@@ -137,7 +137,7 @@ func indexItems(ctx context.Context, st *store.Store, o Options, lang string, sy
 		o.logf("  failed %s: %v", w.c.rel, cause)
 	}
 	commit := func(w *workItem, recs []extract.Record) error {
-		fs, err := indexFromRecords(ctx, st, w.c, w.data, w.sha, existing[w.c.rel].id, hasVec, recs)
+		fs, err := indexFromRecords(ctx, st, w.c, w.data, w.sha, existing[w.c.rel].id, hasVec, recs, o.bodyMax)
 		if err != nil {
 			fail(w, err)
 			return err
