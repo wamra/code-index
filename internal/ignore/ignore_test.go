@@ -216,3 +216,24 @@ func TestCompilePath(t *testing.T) {
 		t.Errorf("HasMeta")
 	}
 }
+
+// With no "re:" pattern a list behaves exactly like the old way of reading
+// index.ignore (the lines joined and parsed as .gitignore lines).
+func TestParseListEqualsParseOfJoinedLines(t *testing.T) {
+	pats := []string{".git", "node_modules", "vendor", "dist", "build", "__pycache__", ".venv", "target",
+		"*.log", "/root_only", "docs/**/*.tmp", "!keep.log", "gen/", `\#hash`, `\!bang`, "sp ace.go ", "src/gen?.go", "[ab].c", "# comment", ""}
+	paths := []string{".git", "a/.git", "node_modules", "x/node_modules/y.js", "a.log", "d/a.log", "keep.log", "root_only", "d/root_only",
+		"docs/a/b.tmp", "docs/b.tmp", "gen", "d/gen", "#hash", "!bang", "sp ace.go", "src/gen1.go", "src/gen12.go", "a.c", "c.c", "main.go", "target"}
+	list, err := ParseList(pats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := Parse("", []byte(strings.Join(pats, "\n")))
+	for _, p := range paths {
+		for _, dir := range []bool{false, true} {
+			if a, b := list.Match(p, dir), old.Match(p, dir); a != b {
+				t.Errorf("%q dir=%v: ParseList %v, Parse %v", p, dir, a, b)
+			}
+		}
+	}
+}

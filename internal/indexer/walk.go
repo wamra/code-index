@@ -28,16 +28,37 @@ type walkStats struct {
 	Binary   int
 }
 
+// patternSets builds the base ignore set (index.ignore: globs and "re:"
+// regular expressions) and the include matcher (nil: no index.include). An
+// invalid pattern is an error; Validate reports it at load time already.
+func patternSets(cfg config.Config) (*ignore.Set, *ignore.Matcher, error) {
+	ign, err := cfg.Index.IgnoreMatcher()
+	if err != nil {
+		return nil, nil, err
+	}
+	inc, err := cfg.Index.IncludeMatcher()
+	if err != nil {
+		return nil, nil, err
+	}
+	base := &ignore.Set{}
+	base.Add(ign)
+	return base, inc, nil
+}
+
 // walk lists the files under root that belong to a configured language,
-// honoring .gitignore files (root and nested), the index.ignore globs and the
-// secret-file patterns (config.DefaultSecretIgnore).
+// honoring .gitignore files (root and nested), the index.ignore patterns, the
+// secret-file patterns (config.DefaultSecretIgnore) and, when set, index.include
+// (a file must match one of its patterns; directories are always walked, and
+// include never re-adds a file the other rules exclude).
 // Symbolic links are not followed. .git and .index (the index itself) are
 // always skipped, whatever the ignore files say.
 func walk(root string, cfg config.Config) ([]candidate, walkStats, error) {
 	var out []candidate
 	var st walkStats
-	base := &ignore.Set{}
-	base.Add(ignore.Parse("", []byte(strings.Join(cfg.Index.Ignore, "\n"))))
+	base, include, err := patternSets(cfg)
+	if err != nil {
+		return nil, st, err
+	}
 	// Secret-file patterns are a separate set, never changed by a .gitignore
 	// negation. Both the path and its lower-case form are tested.
 	secrets := &ignore.Set{}
@@ -80,7 +101,7 @@ func walk(root string, cfg config.Config) ([]candidate, walkStats, error) {
 				continue
 			}
 			lang, ok := cfg.LanguageFor(path.Ext(name))
-			if !ok {
+			if !ok || (include != nil && !include.MatchPath(rel)) {
 				continue
 			}
 			info, err := e.Info()
@@ -124,8 +145,10 @@ func HasCandidate(root string, cfg config.Config, budget int) bool {
 	if budget <= 0 {
 		budget = DefaultCandidateBudget
 	}
-	base := &ignore.Set{}
-	base.Add(ignore.Parse("", []byte(strings.Join(cfg.Index.Ignore, "\n"))))
+	base, include, err := patternSets(cfg)
+	if err != nil {
+		return false
+	}
 	seen := 0
 	var visit func(dirRel string, set *ignore.Set) bool
 	visit = func(dirRel string, set *ignore.Set) bool {
@@ -166,7 +189,7 @@ func HasCandidate(root string, cfg config.Config, budget int) bool {
 			if !e.Type().IsRegular() || set.Ignored(rel, false) {
 				continue
 			}
-			if _, ok := cfg.LanguageFor(path.Ext(name)); !ok {
+			if _, ok := cfg.LanguageFor(path.Ext(name)); !ok || (include != nil && !include.MatchPath(rel)) {
 				continue
 			}
 			if info, err := e.Info(); err == nil && info.Size() <= cfg.Index.MaxFileSize {
