@@ -130,6 +130,7 @@ func LoadLayeredDiscover(central, root string, getenv func(string) string, d *Di
 		}
 	}
 	rp := RepoPath(root)
+	includeFix := fmt.Sprintf("set it in %s under repos.\"%s\" instead, or set trust_repo_config to true there", central, root)
 	r, rsec, _, rfound, err := readFile(rp)
 	if err != nil {
 		return Config{}, nil, nil, err
@@ -163,6 +164,30 @@ func LoadLayeredDiscover(central, root string, getenv func(string) string, d *Di
 			} else {
 				cur = l.cfg.Index.Auto
 			}
+		}
+	}
+	// index.include only narrows. An untrusted repo file may set it when no earlier
+	// layer did; it may not replace or clear a list an earlier layer set, which
+	// would let it index more than that list allows.
+	var incl []string
+	for i, l := range layers {
+		if !l.sections["index"] || l.cfg.Index.Include == nil {
+			continue
+		}
+		if l.trusted {
+			incl = l.cfg.Index.Include
+			continue
+		}
+		switch {
+		case len(l.cfg.Index.Include) == 0:
+			l.cfg.Index.Include = nil
+			layers[i] = l
+		case len(incl) > 0:
+			notes = append(notes, fmt.Sprintf("%s: ignored index.include (a repo file cannot replace the include list set by a trusted file, which would widen what is indexed); %s", l.source, includeFix))
+			l.cfg.Index.Include = nil
+			layers[i] = l
+		default:
+			incl = l.cfg.Index.Include
 		}
 	}
 	if d != nil {
@@ -264,6 +289,9 @@ func (l layer) mergeInto(c *Config, src Sources) {
 		c.Index, src["index"] = l.cfg.Index, l.source
 		if c.Index.SecretIgnore == nil {
 			c.Index.SecretIgnore = prev.SecretIgnore // an untrusted file cannot switch the secret ignores off
+		}
+		if c.Index.Include == nil {
+			c.Index.Include = prev.Include // a layer that leaves include out keeps the earlier list; "include": [] in a trusted file clears it
 		}
 		if c.Index.Auto == "" {
 			c.Index.Auto = prev.Auto

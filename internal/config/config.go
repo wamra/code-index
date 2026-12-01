@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/wamra/code-index/internal/ignore"
 	"github.com/wamra/code-index/internal/provider"
 	"github.com/wamra/code-index/internal/workspace"
 )
@@ -169,7 +170,17 @@ const (
 // an untrusted repo file cannot set them (gateLayer); they are pointers so that
 // "not set" differs from false.
 type Index struct {
-	Ignore         []string `json:"ignore,omitempty"`
+	// Ignore are path patterns skipped in addition to .gitignore: gitignore-style
+	// globs, or regular expressions written "re:<RE2>" (tested unanchored against
+	// the slash-separated path relative to the repo root, files and directories).
+	Ignore []string `json:"ignore,omitempty"`
+	// Include, when not empty, restricts indexing to files whose relative path
+	// matches at least one pattern (a glob or "re:<RE2>", same syntax as Ignore).
+	// It only narrows: a file must still be of a configured language and pass
+	// .gitignore, Ignore and SecretIgnore. nil means no restriction; a layer that
+	// leaves the key out keeps the earlier list, and an explicit empty list in a
+	// trusted file clears it.
+	Include        []string `json:"include,omitempty"`
 	MaxFileSize    int64    `json:"max_file_size,omitempty"`
 	Auto           string   `json:"auto,omitempty"`             // off, session or edit (default edit)
 	AutoDebounceMS int      `json:"auto_debounce_ms,omitempty"` // minimum gap between automatic runs for one repo
@@ -233,8 +244,54 @@ func (x Index) resolved() Index {
 	return x
 }
 
-// validate checks the auto* keys; prefix names the enclosing entry.
+// IgnoreMatcher compiles Ignore (globs and "re:" regular expressions).
+func (x Index) IgnoreMatcher() (*ignore.Matcher, error) {
+	m, err := ignore.ParseList(x.Ignore)
+	if err != nil {
+		return nil, fmt.Errorf("index.ignore: %w", err)
+	}
+	return m, nil
+}
+
+// IncludeMatcher compiles Include; the matcher is nil when Include is empty
+// (no restriction).
+func (x Index) IncludeMatcher() (*ignore.Matcher, error) {
+	if len(x.Include) == 0 {
+		return nil, nil
+	}
+	m, err := ignore.ParseList(x.Include)
+	if err != nil {
+		return nil, fmt.Errorf("index.include: %w", err)
+	}
+	return m, nil
+}
+
+// PatternCounts is how many index.include and index.ignore patterns are set and
+// how many of each are regular expressions.
+func (x Index) PatternCounts() (include, includeRegex, ign, ignRegex int) {
+	count := func(l []string) (n, re int) {
+		for _, p := range l {
+			n++
+			if ignore.IsRegex(p) {
+				re++
+			}
+		}
+		return
+	}
+	include, includeRegex = count(x.Include)
+	ign, ignRegex = count(x.Ignore)
+	return
+}
+
+// validate checks the auto* keys and the path patterns; prefix names the
+// enclosing entry.
 func (x Index) validate(prefix string) error {
+	if _, err := ignore.ParseList(x.Ignore); err != nil {
+		return fmt.Errorf("%sindex.ignore: %w", prefix, err)
+	}
+	if _, err := ignore.ParseList(x.Include); err != nil {
+		return fmt.Errorf("%sindex.include: %w", prefix, err)
+	}
 	switch x.Auto {
 	case "", AutoOff, AutoSession, AutoEdit:
 	default:
@@ -634,7 +691,7 @@ func capText(f func() (int, string)) string {
 }
 
 // InitComment is the "_comment" of the file written by `config init`.
-const InitComment = "code-index configuration. embed: provider \"ollama\", \"openai\" (any OpenAI-compatible server) or \"bedrock\"; set enabled to true to build and use embeddings (without them everything works through full-text search). embed.summaries (default true) also embeds the one-line summaries so searches match what code does; false embeds chunks only. api_key_env is the NAME of an environment variable holding the API key, never the key itself. summarize: the model that writes the one-line summaries of functions and chunks that `code-index summarize` (and `index --summarize`) store; nothing is summarized unless one of them runs. Same provider fields as embed plus enabled, max_tokens, temperature, max_items_per_run (model calls in one run, 0 = no limit), max_items_per_day (UTC day; 0 = 2000 for a hosted provider, unlimited for a local one, negative = unlimited), max_input_chars (default 8000) and kinds (function, chunk; default both). Hosted providers (anthropic, bedrock, openai on a public URL) send source code off the machine. languages: one entry per language, with its extensions (they must include the dot) and the extractor(s) that give its symbols and call edges, in run order. extractors: the definitions the languages name; type \"lsp\" is a language server (argv is the command line), type \"exec\" is a subprocess that prints JSON-lines records ({root}, {listFile} and {embedded:NAME} are replaced in argv); powershell-ast is built in. The older shape (a language with command, args, env) is still read. index.ignore: path or glob patterns skipped in addition to .gitignore; index.max_file_size in bytes; index.body_search (default true) also stores the text of every indexed file in line windows, so search finds comments, string literals, error messages and code inside functions (the body leg; `search --kind text` returns only those hits) and index.body_max_file_size (bytes, default 262144) is the largest file that gets that text (ignored files, secret files and files over index.max_file_size never do); a repo's own file can only switch body_search off and only lower body_max_file_size unless it is trusted; index.secret_ignore (central file only) replaces the built-in list of secret-file patterns that are never indexed (.env, *.pem, *.key, id_rsa*, .aws/, .ssh/ and similar). paths.db: the index database (default {root}/.index/code.db). A bare file name such as \"myindex.sqlite\" (no path separator) is a file inside the repo's .index/ directory; any other value is a path: ~ is the home directory, {root} the repo root, a relative path is relative to the repo root. CODE_INDEX_DB is always read as a path. Changing it moves an existing index of the repo from the default location to the new one. search: default_k (hits when --k is not given), rrf_k (rank-fusion constant), candidate_multiplier and min_candidates (candidates per search leg: the multiplier times k, at least min_candidates), path_filter_multiplier and path_filter_max (vector candidates widened while --path filters afterwards), embed_timeout_ms (how long a query waits for its embedding before falling back to full text, default 3000) and max_terms (query terms used for full-text matching, default 24); 0 means the default. paths.peers: other repo roots (absolute or ~/ paths) that `search --peers` also searches, read-only; include_peers (search section, default false) makes that the default; neither can come from a repo's own file unless it is trusted index.auto keeps the index current without running `index` yourself: \"off\", \"session\" (a run at session start) or \"edit\" (also after file edits; default), started by the Claude Code plugin through `index --hook`; auto_debounce_ms (minimum gap between automatic runs for one repo, default 10000), auto_deadline_s (wall-clock bound of one automatic run, default 120), auto_embed and auto_summarize (default false: automatic runs also embed / summarize; a repo's own file cannot set them unless trusted) and auto_create (default true: an automatic run in a git repo that has no index yet and has files of a configured language builds it; a repo's own file can only set it to false). A manual `index` ignores these keys. repos: settings for one repo, keyed by its root path, same shape as this file (trust_repo_config true also lets that repo's own .index/config.json define extractors and commands; otherwise it can only set language extensions, extractor names, index and search; its paths.db is ignored unless it is a bare file name). Environment overrides: CODE_INDEX_CONFIG, CODE_INDEX_DB, CODE_INDEX_AUTO, CODE_INDEX_AUTO_CREATE (true or false), CODE_INDEX_PEERS (path-list), CODE_INDEX_{EMBED,SUMMARIZE}_{PROVIDER,MODEL,BASE_URL}."
+const InitComment = "code-index configuration. embed: provider \"ollama\", \"openai\" (any OpenAI-compatible server) or \"bedrock\"; set enabled to true to build and use embeddings (without them everything works through full-text search). embed.summaries (default true) also embeds the one-line summaries so searches match what code does; false embeds chunks only. api_key_env is the NAME of an environment variable holding the API key, never the key itself. summarize: the model that writes the one-line summaries of functions and chunks that `code-index summarize` (and `index --summarize`) store; nothing is summarized unless one of them runs. Same provider fields as embed plus enabled, max_tokens, temperature, max_items_per_run (model calls in one run, 0 = no limit), max_items_per_day (UTC day; 0 = 2000 for a hosted provider, unlimited for a local one, negative = unlimited), max_input_chars (default 8000) and kinds (function, chunk; default both). Hosted providers (anthropic, bedrock, openai on a public URL) send source code off the machine. languages: one entry per language, with its extensions (they must include the dot) and the extractor(s) that give its symbols and call edges, in run order. extractors: the definitions the languages name; type \"lsp\" is a language server (argv is the command line), type \"exec\" is a subprocess that prints JSON-lines records ({root}, {listFile} and {embedded:NAME} are replaced in argv); powershell-ast is built in. The older shape (a language with command, args, env) is still read. index.ignore: path patterns skipped in addition to .gitignore. A pattern is a gitignore-style glob (no slash: the base name at any depth; with a slash: anchored at the repo root; ** crosses directories; a leading ! re-includes) unless it starts with \"re:\", then the rest is a Go (RE2) regular expression, case-sensitive and tested unanchored against the slash-separated path relative to the repo root (anchor with ^ and $); a regular expression is tested against every file and every directory (no trailing slash), and a match on a directory skips everything below it; \"!re:...\" negates, and later patterns win; a backslash is an escape, never a path separator; an invalid pattern is a load error. index.include (default empty = no restriction): when not empty a file is indexed only if its relative path matches at least one include pattern (same syntax; a glob such as \"src\" or \"src/\" also selects what is inside that directory); it is in addition to everything else, so a file of an unconfigured language, or one that .gitignore, index.ignore or index.secret_ignore excludes is never indexed because it matches an include pattern, and directories are still walked. Example: \"ignore\": [\"re:\\\\.gen\\\\.go$\", \"re:^third_party/\"], \"include\": [\"src/**\", \"re:^cmd/.*\\\\.go$\"]. Changing either list makes the next `index` (also the automatic one) drop the files that no longer match and index the new ones. A repo's own file may set index.include (only when the central file sets none) and its index.ignore; neither can widen what is indexed. index.max_file_size in bytes; index.body_search (default true) also stores the text of every indexed file in line windows, so search finds comments, string literals, error messages and code inside functions (the body leg; `search --kind text` returns only those hits) and index.body_max_file_size (bytes, default 262144) is the largest file that gets that text (ignored files, secret files and files over index.max_file_size never do); a repo's own file can only switch body_search off and only lower body_max_file_size unless it is trusted; index.secret_ignore (central file only) replaces the built-in list of secret-file patterns (globs only, no \"re:\") that are never indexed (.env, *.pem, *.key, id_rsa*, .aws/, .ssh/ and similar). paths.db: the index database (default {root}/.index/code.db). A bare file name such as \"myindex.sqlite\" (no path separator) is a file inside the repo's .index/ directory; any other value is a path: ~ is the home directory, {root} the repo root, a relative path is relative to the repo root. CODE_INDEX_DB is always read as a path. Changing it moves an existing index of the repo from the default location to the new one. search: default_k (hits when --k is not given), rrf_k (rank-fusion constant), candidate_multiplier and min_candidates (candidates per search leg: the multiplier times k, at least min_candidates), path_filter_multiplier and path_filter_max (candidates widened while --path filters afterwards: the vector legs, and every leg when --path is a glob or \"re:\" regular expression, which is tested in Go after the fetch; plain --path text stays a substring match, text with * ? or [ is a glob matched against the path, a pattern without a slash against the base name at any depth), embed_timeout_ms (how long a query waits for its embedding before falling back to full text, default 3000) and max_terms (query terms used for full-text matching, default 24); 0 means the default. paths.peers: other repo roots (absolute or ~/ paths) that `search --peers` also searches, read-only; include_peers (search section, default false) makes that the default; neither can come from a repo's own file unless it is trusted index.auto keeps the index current without running `index` yourself: \"off\", \"session\" (a run at session start) or \"edit\" (also after file edits; default), started by the Claude Code plugin through `index --hook`; auto_debounce_ms (minimum gap between automatic runs for one repo, default 10000), auto_deadline_s (wall-clock bound of one automatic run, default 120), auto_embed and auto_summarize (default false: automatic runs also embed / summarize; a repo's own file cannot set them unless trusted) and auto_create (default true: an automatic run in a git repo that has no index yet and has files of a configured language builds it; a repo's own file can only set it to false). A manual `index` ignores these keys. repos: settings for one repo, keyed by its root path, same shape as this file (trust_repo_config true also lets that repo's own .index/config.json define extractors and commands; otherwise it can only set language extensions, extractor names, index and search; its paths.db is ignored unless it is a bare file name). Environment overrides: CODE_INDEX_CONFIG, CODE_INDEX_DB, CODE_INDEX_AUTO, CODE_INDEX_AUTO_CREATE (true or false), CODE_INDEX_PEERS (path-list), CODE_INDEX_{EMBED,SUMMARIZE}_{PROVIDER,MODEL,BASE_URL}."
 
 // KnownServers are the language server commands `config init` looks for on PATH.
 var KnownServers = []struct {
