@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/wamra/code-index/internal/config"
+	"github.com/wamra/code-index/internal/embed"
+	"github.com/wamra/code-index/internal/embedtest"
 	"github.com/wamra/code-index/internal/search"
 )
 
@@ -232,5 +234,34 @@ func TestPathFilterKeepsOrderAndCap(t *testing.T) {
 	capped, _ := runBody(t, w, "walrus", o)
 	if len(capped) > 3 {
 		t.Errorf("k=3 returned %d hits", len(capped))
+	}
+}
+
+// The vector legs filter by glob and regex too: same hits as the literal
+// directory, and only files that match.
+func TestPathGlobAndRegexOnVectorLegs(t *testing.T) {
+	srv := embedtest.New(64, "fake")
+	defer srv.Close()
+	w := setup(t)
+	e := embedder(t, srv.URL, "fake")
+	if n, err := embed.Drain(t.Context(), w.st, e, embed.Opts{}); err != nil || n == 0 {
+		t.Fatalf("drain: n=%d err=%v", n, err)
+	}
+	var outs []string
+	for _, p := range []string{"Widgets/", "Widgets/*", `re:^Widgets/`} {
+		hits, route := run(t, w, "returns a widget by name", search.Opts{Mode: search.ModeVector, Embedder: e, Path: p, K: 10})
+		if len(hits) == 0 || !strings.HasPrefix(route, "vector") {
+			t.Fatalf("--path %q: route %s hits %s", p, route, names(hits))
+		}
+		onlyUnder(t, p, hits, func(p string) bool { return strings.HasPrefix(p, "Widgets/") })
+		outs = append(outs, hitKeys(hits))
+	}
+	if outs[0] != outs[1] || outs[0] != outs[2] {
+		t.Errorf("vector results differ between the literal, glob and regex forms:\n%s\n--\n%s\n--\n%s", outs[0], outs[1], outs[2])
+	}
+	// the KNN is widened for a glob: with k=1 and no widening room the filter would drop the only candidate
+	hits, _ := run(t, w, "uploads the build", search.Opts{Mode: search.ModeVector, Embedder: e, Path: "deploy*", K: 1})
+	if len(hits) != 1 || hits[0].Path != "deploy.sh" {
+		t.Errorf("glob on the vector leg: %s", hitKeys(hits))
 	}
 }
