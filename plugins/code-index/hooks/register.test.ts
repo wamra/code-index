@@ -328,22 +328,22 @@ test('session start runs index --hook in the background and shows the result on 
   expect(k.spawns.length).toBe(1)
   expect(k.hook(0)).toEqual(['index', '--hook', '--event', 'session', '--status'])
   expect(k.spawns[0]?.cwd).toBe('/work/repo')
-  expect(k.status[0]).toBe('code-index: indexing')
-  expect(k.status).toContain('code-index: indexed 2 files')
+  expect(k.status[0]).toBe('🔄 code-index indexing')
+  expect(k.status).toContain('✅ code-index +2 files')
 })
 
 test('a skipped run clears the status line and a failed one says the index may be stale', async ($, on) => {
   const k = autoKit(on as never, { stdout: 'code-index: skipped: index.auto is off\n' })
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
   await settle()
-  expect(k.status).toEqual(['code-index: indexing', undefined])
+  expect(k.status).toEqual(['🔄 code-index indexing', undefined])
 })
 
 test('a failing automatic run never surfaces as an error', async ($, on) => {
   const k = autoKit(on as never, { stdout: '', code: 1 })
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
   await settle()
-  expect(k.status).toContain('code-index: index may be stale (the run failed)')
+  expect(k.status).toContain('❌ code-index stale (run failed)')
 })
 
 test('a successful Edit starts an edit run in the directory of the file and returns the edit result unchanged', async ($, on) => {
@@ -645,8 +645,8 @@ test('a first index is announced on the status line while it builds and when it 
   const k = autoKit(on as never, { stdout: 'code-index: building the first index of /work/repo\ncode-index: indexed 12 file(s), 0 unchanged, 0 deleted, 0 failed (3s)\n' })
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
   await settle()
-  expect(k.status).toContain('code-index: building the first index')
-  expect(k.status).toContain('code-index: built the index, indexed 12 files')
+  expect(k.status).toContain('🏗️ code-index first index')
+  expect(k.status).toContain('✅ code-index built, 12 files')
 })
 
 // Configuration notes are not hidden: one compact lead line per distinct note, once per session.
@@ -717,7 +717,7 @@ test('an automatic run that prints a note says so on the status line and hands t
   on('process.run', () => OK(HITS))
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
   await settle()
-  expect(k.status).toContain('code-index: a configuration note needs attention (the status tool shows it)')
+  expect(k.status).toContain('⚠️ code-index config note (see status tool)')
   const out = String(((await $.tool.call({ tool: 'mcp__code-index__search', query: 'widget' })) as { result?: unknown }).result)
   expect(out.split('\n')[0]).toContain('[code-index note: /work/repo/.index/config.json: ignored paths.db')
 })

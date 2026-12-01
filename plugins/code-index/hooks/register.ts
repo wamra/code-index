@@ -485,10 +485,10 @@ const FIRST_INDEX = /building the first index/
 function showResult($: EngineInterface, code: number | null, text: string) {
   const line = text.trim().split('\n').pop() ?? ''
   const m = /indexed (\d+) file\(s\)/.exec(line)
-  if (offerNotes(statusNotes(text)) && code === 0 && !m) $.ui.status('code-index: a configuration note needs attention (the status tool shows it)')
-  else if (code === 0 && (/^code-index: (deadline|failed:)/.test(line) || /, [1-9]\d* failed\b/.test(line))) $.ui.status('code-index: index is stale (the run stopped early)')
-  else if (code === 0 && m && m[1] !== '0') $.ui.status(`code-index: ${FIRST_INDEX.test(text) ? 'built the index, ' : ''}indexed ${m[1]} file${m[1] === '1' ? '' : 's'}`)
-  else if (code !== 0) $.ui.status('code-index: index may be stale (the run failed)')
+  if (offerNotes(statusNotes(text)) && code === 0 && !m) $.ui.status('⚠️ code-index config note (see status tool)')
+  else if (code === 0 && (/^code-index: (deadline|failed:)/.test(line) || /, [1-9]\d* failed\b/.test(line))) $.ui.status('⚠️ code-index stale (stopped early)')
+  else if (code === 0 && m && m[1] !== '0') $.ui.status(`✅ code-index ${FIRST_INDEX.test(text) ? 'built, ' : '+'}${m[1]} file${m[1] === '1' ? '' : 's'}`)
+  else if (code !== 0) $.ui.status('❌ code-index stale (run failed)')
   else return $.ui.status(undefined)
   void $.clock.after(STATUS_CLEAR_MS, () => $.ui.status(undefined))
 }
@@ -517,10 +517,10 @@ export function autoRunner($: EngineInterface, bin: string, enabled: boolean) {
     running = true
     void (async () => {
       try {
-        $.ui.status('code-index: indexing')
+        $.ui.status('🔄 code-index indexing')
         // the binary says so on stdout when this run builds the first index of the repo
         const r = await runBackground($, bin, ['index', '--hook', '--event', event, '--status'], cwd, (t) => {
-          if (FIRST_INDEX.test(t)) $.ui.status('code-index: building the first index')
+          if (FIRST_INDEX.test(t)) $.ui.status('🏗️ code-index first index')
         })
         showResult($, r.code, r.text)
       } catch {
