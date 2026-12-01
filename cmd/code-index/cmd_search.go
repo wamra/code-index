@@ -21,7 +21,7 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 	k := fs.Int("k", config.DefaultSearchK, "max hits (default: search.default_k, 10)")
 	kind := fs.String("kind", "", "symbol kind (function, class, method, ...), file, or text (only body text: comments, literals and code inside functions)")
 	lang := fs.String("lang", "", "language name from the config")
-	pathSub := fs.String("path", "", "only files whose path contains this text")
+	pathSub := fs.String("path", "", "only files whose path matches: plain text is a substring; text with * ? or [ is a glob on the path (no slash: the base name at any depth, with a slash: from the repo root, ** crosses directories, e.g. '*_test.go', 'internal/**/*.go'); re:REGEX is a Go regular expression tested unanchored on the path (e.g. 're:^cmd/.*\\.go$'); wider candidate lists (search.path_filter_multiplier, search.path_filter_max) make up for the filtering")
 	asJSON := fs.Bool("json", false, "print JSON")
 	peers := fs.Bool("peers", false, "also search paths.peers (read-only); --peers=false switches search.include_peers off for this call")
 	var peerDirs stringList

@@ -45,7 +45,7 @@ func init() {
 		"sweep":     {cmdSweep, "sweep [--embed] [--summarize] [--force] [--no-edges] [--quiet]"},
 		"summarize": {cmdSummarize, "summarize [TARGET] [--kind function|chunk|all] [--limit N] [--force] [--dry-run] [--quiet]   (TARGET: a file, a directory or a SYMBOL; calls the configured model)"},
 		"chunks":    {cmdChunks, "chunks TARGET [--limit 20] [--json]   (TARGET: SYMBOL, a file path or path:line; the indexed chunks and their summaries)"},
-		"search":    {cmdSearch, "search QUERY [--mode auto|vector|fts|hybrid] [--kind KIND] [--lang LANG] [--path SUBSTR] [--k 10] [--json]"},
+		"search":    {cmdSearch, "search QUERY [--mode auto|vector|fts|hybrid] [--kind KIND] [--lang LANG] [--path TEXT|GLOB|re:REGEX] [--k 10] [--json]"},
 		"show":      {cmdShow, "show SYMBOL [--source] [--json]   (SYMBOL: qualified name, name or path:line)"},
 		"callers":   {cmdCallers, "callers SYMBOL [--exact] [--json]   (who calls SYMBOL)"},
 		"callees":   {cmdCallees, "callees SYMBOL [--exact] [--json]   (what SYMBOL calls)"},
@@ -70,6 +70,7 @@ func usage(w io.Writer) {
 	for _, n := range names {
 		fmt.Fprintln(w, "  "+commands[n].help)
 	}
+	fmt.Fprintln(w, "path patterns (index.include, index.ignore in the config; search --path): a gitignore-style glob, or re:REGEX for a Go regular expression tested unanchored on the slash-separated path from the repo root; see `code-index config init`")
 }
 
 func run(args []string, out, errw io.Writer) int {

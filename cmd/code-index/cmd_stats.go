@@ -111,6 +111,9 @@ func cmdStats(args []string, out, errw io.Writer) int {
 	} else {
 		fmt.Fprintf(out, "embedder:    %s (%d dims)\n", efp, dims)
 	}
+	if cfg, _, _, err := loadConfig(root); err == nil {
+		fmt.Fprintf(out, "patterns:    %s\n", patternSummary(cfg))
+	}
 	return 0
 }
 
@@ -170,6 +173,7 @@ func statsBrief(ctx context.Context, st *store.Store, root string, out io.Writer
 		fmt.Fprintf(out, "freshness:  STALE: %d file(s) modified, %d deleted since indexing\n", modified, deleted)
 	}
 	if cerr == nil {
+		fmt.Fprintf(out, "patterns:   %s\n", patternSummary(cfg))
 		fmt.Fprintf(out, "auto:       index.auto %s", cfg.Index.Auto)
 		if as, ok := readAutoState(st.Path()); ok {
 			fmt.Fprintf(out, "; last automatic run %s ago: %s", time.Since(time.UnixMilli(max(as.StartedMS, as.FinishedMS))).Round(time.Second), as.Outcome)
@@ -185,6 +189,17 @@ func statsBrief(ctx context.Context, st *store.Store, root string, out io.Writer
 		fmt.Fprintf(out, "note:       an older index is left at %s; the configured database is %s\n", def, st.Path())
 	}
 	return 0
+}
+
+// patternSummary is the effective index.include and index.ignore counts (after
+// the layers and defaults are applied), for status and doctor.
+func patternSummary(cfg config.Config) string {
+	inc, incRe, ign, ignRe := cfg.Index.PatternCounts()
+	in := "index.include: none (every file of a configured language)"
+	if inc > 0 {
+		in = fmt.Sprintf("index.include: %d pattern(s), %d regex", inc, incRe)
+	}
+	return fmt.Sprintf("%s; index.ignore: %d pattern(s), %d regex", in, ign, ignRe)
 }
 
 type check struct{ level, name, detail string }
@@ -226,6 +241,7 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 
 	if *noIndex {
 		if cerr == nil {
+			add("ok", "patterns", "%s", patternSummary(cfg))
 			autoChecks(cfg, "", add)
 			for _, name := range cfg.LanguageNames() {
 				level, detail := languageCheck(cfg, cwdRoot(), name)
@@ -288,6 +304,7 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 	}
 
 	if cerr == nil {
+		add("ok", "patterns", "%s", patternSummary(cfg))
 		autoChecks(cfg, st.Path(), add)
 	}
 	for _, t := range []string{"chunk_fts", "name_fts", "body_fts"} {
