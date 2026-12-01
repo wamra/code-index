@@ -10,7 +10,7 @@ index instead of grepping and reading whole files: faster answers, far fewer tok
 - **Exact answers.** Callers, callees, the impact of a diff, call paths and a one-screen map of the
   architecture (`/code map`, `/code diff`). Every call edge is labelled `exact`, `inferred` or `unknown`.
 - **Zero setup.** The index builds and refreshes itself in the background. It works without a model;
-  add Ollama or another embedder for search by meaning.
+  add Ollama or another embedder for search by meaning. Glob and regex file patterns scope what is indexed and searched.
 - **Private.** One SQLite file in the repo's `.index/`, ignored by git. Nothing leaves your machine
   unless you configure a hosted embedder.
 - **Any language.** Language servers or your own extractors. macOS, Linux and Windows, Intel and Arm,
