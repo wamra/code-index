@@ -1123,3 +1123,19 @@ test('search with kind text passes it on and lists text hits with their window a
   expect(text).toContain('   200: return fmt.Sprintf("the embedder timed out after %s", e.After)')
   expect(text).toContain('2. text  a.sh:3  score: 1.000  [file changed since indexing]')
 })
+
+test('search passes a glob or re: path to --path unchanged and describes the three forms', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  const registered: { name?: string; inputSchema: { properties: Record<string, { description?: string }> } }[] = []
+  cliKit(on as never, seen, HITS, registered)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await call($ as never, 'search', { query: 'widget', path: 'internal/**/*_test.go' })
+  await call($ as never, 'search', { query: 'widget', path: 're:^cmd/.*\\.go$' })
+  expect(seen[0]).toEqual(['search', '--json', '--k', '10', '--path', 'internal/**/*_test.go', '--', 'widget'])
+  expect(seen[1]).toEqual(['search', '--json', '--k', '10', '--path', 're:^cmd/.*\\.go$', '--', 'widget'])
+  const d = registered.find((t) => t.name === 'search')?.inputSchema.properties.path?.description ?? ''
+  expect(d).toContain('substring')
+  expect(d).toContain('glob')
+  expect(d).toContain("'re:'")
+  expect(d).toContain('regular expression')
+})

@@ -16,8 +16,15 @@ A query or symbol that starts with a dash goes after `--` on the command line, f
 ## Recipes
 
 **Where is X defined / find code that does Y**
-1. `search` with the identifier, a path fragment, or a plain-language description. An identifier-shaped query ranks the definition first; a description goes to semantic or full-text search (the `route:` line says which). Narrow with `kind` (function, class, method, file, text), `lang`, `path`. `peers: true` also searches the peer repos listed in the config (read-only; the tool takes no directory).
+1. `search` with the identifier, a path fragment, or a plain-language description. An identifier-shaped query ranks the definition first; a description goes to semantic or full-text search (the `route:` line says which). Narrow with `kind` (function, class, method, file, text), `lang`, `path` (plain text is a substring of the file path; `*_test.go` or `internal/**/*.go` is a glob; `re:^cmd/.*\.go$` is a regular expression on the path, see Path filters). `peers: true` also searches the peer repos listed in the config (read-only; the tool takes no directory).
 2. `show` the best hit by qualified name or `path:line`; set `source` to get its lines. Read the file only when `show` is not enough.
+
+**Path filters** (`path` on `search`, CLI `--path`)
+- Plain text, no `*` `?` `[`, no `re:` prefix: a substring of the repo-relative path (`Widgets/`, `auth`).
+- A glob when the text holds `*`, `?` or `[`: no slash means the base name at any depth (`*_test.go`), a slash anchors at the repo root (`internal/*.go` is one level), `**` crosses directories (`internal/**/*.go`).
+- `re:` then a Go (RE2) regular expression, case-sensitive, tested unanchored on the slash-separated path: `re:^(cmd|internal)/`, `re:\.gen\.go$`. Anchor with `^` and `$`. An invalid pattern is an error that names it.
+- Paths use `/` on every OS, so a backslash is never a separator. Globs and regexes are filtered after the lookup, so a rare match may need a larger `k` or a more specific query.
+- What is indexed follows the config: `index.include` (globs or `re:` patterns; when set, only matching files are indexed) and `index.ignore`. If a file never shows up, check `status` for the pattern counts before assuming the code is missing.
 
 **Find a string, error message, comment or config value**
 - `search` with `kind: text` returns only body-text hits: `path:START-END` of a 24-line window and the matching line as a snippet, for the text inside functions, comments, string literals and config keys of every indexed file (a file type with no configured language is not indexed). Without a `kind`, text hits are mixed into the usual hits when they rank, and the `route:` line shows `body`. Quote the distinctive words (`retry with backoff`, the error message); it matches words, not regexes, and does not split `camelCase`. Open the file at the hit with Read.

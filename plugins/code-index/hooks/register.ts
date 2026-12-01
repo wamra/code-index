@@ -641,7 +641,7 @@ export const register: Register = (on, options) => {
           mode: { type: 'string', enum: ['auto', 'vector', 'fts', 'hybrid'], description: "Default 'auto'." },
           kind: { type: 'string', description: "Only this kind: 'function', 'class', 'method', ... or 'file'; 'text' for comments, string literals, error messages and config values inside files (no symbols)." },
           lang: { type: 'string', description: "Only this language, as named in the config, for example 'powershell'." },
-          path: { type: 'string', description: 'Only files whose path contains this text.' },
+          path: { type: 'string', description: "Only files whose path matches. Plain text is a substring ('Widgets/'). Text with * ? or [ is a glob on the repo-relative path: no slash matches the base name at any depth ('*_test.go'), a slash anchors at the repo root, ** crosses directories ('internal/**/*.go'). A leading 're:' is a Go regular expression tested unanchored on the path, case-sensitive ('re:^cmd/.*\\.go$')." },
           k: { type: 'number', description: 'Hits to return, 1 to 30 (default 10).' },
           peers: { type: 'boolean', description: 'Also search the peer repos the config lists (read-only). Default false: this repo only.' },
           repo: REPO,
