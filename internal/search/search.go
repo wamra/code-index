@@ -35,8 +35,12 @@ type Opts struct {
 	// body text hits only (windows of	TargetKind string  `json:"target_kind"` // symbol |kind  string // symbol | file | text | text text), see KindText.
 	Kind string
 	Lang string
-	// Path keeps hits whose file path contains this text.
+	// Path keeps hits by file path: plain text is a substring of the path; text
+	// with * ? or [ is a glob; "re:" starts a regular expression (see pathfilter.go).
 	Path string
+	// goPath is the compiled glob or regular expression of Path (nil for no
+	// path and for a plain substring, which SQL matches); set by Run.
+	goPath func(string) bool
 	// Embedder is nil when none is configured.
 	Embedder provider.Embedder
 	// NoSummaryVectors turns off the summary vector leg (config embed.summaries false).
@@ -110,6 +114,10 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 		return nil, "", errors.New("empty query")
 	}
 	o.Tuning = o.Tuning.Resolved()
+	var err error
+	if o.goPath, err = pathMatcher(o.Path); err != nil {
+		return nil, "", err
+	}
 	k := o.K
 	if k <= 0 {
 		k = o.Tuning.DefaultK
@@ -141,7 +149,6 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 
 	var ranked []cand
 	route := ""
-	var err error
 	switch mode {
 	case ModeFTS:
 		var body bool
@@ -352,7 +359,7 @@ func filters(o Opts, kindExpr string, args *[]any) string {
 		sb.WriteString(` AND f.lang = ?`)
 		*args = append(*args, o.Lang)
 	}
-	if o.Path != "" {
+	if o.Path != "" && o.goPath == nil {
 		sb.WriteString(` AND f.path LIKE ? ESCAPE '\'`)
 		*args = append(*args, "%"+likeEscape(o.Path)+"%")
 	}
@@ -380,8 +387,8 @@ func nameLeg(ctx context.Context, db *sql.DB, q string, n int, o Opts) ([]cand, 
 	}
 	args := []any{strings.ToLower(q), strings.ToLower(q), strings.Join(terms, " AND ")}
 	where := filters(o, "s.kind", &args)
-	args = append(args, n)
-	rows, err := db.QueryContext(ctx, `SELECT s.id, -bm25(name_fts, 10.0, 5.0, 1.0)
+	args = append(args, widen(o.Tuning, n, o))
+	rows, err := db.QueryContext(ctx, `SELECT s.id, -bm25(name_fts, 10.0, 5.0, 1.0), f.path
 FROM name_fts JOIN symbols s ON s.id = name_fts.rowid JOIN files f ON f.id = s.file_id
 WHERE name_fts MATCH ?3`+where+`
 ORDER BY (lower(s.name) = ?1) DESC, (lower(s.qualified_name) = ?2) DESC, bm25(name_fts, 10.0, 5.0, 1.0), s.id
@@ -389,18 +396,24 @@ LIMIT ?`+fmt.Sprint(len(args)), args...)
 	if err != nil {
 		return nil, fmt.Errorf("name search: %w", err)
 	}
-	return scanCands(rows, "symbol")
+	out, err := scanCands(rows, "symbol", o)
+	return capTo(out, n), err
 }
 
-func scanCands(rows *sql.Rows, kind string) ([]cand, error) {
+// scanCands reads (id, score, path) rows and keeps those whose path passes the
+// Go path filter.
+func scanCands(rows *sql.Rows, kind string, o Opts) ([]cand, error) {
 	defer rows.Close()
 	var out []cand
 	for rows.Next() {
 		c := cand{kind: kind}
-		if err := rows.Scan(&c.id, &c.score); err != nil {
+		var p string
+		if err := rows.Scan(&c.id, &c.score, &p); err != nil {
 			return nil, err
 		}
-		out = append(out, c)
+		if o.keepPath(p) {
+			out = append(out, c)
+		}
 	}
 	return out, rows.Err()
 }
@@ -445,8 +458,8 @@ func chunkFTSLeg(ctx context.Context, db *sql.DB, q string, n int, o Opts) ([]ca
 	}
 	args := []any{strings.Join(toks, " OR ")}
 	where := filters(o, "COALESCE(s.kind, c.target_kind)", &args)
-	args = append(args, n)
-	rows, err := db.QueryContext(ctx, `SELECT c.id, -bm25(chunk_fts)
+	args = append(args, widen(o.Tuning, n, o))
+	rows, err := db.QueryContext(ctx, `SELECT c.id, -bm25(chunk_fts), f.path
 FROM chunk_fts JOIN chunks c ON c.id = chunk_fts.rowid JOIN files f ON f.id = c.file_id
 LEFT JOIN symbols s ON c.target_kind = 'symbol' AND s.id = c.target_id
 WHERE chunk_fts MATCH ?`+where+`
@@ -458,14 +471,18 @@ ORDER BY bm25(chunk_fts), c.id LIMIT ?`, args...)
 	var chunks []cand
 	for rows.Next() {
 		var c cand
-		if err := rows.Scan(&c.id, &c.score); err != nil {
+		var p string
+		if err := rows.Scan(&c.id, &c.score, &p); err != nil {
 			return nil, err
 		}
-		chunks = append(chunks, c)
+		if o.keepPath(p) {
+			chunks = append(chunks, c)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	chunks = capTo(chunks, n)
 	// Summary text is searched too. With no summary matching, the chunk ranking
 	// is returned untouched.
 	sums, err := summaryFTSLeg(ctx, db, strings.Join(toks, " OR "), n, o)
@@ -483,8 +500,8 @@ ORDER BY bm25(chunk_fts), c.id LIMIT ?`, args...)
 func summaryFTSLeg(ctx context.Context, db *sql.DB, match string, n int, o Opts) ([]cand, error) {
 	args := []any{match}
 	where := filters(o, "COALESCE(s.kind, c.target_kind)", &args)
-	args = append(args, n)
-	rows, err := db.QueryContext(ctx, `SELECT c.id, -bm25(summary_fts)
+	args = append(args, widen(o.Tuning, n, o))
+	rows, err := db.QueryContext(ctx, `SELECT c.id, -bm25(summary_fts), f.path
 FROM summary_fts JOIN summaries m ON m.id = summary_fts.rowid AND m.status = 'ok'
 JOIN chunks c ON c.summary_key = m.content_key JOIN files f ON f.id = c.file_id
 LEFT JOIN symbols s ON c.target_kind = 'symbol' AND s.id = c.target_id
@@ -493,16 +510,8 @@ ORDER BY bm25(summary_fts), c.id LIMIT ?`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("summary search: %w", err)
 	}
-	defer rows.Close()
-	var out []cand
-	for rows.Next() {
-		var c cand
-		if err := rows.Scan(&c.id, &c.score); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
+	out, err := scanCands(rows, "", o)
+	return capTo(out, n), err
 }
 
 // chunksToTargets maps chunk ids to (symbol|file, id) candidates keeping order.
@@ -580,6 +589,9 @@ func vectorLegs(ctx context.Context, db *sql.DB, e provider.Embedder, q string, 
 // KNN through the metadata columns, the path filter afterwards.
 func chunkVecLeg(ctx context.Context, db *sql.DB, v []float32, n int, o Opts) ([]cand, error) {
 	knn := knnCandidates(o.Tuning, n, o.Path != "")
+	if o.goPath != nil {
+		knn = max(knn, widen(o.Tuning, n, o))
+	}
 	sqlText := `SELECT rowid, distance FROM chunk_vec WHERE embedding MATCH ? AND k = ?`
 	args := []any{embed.VecBytes(v), knn}
 	if o.Kind != "" {
@@ -608,6 +620,13 @@ func chunkVecLeg(ctx context.Context, db *sql.DB, v []float32, n int, o Opts) ([
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if o.goPath != nil {
+		// the KNN knows no paths: filter its candidates here and cut back to n
+		if chunks, err = filterChunks(ctx, db, chunks, o); err != nil {
+			return nil, err
+		}
+		chunks = capTo(chunks, n)
+	}
 	return chunksToTargets(ctx, db, chunks)
 }
 
@@ -625,11 +644,14 @@ func summaryVecLeg(ctx context.Context, db *sql.DB, v []float32, fp string, n in
 		return nil
 	}
 	knn := knnCandidates(o.Tuning, n, o.Path != "" || o.Kind != "" || o.Lang != "")
+	if o.goPath != nil {
+		knn = max(knn, widen(o.Tuning, n, o))
+	}
 	args := []any{embed.VecBytes(v), knn, fp}
 	where := filters(o, "COALESCE(s.kind, c.target_kind)", &args)
-	args = append(args, n)
+	args = append(args, widen(o.Tuning, n, o))
 	rows, err := db.QueryContext(ctx, `WITH knn AS (SELECT rowid, distance FROM summary_vec WHERE embedding MATCH ? AND k = ?)
-SELECT c.id, knn.distance
+SELECT c.id, knn.distance, f.path
 FROM knn JOIN summary_embeds e ON e.summary_id = knn.rowid AND e.embed_fingerprint = ? AND e.embedded_at <> 'failed'
 JOIN summaries m ON m.id = e.summary_id AND m.status = 'ok'
 JOIN chunks c ON c.summary_key = m.content_key JOIN files f ON f.id = c.file_id
@@ -644,15 +666,19 @@ ORDER BY knn.distance, c.id LIMIT ?`, args...)
 	for rows.Next() {
 		var c cand
 		var d float64
-		if err := rows.Scan(&c.id, &d); err != nil {
+		var p string
+		if err := rows.Scan(&c.id, &d, &p); err != nil {
 			return nil
 		}
 		c.score = 1 - d
-		chunks = append(chunks, c)
+		if o.keepPath(p) {
+			chunks = append(chunks, c)
+		}
 	}
 	if rows.Err() != nil {
 		return nil
 	}
+	chunks = capTo(chunks, n)
 	out, err := chunksToTargets(ctx, db, chunks)
 	if err != nil {
 		return nil
@@ -717,7 +743,11 @@ func hydrate(ctx context.Context, db *sql.DB, ranked []cand, q string, o Opts, k
 		if err != nil {
 			return nil, err
 		}
-		if o.Path != "" && !strings.Contains(h.Path, o.Path) {
+		if o.goPath != nil {
+			if !o.goPath(h.Path) {
+				continue
+			}
+		} else if o.Path != "" && !strings.Contains(h.Path, o.Path) {
 			continue
 		}
 		if o.Kind != "" && !strings.EqualFold(h.Kind, o.Kind) {

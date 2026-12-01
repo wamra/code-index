@@ -58,9 +58,9 @@ func bodyLeg(ctx context.Context, db *sql.DB, q string, n int, o Opts) ([]cand, 
 		quoted[i] = quoteFTS(t)
 	}
 	args := []any{strings.Join(quoted, " OR ")}
-	where := filters(Opts{Lang: o.Lang, Path: o.Path}, "''", &args)
-	args = append(args, n*bodyFetchFactor)
-	rows, err := db.QueryContext(ctx, `SELECT b.id, -bm25(body_fts), body_fts.text
+	where := filters(Opts{Lang: o.Lang, Path: o.Path, goPath: o.goPath}, "''", &args)
+	args = append(args, widen(o.Tuning, n, o)*bodyFetchFactor)
+	rows, err := db.QueryContext(ctx, `SELECT b.id, -bm25(body_fts), body_fts.text, f.path
 FROM body_fts JOIN body_chunks b ON b.id = body_fts.rowid JOIN files f ON f.id = b.file_id
 WHERE body_fts MATCH ?`+where+`
 ORDER BY bm25(body_fts), b.id LIMIT ?`, args...)
@@ -77,9 +77,12 @@ ORDER BY bm25(body_fts), b.id LIMIT ?`, args...)
 	var got []scored
 	for rows.Next() {
 		var s scored
-		var text string
-		if err := rows.Scan(&s.c.id, &s.c.score, &text); err != nil {
+		var text, p string
+		if err := rows.Scan(&s.c.id, &s.c.score, &text, &p); err != nil {
 			return nil, err
+		}
+		if !o.keepPath(p) {
+			continue // the Go path filter runs before the re-rank cuts the list
 		}
 		s.c.kind = "text"
 		ws := words(text)
