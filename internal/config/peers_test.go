@@ -80,7 +80,7 @@ func TestUntrustedRepoFilePeersAreDropped(t *testing.T) {
 	if c.Paths.DB != "mine.sqlite" {
 		t.Errorf("a bare paths.db next to the dropped peers must be kept, got %q", c.Paths.DB)
 	}
-	if c.Search.IncludePeers || c.Search.DefaultK != 5 {
+	if c.Search.IncludePeersOn() || c.Search.DefaultK != 5 {
 		t.Errorf("search = %+v: include_peers must be dropped, default_k kept", c.Search)
 	}
 	n := joined(notes)
@@ -96,7 +96,7 @@ func TestUntrustedSearchSectionKeepsCentralIncludePeers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.Search.IncludePeers || c.Search.DefaultK != 3 {
+	if !c.Search.IncludePeersOn() || c.Search.DefaultK != 3 {
 		t.Errorf("search = %+v", c.Search)
 	}
 	if len(notes) != 0 {
@@ -112,7 +112,7 @@ func TestTrustedRepoFileMayHavePeers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(c.Paths.Peers, []string{a}) || !c.Search.IncludePeers || len(notes) != 0 {
+	if !reflect.DeepEqual(c.Paths.Peers, []string{a}) || !c.Search.IncludePeersOn() || len(notes) != 0 {
 		t.Errorf("peers %v include %v notes %v", c.Paths.Peers, c.Search.IncludePeers, notes)
 	}
 }

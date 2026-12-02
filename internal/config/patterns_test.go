@@ -65,24 +65,6 @@ func TestDefaultsHaveNoInclude(t *testing.T) {
 	}
 }
 
-// Pins how index.ignore layers today (unchanged by index.include): the later
-// layer's list replaces the earlier one, and an index section that leaves it
-// out falls back to the defaults.
-func TestIgnoreLayeringUnchanged(t *testing.T) {
-	c, _ := loadResolved(t, `{"index":{"ignore":["a"]}}`, `{"index":{"ignore":["b"]}}`)
-	if !reflect.DeepEqual(c.Index.Ignore, []string{"b"}) {
-		t.Errorf("repo ignore replaces central: %v", c.Index.Ignore)
-	}
-	c, _ = loadResolved(t, `{"index":{"ignore":["a"]}}`, `{"index":{"max_file_size":7}}`)
-	if !reflect.DeepEqual(c.Index.Ignore, DefaultIgnore) {
-		t.Errorf("an index section without ignore: %v", c.Index.Ignore)
-	}
-	c, _ = loadResolved(t, `{"index":{"ignore":["a"]}}`, `{"search":{"default_k":3}}`)
-	if !reflect.DeepEqual(c.Index.Ignore, []string{"a"}) {
-		t.Errorf("a repo file without an index section keeps central: %v", c.Index.Ignore)
-	}
-}
-
 func TestIncludeLayering(t *testing.T) {
 	// a later layer that omits the key keeps the earlier list
 	c, _ := loadResolved(t, `{"index":{"include":["src/**"]}}`, `{"index":{"max_file_size":7}}`)
@@ -116,7 +98,7 @@ func TestIncludeLayering(t *testing.T) {
 func TestUntrustedRepoIncludeOnlyNarrows(t *testing.T) {
 	// no central list: the repo file may set one, it only narrows
 	c, notes := loadResolved(t, `{}`, `{"index":{"include":["src/**"],"ignore":["re:_test\\.go$"]}}`)
-	if !reflect.DeepEqual(c.Index.Include, []string{"src/**"}) || !reflect.DeepEqual(c.Index.Ignore, []string{`re:_test\.go$`}) || len(notes) != 0 {
+	if !reflect.DeepEqual(c.Index.Include, []string{"src/**"}) || !reflect.DeepEqual(c.Index.Ignore, append(append([]string(nil), DefaultIgnore...), `re:_test\.go$`)) || len(notes) != 0 {
 		t.Errorf("repo include/ignore not applied: %+v notes %v", c.Index, notes)
 	}
 	// a central list is never replaced, widened or cleared by an untrusted file

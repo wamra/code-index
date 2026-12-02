@@ -67,8 +67,8 @@ func TestSearchAndAutoLayering(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := c.Resolved()
-	// search: the most specific layer that has the section wins, as a whole section
-	if r.Search.EmbedTimeoutMS != 900 || r.Search.MaxTerms != 24 {
+	// search: merged key by key, the most specific layer that sets a key wins
+	if r.Search.EmbedTimeoutMS != 900 || r.Search.MaxTerms != 4 {
 		t.Errorf("search: %+v", r.Search)
 	}
 	if !strings.Contains(src["search"], "config.json") || strings.Contains(src["search"], "#repos") {
@@ -93,7 +93,7 @@ func TestUntrustedRepoFileKeepsAutoButLosesSpend(t *testing.T) {
 		t.Fatal(err)
 	}
 	x := c.Resolved().Index
-	if x.Auto != "session" || x.AutoDebounceMS != 5 || x.Ignore[0] != "x" || x.MaxFileSize != 10 {
+	if x.Auto != "session" || x.AutoDebounceMS != 5 || x.Ignore[len(x.Ignore)-1] != "x" || x.MaxFileSize != 10 {
 		t.Errorf("allowed keys lost: %+v", x)
 	}
 	if *x.AutoEmbed || *x.AutoSummarize {

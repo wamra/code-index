@@ -62,8 +62,8 @@ func TestPathsAndSearchLayers(t *testing.T) {
 	if c.Paths.DB != "top.sqlite" || src["paths"] != cp {
 		t.Errorf("paths from the top level: %+v %v", c.Paths, src)
 	}
-	if c.Search.DefaultK != 9 || c.Search.RRFK != 0 || src["search"] != cp+"#repos."+root {
-		t.Errorf("a repos entry replaces the search section: %+v %v", c.Search, src)
+	if c.Search.DefaultK != 9 || c.Search.RRFK != 7 || src["search"] != cp+"#repos."+root {
+		t.Errorf("a repos entry merges the search section per key: %+v %v", c.Search, src)
 	}
 	c, src, _, _ = LoadLayered(write(t, `{}`), root, env(nil))
 	if src["paths"] != "default" || src["search"] != "default" || c.Paths.DB != "" {
