@@ -27,7 +27,7 @@ The model tools other than `reindex` only read and take a `repo` parameter like 
 
 ## What gets indexed
 
-`index.include` (config, default empty: no restriction) lists globs or `re:` regular expressions; when it is set, only files whose relative path matches one of them are indexed, in addition to the language, `.gitignore`, `index.ignore` and `index.secret_ignore` rules, which always win. `index.ignore` takes the same two kinds of pattern. The automatic runs (`index --hook`) read both and drop the files that stop matching.
+`index.include` (config, default empty: no restriction) lists globs or `re:` regular expressions; when it is set, only files whose relative path matches one of them are indexed, in addition to the language, `.gitignore`, `index.ignore` and `index.secret_ignore` rules, which always win. `index.ignore` takes the same two kinds of pattern, and its lists add up across files: the central file first, then the repo's own file, duplicates dropped, later patterns winning. A repo file that is not trusted cannot re-include with `!`; `code-index doctor` says when the repo's own list changed the effective one. The automatic runs (`index --hook`) read both and drop the files that stop matching.
 
 ## Keeping the index current
 

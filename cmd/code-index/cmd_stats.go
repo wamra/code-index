@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -202,6 +203,23 @@ func patternSummary(cfg config.Config) string {
 	return fmt.Sprintf("%s; index.ignore: %d pattern(s), %d regex", in, ign, ignRe)
 }
 
+// repoIgnoreNote returns a note when the repo's own file sets index.ignore and
+// the effective list is not what that file alone would give (the way releases
+// before 2.0.0 layered it: the repo list replaced the central one).
+func repoIgnoreNote(cfg config.Config, root string) string {
+	own, ok := config.RepoIgnore(root)
+	if !ok {
+		return ""
+	}
+	if len(own) == 0 {
+		own = config.DefaultIgnore
+	}
+	if slices.Equal(own, cfg.Index.Ignore) {
+		return ""
+	}
+	return fmt.Sprintf("the repo's own index.ignore (%d pattern(s)) is added to the central and default patterns instead of replacing them since 2.0.0; the effective list has %d, so the next `index` run may skip or pick up other files", len(own), len(cfg.Index.Ignore))
+}
+
 type check struct{ level, name, detail string }
 
 func cmdDoctor(args []string, out, errw io.Writer) int {
@@ -242,6 +260,9 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 	if *noIndex {
 		if cerr == nil {
 			add("ok", "patterns", "%s", patternSummary(cfg))
+			if n := repoIgnoreNote(cfg, cwdRoot()); n != "" {
+				add("ok", "patterns note", "%s", n)
+			}
 			autoChecks(cfg, "", add)
 			for _, name := range cfg.LanguageNames() {
 				level, detail := languageCheck(cfg, cwdRoot(), name)
@@ -305,6 +326,9 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 
 	if cerr == nil {
 		add("ok", "patterns", "%s", patternSummary(cfg))
+		if n := repoIgnoreNote(cfg, root); n != "" {
+			add("ok", "patterns note", "%s", n)
+		}
 		autoChecks(cfg, st.Path(), add)
 	}
 	for _, t := range []string{"chunk_fts", "name_fts", "body_fts"} {
