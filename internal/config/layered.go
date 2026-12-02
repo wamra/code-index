@@ -41,8 +41,9 @@ type layer struct {
 // files of the same schema; any may be missing. The merge is section by section:
 // "languages" per language key, "extractors" per extractor name (an entry
 // replaces a built-in or earlier entry of the same name as a whole), "embed",
-// "summarize", "search" and "index" replaced as whole sections when the layer has
-// them; "paths" key by key (a layer that sets only paths.peers keeps the db of
+// and "summarize" replaced as whole sections when the layer has them; "search"
+// and "index" key by key (a layer that sets only index.max_file_size keeps the
+// other index keys; index.ignore lists are appended, see mergeIgnore); "paths" key by key (a layer that sets only paths.peers keeps the db of
 // the layer below, and one that sets only paths.db keeps its peers).
 //
 // The repo's own file is untrusted unless the matching repos entry has
@@ -190,6 +191,28 @@ func LoadLayeredDiscover(central, root string, getenv func(string) string, d *Di
 			incl = l.cfg.Index.Include
 		}
 	}
+	// index.ignore only adds. An untrusted repo file's list is appended to the earlier
+	// ones; a leading "!" would re-include what an earlier pattern skips, so such
+	// patterns are dropped. A trusted layer keeps them (later patterns win).
+	for i, l := range layers {
+		if l.trusted || !l.sections["index"] || len(l.cfg.Index.Ignore) == 0 {
+			continue
+		}
+		kept := make([]string, 0, len(l.cfg.Index.Ignore))
+		var dropped []string
+		for _, p := range l.cfg.Index.Ignore {
+			if strings.HasPrefix(p, "!") {
+				dropped = append(dropped, strconv.Quote(p))
+			} else {
+				kept = append(kept, p)
+			}
+		}
+		if len(dropped) > 0 {
+			notes = append(notes, fmt.Sprintf("%s: ignored index.ignore negation(s) %s (a repo file cannot re-include what a trusted file or the defaults skip); %s", l.source, strings.Join(dropped, ", "), includeFix))
+			l.cfg.Index.Ignore = kept
+			layers[i] = l
+		}
+	}
 	if d != nil {
 		layers = append(discoveryBase(d, layers, central, gfound, src), layers...)
 	}
@@ -267,13 +290,9 @@ func (l layer) mergeInto(c *Config, src Sources) {
 		}
 	}
 	if l.sections["search"] {
-		prev := c.Search
-		c.Search, src["search"] = l.cfg.Search, l.source
-		if !l.trusted {
-			// an untrusted file cannot turn include_peers on; gateLayer cleared its
-			// value, so the section keeps what an earlier layer chose
-			c.Search.IncludePeers = prev.IncludePeers
-		}
+		// key by key: a layer that sets only default_k keeps the other knobs of
+		// the layers below. An untrusted file cannot change include_peers.
+		c.Search, src["search"] = mergeSearch(c.Search, l.cfg.Search, l.trusted), l.source
 	}
 	if l.sections["embed"] {
 		c.Embed, src["embed"] = l.cfg.Embed, l.source
@@ -282,48 +301,7 @@ func (l layer) mergeInto(c *Config, src Sources) {
 		c.Summarize, src["summarize"] = l.cfg.Summarize, l.source
 	}
 	if l.sections["index"] {
-		// the section replaces the earlier one as a whole, except that the
-		// automatic-run keys the layer leaves out keep their earlier value, so a
-		// repo file that only sets index.ignore does not switch them off
-		prev := c.Index
-		c.Index, src["index"] = l.cfg.Index, l.source
-		if c.Index.SecretIgnore == nil {
-			c.Index.SecretIgnore = prev.SecretIgnore // an untrusted file cannot switch the secret ignores off
-		}
-		if c.Index.Include == nil {
-			c.Index.Include = prev.Include // a layer that leaves include out keeps the earlier list; "include": [] in a trusted file clears it
-		}
-		if c.Index.Auto == "" {
-			c.Index.Auto = prev.Auto
-		}
-		if c.Index.AutoDebounceMS == 0 {
-			c.Index.AutoDebounceMS = prev.AutoDebounceMS
-		}
-		if c.Index.AutoDeadlineS == 0 {
-			c.Index.AutoDeadlineS = prev.AutoDeadlineS
-		}
-		if c.Index.AutoEmbed == nil {
-			c.Index.AutoEmbed = prev.AutoEmbed
-		}
-		if c.Index.AutoSummarize == nil {
-			c.Index.AutoSummarize = prev.AutoSummarize
-		}
-		if c.Index.AutoCreate == nil {
-			c.Index.AutoCreate = prev.AutoCreate
-		}
-		if c.Index.BodySearch == nil {
-			c.Index.BodySearch = prev.BodySearch
-		}
-		if c.Index.BodyMaxFileSize <= 0 {
-			c.Index.BodyMaxFileSize = prev.BodyMaxFileSize
-		} else if !l.trusted {
-			// an untrusted file can only lower the limit
-			limit := prev.BodyMaxFileSize
-			if limit <= 0 {
-				limit = DefaultBodyMaxFileSize
-			}
-			c.Index.BodyMaxFileSize = min(c.Index.BodyMaxFileSize, limit)
-		}
+		c.Index, src["index"] = mergeIndex(c.Index, l.cfg.Index, l.trusted), l.source
 	}
 	for n, lang := range l.cfg.Languages {
 		if !l.trusted {
@@ -336,6 +314,127 @@ func (l layer) mergeInto(c *Config, src Sources) {
 		c.Extractors[n] = e
 		src["extractors."+n] = l.source
 	}
+}
+
+// mergeSearch applies the keys layer sets over base. Zero means "not set" for
+// every knob. include_peers is taken only from a trusted layer.
+func mergeSearch(base, layer SearchConfig, trusted bool) SearchConfig {
+	set := func(dst *int, v int) {
+		if v != 0 {
+			*dst = v
+		}
+	}
+	set(&base.DefaultK, layer.DefaultK)
+	set(&base.RRFK, layer.RRFK)
+	set(&base.CandidateMultiplier, layer.CandidateMultiplier)
+	set(&base.MinCandidates, layer.MinCandidates)
+	set(&base.PathFilterMultiplier, layer.PathFilterMultiplier)
+	set(&base.PathFilterMax, layer.PathFilterMax)
+	set(&base.EmbedTimeoutMS, layer.EmbedTimeoutMS)
+	set(&base.MaxTerms, layer.MaxTerms)
+	if trusted && layer.IncludePeers != nil {
+		base.IncludePeers = layer.IncludePeers
+	}
+	return base
+}
+
+// mergeIndex applies the keys layer sets over base, key by key. The trust gates
+// (gateLayer and the passes in LoadLayeredDiscover) already cleared what an
+// untrusted layer may not set; the one gate left here is body_max_file_size,
+// which an untrusted layer can only lower.
+func mergeIndex(base, layer Index, trusted bool) Index {
+	base.Ignore = mergeIgnore(base.Ignore, layer.Ignore, trusted)
+	if layer.Include != nil {
+		base.Include = layer.Include // a layer that leaves include out keeps the earlier list; "include": [] in a trusted file clears it
+	}
+	if layer.MaxFileSize != 0 {
+		base.MaxFileSize = layer.MaxFileSize
+	}
+	if layer.SecretIgnore != nil {
+		base.SecretIgnore = layer.SecretIgnore // an untrusted file cannot switch the secret ignores off (gateLayer)
+	}
+	if layer.Auto != "" {
+		base.Auto = layer.Auto
+	}
+	if layer.AutoDebounceMS != 0 {
+		base.AutoDebounceMS = layer.AutoDebounceMS
+	}
+	if layer.AutoDeadlineS != 0 {
+		base.AutoDeadlineS = layer.AutoDeadlineS
+	}
+	if layer.AutoEmbed != nil {
+		base.AutoEmbed = layer.AutoEmbed
+	}
+	if layer.AutoSummarize != nil {
+		base.AutoSummarize = layer.AutoSummarize
+	}
+	if layer.AutoCreate != nil {
+		base.AutoCreate = layer.AutoCreate
+	}
+	if layer.BodySearch != nil {
+		base.BodySearch = layer.BodySearch
+	}
+	if layer.BodyMaxFileSize > 0 {
+		if trusted {
+			base.BodyMaxFileSize = layer.BodyMaxFileSize
+		} else {
+			// an untrusted file can only lower the limit
+			limit := base.BodyMaxFileSize
+			if limit <= 0 {
+				limit = DefaultBodyMaxFileSize
+			}
+			base.BodyMaxFileSize = min(layer.BodyMaxFileSize, limit)
+		}
+	}
+	return base
+}
+
+// mergeIgnore layers index.ignore. A layer that leaves the key out (nil) changes
+// nothing. An explicit empty list clears the list when the layer is trusted and
+// is a no-op otherwise. A non-empty list is appended to the earlier one with
+// exact duplicates dropped, order kept (later patterns win). Before any layer set
+// the key, a trusted list replaces the built-in defaults, while an untrusted
+// list is appended to them, so a repo file can only add to what is skipped.
+func mergeIgnore(prev, with []string, trusted bool) []string {
+	if with == nil {
+		return prev
+	}
+	if len(with) == 0 {
+		if trusted {
+			return []string{}
+		}
+		return prev
+	}
+	if prev == nil {
+		if trusted {
+			return dedupe(with)
+		}
+		prev = DefaultIgnore
+	}
+	return dedupe(append(append([]string(nil), prev...), with...))
+}
+
+// dedupe drops exact duplicates, keeping the first occurrence.
+func dedupe(l []string) []string {
+	seen := make(map[string]bool, len(l))
+	out := make([]string, 0, len(l))
+	for _, p := range l {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// RepoIgnore returns the index.ignore list of the repo's own file at root and
+// whether that file sets one. It reads the file only (no layering).
+func RepoIgnore(root string) ([]string, bool) {
+	r, sec, _, found, err := readFile(RepoPath(root))
+	if err != nil || !found || !sec["index"] || r.Index.Ignore == nil {
+		return nil, false
+	}
+	return r.Index.Ignore, true
 }
 
 // overlayLanguage sets the fields of with that over has, leaving the others
@@ -385,9 +484,11 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 		}
 		out.cfg.Paths.Peers = nil
 	}
-	if l.sections["search"] && l.cfg.Search.IncludePeers {
-		drop("search.include_peers", "a repo file cannot make searches read other repos unless trusted")
-		out.cfg.Search.IncludePeers = false
+	if l.sections["search"] && l.cfg.Search.IncludePeers != nil {
+		if *l.cfg.Search.IncludePeers {
+			drop("search.include_peers", "a repo file cannot make searches read other repos unless trusted")
+		}
+		out.cfg.Search.IncludePeers = nil
 	}
 	if l.sections["paths"] {
 		// a bare file name can only land inside <root>/.index/; it is kept unless

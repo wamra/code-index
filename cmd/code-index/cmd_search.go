@@ -62,7 +62,7 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 		Embedder: emb, Root: root, NoSummaryVectors: !cfg.EmbedSummaries(), NoBody: !cfg.Index.BodySearchOn(),
 		Warn: func(m string) { fmt.Fprintf(errw, "search: warning: %s\n", m) },
 	}
-	withConfigured := cfg.Search.IncludePeers
+	withConfigured := cfg.Search.IncludePeersOn()
 	if peersSet {
 		withConfigured = *peers
 	}
