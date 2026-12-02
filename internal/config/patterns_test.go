@@ -1,6 +1,7 @@
 package config
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,12 +22,13 @@ func loadResolved(t *testing.T, central, repo string) (Config, []string) {
 }
 
 func TestPatternValidationNamesKeyAndPattern(t *testing.T) {
+	repoKey := filepath.ToSlash(t.TempDir())
 	for _, c := range []struct{ json, want string }{
 		{`{"index":{"include":["*.go","re:("]}}`, `index.include: invalid pattern "re:("`},
 		{`{"index":{"ignore":["!re:[a-"]}}`, `index.ignore: invalid pattern "!re:[a-"`},
 		{`{"index":{"ignore":["src/[z-a].go"]}}`, `index.ignore: invalid pattern "src/[z-a].go"`},
 		{`{"index":{"include":["re:"]}}`, `index.include: invalid pattern "re:"`},
-		{`{"repos":{"/some/repo":{"index":{"include":["re:("]}}}}`, `repos."/some/repo".index.include: invalid pattern "re:("`},
+		{`{"repos":{"` + repoKey + `":{"index":{"include":["re:("]}}}}`, `repos."` + repoKey + `".index.include: invalid pattern "re:("`},
 	} {
 		cp, root := layeredSetup(t, c.json, "")
 		cfg, _, _, err := LoadLayered(cp, root, env(nil))
