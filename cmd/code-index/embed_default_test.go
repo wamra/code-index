@@ -297,7 +297,11 @@ func TestAutoEmbedDeadlineCutsAndTheNextRunResumes(t *testing.T) {
 
 	srv.Delay.Store(int64(5 * time.Second)) // every embed request outlives the 1 s deadline
 	code, out, errw, took := reexec(t, "", "index", "--hook", "--status")
-	if code != 0 || errw != "" || !strings.Contains(out, "embedding paused at the deadline") || took > 8*time.Second {
+	// a slow machine can spend the whole deadline before embedding starts; the indexer cuts
+	// the run then, and the generic deadline note goes to stderr
+	paused := strings.Contains(out, "embedding paused at the deadline")
+	cutEarly := strings.Contains(out+errw, "deadline of 1s reached")
+	if code != 0 || (!paused && !cutEarly) || (paused && errw != "") || took > 8*time.Second {
 		t.Fatalf("cut run: %d %q %q after %s", code, out, errw, took)
 	}
 	if s, _ := readAutoState(e.dbPath); s.Outcome != "deadline" {
