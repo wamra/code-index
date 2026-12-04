@@ -58,6 +58,10 @@ type autoState struct {
 	FinishedMS int64  `json:"finished_ms"`
 	Outcome    string `json:"outcome"` // running, ok, partial, deadline, failed
 	Summary    string `json:"summary,omitempty"`
+	// EmbedProbe is what the last run found out about the built-in default
+	// embedder (provider.Probe*; "" = never asked) and EmbedProbeMS when.
+	EmbedProbe   string `json:"embed_probe,omitempty"`
+	EmbedProbeMS int64  `json:"embed_probe_ms,omitempty"`
 }
 
 func autoStatePath(dbPath string) string { return filepath.Join(filepath.Dir(dbPath), "auto.json") }
@@ -250,7 +254,8 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status, probe bool
 
 	now := time.Now()
 	debounce := time.Duration(cfg.Index.AutoDebounceMS) * time.Millisecond
-	if prev, ok := readAutoState(dbPath); ok {
+	prev, hadPrev := readAutoState(dbPath)
+	if hadPrev {
 		last := max(prev.StartedMS, prev.FinishedMS)
 		if since := now.Sub(time.UnixMilli(last)); since >= 0 && since < debounce {
 			// Edits that land inside the window must not be lost: wait out the
@@ -275,7 +280,7 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status, probe bool
 			now = time.Now()
 		}
 	}
-	st := autoState{StartedMS: now.UnixMilli(), Outcome: "running"}
+	st := autoState{StartedMS: now.UnixMilli(), Outcome: "running", EmbedProbe: prev.EmbedProbe, EmbedProbeMS: prev.EmbedProbeMS}
 	_ = writeAutoState(dbPath, st)
 	finish := func(outcome, summary string) {
 		st.Outcome, st.Summary, st.FinishedMS = outcome, summary, time.Now().UnixMilli()
@@ -346,10 +351,15 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status, probe bool
 	if res.Failed > 0 || len(res.LangErrors) > 0 {
 		outcome = "partial"
 	}
-	// Embedding and summarizing only when config.json says so; the daily caps,
-	// per-run caps and locks of the manual commands apply unchanged.
-	if *cfg.Index.AutoEmbed && cfg.EmbedEnabled() {
-		runEmbed(ctx, store1, cfg, io.Discard, errw)
+	// Embedding (by default with the local embedder, when it is available) and
+	// summarizing (only when config.json says so) come after the index, so a
+	// first index of a big repo has its symbols and full text before any vector.
+	// The daily caps, per-run caps and locks of the manual commands apply unchanged.
+	if clause, cut := autoEmbed(ctx, store1, cfg, event, &st, errw); clause != "" {
+		summary += "; " + clause
+		if cut && outcome == "ok" {
+			outcome = "deadline"
+		}
 	}
 	if *cfg.Index.AutoSummarize {
 		runSummarize(ctx, store1, root, cfg, sumOpts{quiet: true, label: "the whole index"}, io.Discard, errw)
