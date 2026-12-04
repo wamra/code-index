@@ -98,6 +98,9 @@ func Hosted(providerName, baseURL string) bool {
 	return false
 }
 
+// LocalHost reports whether base points at this machine or a private network.
+func LocalHost(base string) bool { return localHost(base) }
+
 func localHost(base string) bool {
 	if !strings.Contains(base, "://") {
 		base = "http://" + base

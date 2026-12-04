@@ -123,7 +123,7 @@ func ollamaHealth(ctx context.Context, hc *http.Client, base, model string) erro
 		names = append(names, m.Name, m.Model)
 	}
 	if !listed(names, model) {
-		return fmt.Errorf("model %s not listed at %s", model, base)
+		return &modelMissingError{fmt.Sprintf("model %s not listed at %s", model, base)}
 	}
 	return nil
 }
