@@ -115,6 +115,9 @@ func cmdStats(args []string, out, errw io.Writer) int {
 	if s := semanticStatus(ctx, st, root); s != "" {
 		fmt.Fprintf(out, "semantic:    %s\n", s)
 	}
+	if h := oldStarterHint(); h != "" {
+		fmt.Fprintf(out, "hint:        %s\n", h)
+	}
 	if cfg, _, _, err := loadConfig(root); err == nil {
 		fmt.Fprintf(out, "patterns:    %s\n", patternSummary(cfg))
 	}
@@ -157,6 +160,9 @@ func statsBrief(ctx context.Context, st *store.Store, root string, out io.Writer
 	}
 	if s := semanticStatus(ctx, st, root); s != "" {
 		fmt.Fprintf(out, "semantic:   %s\n", s)
+	}
+	if h := oldStarterHint(); h != "" {
+		fmt.Fprintf(out, "hint:       %s\n", h)
 	}
 	modified, deleted := 0, 0
 	if rows, err := db.QueryContext(ctx, `SELECT path, COALESCE(mtime,0), COALESCE(size,0), sha256 FROM files`); err == nil {
@@ -261,6 +267,9 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 	}
 	for _, n := range cnotes {
 		add("WARN", "config note", "%s", n)
+	}
+	if h := oldStarterHint(); h != "" {
+		add("ok", "config hint", "%s", h)
 	}
 
 	if *noIndex {
