@@ -761,7 +761,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'status',
       description:
-        "Check whether the repo's code index exists and is current before trusting or distrusting search results: files, symbols, edges, chunks, summaries, embedder, and how many indexed files changed or were deleted on disk (STALE). Read-only, a few lines. The index refreshes itself unless automatic indexing is off.",
+        "Check whether the repo's code index exists and is current before trusting or distrusting search results: files, symbols, edges, chunks, summaries, whether semantic search is on, and how many indexed files changed or were deleted on disk (STALE). Read-only, a few lines. The index refreshes itself unless automatic indexing is off.",
       inputSchema: { type: 'object', properties: { repo: REPO } },
       isDeferred: false,
     })
@@ -889,7 +889,7 @@ export const register: Register = (on, options) => {
       return { text: clip(r.text.trim() || 'No call path.', MAX_TEXT) }
     }
     if (args === 'index') {
-      // --embed is a no-op with a note when no embedder is configured.
+      // --embed fails with the commands that turn the embedder on when none is available.
       const r = await run($, bin, ['index', '--embed'], undefined, 600_000)
       return { text: clip(r.text.trim() || 'No output.', MAX_TEXT) }
     }

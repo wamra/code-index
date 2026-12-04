@@ -11,7 +11,7 @@
     "auto_index": {
       "type": "boolean",
       "title": "Refresh the index automatically",
-      "description": "Run `code-index index --hook` in the background at session start and after file edits; it also builds the first index of a git repo that has none (index.auto_create). The binary decides from config.json (index.auto, index.auto_debounce_ms, ...) whether to do anything.",
+      "description": "Run `code-index index --hook` in the background at session start and after file edits; it also builds the first index of a git repo that has none (index.auto_create). Those runs also embed new and changed chunks when a local Ollama with the embeddinggemma model answers (silently skipped otherwise; embed.enabled false turns it off). The binary decides from config.json (index.auto, index.auto_debounce_ms, index.auto_embed, ...) whether to do anything.",
       "default": true
     },
     "guidance": {

@@ -16,7 +16,7 @@ A query or symbol that starts with a dash goes after `--` on the command line, f
 ## Recipes
 
 **Where is X defined / find code that does Y**
-1. `search` with the identifier, a path fragment, or a plain-language description. An identifier-shaped query ranks the definition first; a description goes to semantic or full-text search (the `route:` line says which). Narrow with `kind` (function, class, method, file, text), `lang`, `path` (plain text is a substring of the file path; `*_test.go` or `internal/**/*.go` is a glob; `re:^cmd/.*\.go$` is a regular expression on the path, see Path filters). `peers: true` also searches the peer repos listed in the config (read-only; the tool takes no directory).
+1. `search` with the identifier, a path fragment, or a plain-language description. An identifier-shaped query ranks the definition first; a description goes to semantic search (`route: vector...` or `hybrid`) when the index has vectors, otherwise to full text (`route: fts...`); the `route:` line says which. Vectors come from a local Ollama with `embeddinggemma`, used automatically when it runs; `status` shows a `semantic:` line saying whether it is on and, when off, the commands that turn it on. Narrow with `kind` (function, class, method, file, text), `lang`, `path` (plain text is a substring of the file path; `*_test.go` or `internal/**/*.go` is a glob; `re:^cmd/.*\.go$` is a regular expression on the path, see Path filters). `peers: true` also searches the peer repos listed in the config (read-only; the tool takes no directory).
 2. `show` the best hit by qualified name or `path:line`; set `source` to get its lines. Read the file only when `show` is not enough.
 
 **Path filters** (`path` on `search`, CLI `--path`)

@@ -140,8 +140,9 @@ func run() error {
 	}
 	// A config file that does not exist makes code-index discover its languages
 	// from PATH and write nothing; pointing CODE_INDEX_CONFIG at it keeps the
-	// user's own config file out of the run. Embeddings stay off (no config
-	// enables them) and automatic indexing is off.
+	// user's own config file out of the run. Embeddings stay off (the built-in local
+	// embedder is switched off below unless --embed-model asks for one) and
+	// automatic indexing is off.
 	environ := []string{}
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "CODE_INDEX_") {
@@ -156,6 +157,8 @@ func run() error {
 	if *embedModel != "" {
 		environ = append(environ, "CODE_INDEX_EMBED_PROVIDER=ollama", "CODE_INDEX_EMBED_MODEL="+*embedModel)
 		indexArgs = []string{"index", "--embed", "."}
+	} else {
+		environ = append(environ, "CODE_INDEX_EMBED=off") // the built-in default embedder must not reach a local Ollama
 	}
 
 	rgPath, rgErr := exec.LookPath("rg")
