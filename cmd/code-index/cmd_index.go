@@ -184,6 +184,9 @@ func runEmbed(ctx context.Context, st *store.Store, cfg config.Config, out, errw
 		return fail(errw, "embed: %v", err)
 	}
 	if emb == nil {
+		if cfg.EmbedImplicit() {
+			return fail(errw, "embed: %s", semanticOffText(cfg, probeDefault(ctx, cfg)))
+		}
 		return fail(errw, "embed: no embedder configured (set embed.enabled or embed.provider/model in %s); full-text search works without it", configPath())
 	}
 	cap, _ := cfg.Embed.DailyCap()

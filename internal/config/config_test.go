@@ -21,14 +21,17 @@ func TestPathHonorsEnv(t *testing.T) {
 	}
 }
 
-func TestMissingFileMeansDefaultsAndEmbedOff(t *testing.T) {
+func TestMissingFileMeansDefaultsAndDefaultEmbedder(t *testing.T) {
 	c, found, err := Load(filepath.Join(t.TempDir(), "none.json"), env(nil))
 	if err != nil || found {
 		t.Fatalf("found=%v err=%v", found, err)
 	}
 	r := c.Resolved()
-	if r.EmbedEnabled() {
-		t.Error("embeddings must be off when nothing is configured")
+	if !r.EmbedEnabled() || !r.EmbedImplicit() || !*r.Index.AutoEmbed {
+		t.Error("nothing configured must mean the default local embedder, embedded by automatic runs")
+	}
+	if r.Embed.Provider != provider.Ollama || r.Embed.Model != provider.DefaultEmbedModel || r.Embed.BaseURL != provider.DefaultOllamaURL {
+		t.Errorf("default embedder: %+v", r.Embed)
 	}
 	if err := r.Validate(); err != nil {
 		t.Error(err)
@@ -129,8 +132,8 @@ func TestInitRoundTrips(t *testing.T) {
 	if err := r.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if r.EmbedEnabled() {
-		t.Error("starter file must leave embeddings off")
+	if !r.EmbedImplicit() {
+		t.Error("starter file must leave the built-in embedder in charge")
 	}
 	if r.Embed.Provider != provider.Ollama || r.Embed.Model != provider.DefaultEmbedModel {
 		t.Errorf("starter embed section: %+v", r.Embed)

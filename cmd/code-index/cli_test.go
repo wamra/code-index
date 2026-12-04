@@ -10,13 +10,21 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wamra/code-index/internal/embedtest"
 	"github.com/wamra/code-index/internal/extractest"
 	"github.com/wamra/code-index/internal/lsptest"
+	"github.com/wamra/code-index/internal/provider"
 )
 
 func TestMain(m *testing.M) {
+	// no test reaches a real Ollama: the built-in embedder is off unless a test turns it on
+	// (t.Setenv("CODE_INDEX_EMBED", "") plus a test server URL)
+	if _, set := os.LookupEnv("CODE_INDEX_EMBED"); !set { // a re-exec'd CLI inherits the parent test's choice
+		os.Setenv("CODE_INDEX_EMBED", "off")
+	}
+	provider.ProbeTimeout = 5 * time.Second
 	if os.Getenv("CODE_INDEX_FAKE_LSP_SERVE") == "1" {
 		lsptest.Main()
 		return
@@ -83,6 +91,7 @@ func setupOpts(t *testing.T, embedURL, fakeOpts string) env {
 	}
 	if embedURL != "" {
 		cfg["embed"] = map[string]any{"provider": "ollama", "base_url": embedURL, "model": "fake", "dims": 64, "doc_prefix": "", "query_prefix": ""}
+		t.Setenv("CODE_INDEX_EMBED", "") // an explicit embedder: the test binary's global off switch must not apply
 	}
 	b, _ := json.Marshal(cfg)
 	os.WriteFile(e.cfgPath, b, 0o644)

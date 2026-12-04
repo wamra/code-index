@@ -48,7 +48,7 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 	if err != nil {
 		return fail(errw, "search: %v", err)
 	}
-	emb, err := newEmbedder(cfg, st)
+	emb, err := newSearchEmbedder(cfg, st)
 	if err != nil {
 		return fail(errw, "search: %v", err)
 	}

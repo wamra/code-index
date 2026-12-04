@@ -112,6 +112,9 @@ func cmdStats(args []string, out, errw io.Writer) int {
 	} else {
 		fmt.Fprintf(out, "embedder:    %s (%d dims)\n", efp, dims)
 	}
+	if s := semanticStatus(ctx, st, root); s != "" {
+		fmt.Fprintf(out, "semantic:    %s\n", s)
+	}
 	if cfg, _, _, err := loadConfig(root); err == nil {
 		fmt.Fprintf(out, "patterns:    %s\n", patternSummary(cfg))
 	}
@@ -151,6 +154,9 @@ func statsBrief(ctx context.Context, st *store.Store, root string, out io.Writer
 	} else {
 		dims, _ := st.VecDims(ctx)
 		fmt.Fprintf(out, "embedder:   %s (%d dims)\n", efp, dims)
+	}
+	if s := semanticStatus(ctx, st, root); s != "" {
+		fmt.Fprintf(out, "semantic:   %s\n", s)
 	}
 	modified, deleted := 0, 0
 	if rows, err := db.QueryContext(ctx, `SELECT path, COALESCE(mtime,0), COALESCE(size,0), sha256 FROM files`); err == nil {
@@ -268,20 +274,7 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 				level, detail := languageCheck(cfg, cwdRoot(), name)
 				add(level, "language "+name, "%s", detail)
 			}
-			if !cfg.EmbedEnabled() {
-				add("ok", "embedder", "not configured: search uses names and full text only")
-			} else if emb, err := newEmbedder(cfg, nil); err != nil {
-				add("FAIL", "embedder", "%v", err)
-			} else {
-				hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-				herr := emb.Health(hctx)
-				cancel()
-				if herr != nil {
-					add("WARN", "embedder", "%s %s: %v", cfg.Embed.Provider, cfg.Embed.Model, herr)
-				} else {
-					add("ok", "embedder", "%s %s reachable (api key: %s)", cfg.Embed.Provider, cfg.Embed.Model, provider.KeyState(cfg.Embed.APIKeyEnv))
-				}
-			}
+			embedderCheck(ctx, cfg, nil, add)
 			summarizerCheck(ctx, cfg, add)
 		}
 		return printChecks(checks, out)
@@ -409,24 +402,11 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 		}
 	}
 
-	switch {
-	case cerr != nil:
-	case !cfg.EmbedEnabled():
-		add("ok", "embedder", "not configured: search uses names and full text only")
-	default:
-		emb, err := newEmbedder(cfg, st)
-		if err != nil {
-			add("FAIL", "embedder", "%v", err)
-			break
-		}
-		hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		herr := emb.Health(hctx)
-		cancel()
-		if herr != nil {
-			add("WARN", "embedder", "%s %s: %v", cfg.Embed.Provider, cfg.Embed.Model, herr)
-		} else {
-			add("ok", "embedder", "%s %s reachable (api key: %s)", cfg.Embed.Provider, cfg.Embed.Model, provider.KeyState(cfg.Embed.APIKeyEnv))
-		}
+	var emb provider.Embedder
+	if cerr == nil {
+		emb = embedderCheck(ctx, cfg, st, add)
+	}
+	if emb != nil {
 		fp, _ := st.Meta(ctx, "embed_fingerprint")
 		dims, _ := st.VecDims(ctx)
 		if fp != "" && fp != emb.Fingerprint() {

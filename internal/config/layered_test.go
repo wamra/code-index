@@ -332,7 +332,7 @@ func TestCentralOnlyAndRepoOnly(t *testing.T) {
 	if err != nil || len(notes) != 1 || !strings.Contains(notes[0], "ignored embed") || !strings.Contains(notes[0], missing) {
 		t.Fatalf("repo only: err=%v notes=%v", err, notes)
 	}
-	if err := c.Resolved().Validate(); err != nil || c.Index.MaxFileSize != 9 || src["languages.ps"] != RepoPath(root) || c.EmbedEnabled() {
+	if err := c.Resolved().Validate(); err != nil || c.Index.MaxFileSize != 9 || src["languages.ps"] != RepoPath(root) || !c.EmbedImplicit() || c.Embed.Model != "" {
 		t.Errorf("repo only: %v %+v", err, c)
 	}
 }

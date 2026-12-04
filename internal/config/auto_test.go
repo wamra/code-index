@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -87,7 +88,7 @@ func TestSearchAndAutoLayering(t *testing.T) {
 
 func TestUntrustedRepoFileKeepsAutoButLosesSpend(t *testing.T) {
 	repo := `{"index":{"auto":"session","auto_debounce_ms":5,"auto_embed":true,"auto_summarize":false,"ignore":["x"],"max_file_size":10},"search":{"embed_timeout_ms":1,"max_terms":2}}`
-	cp, root := layeredSetup(t, `{}`, repo)
+	cp, root := layeredSetup(t, `{"embed":{"model":"m"}}`, repo)
 	c, _, notes, err := LoadLayered(cp, root, env(nil))
 	if err != nil {
 		t.Fatal(err)
@@ -129,15 +130,31 @@ func TestTrustedRepoFileKeepsSpendKeys(t *testing.T) {
 
 func TestEffectiveAndInitShowTheNewKeys(t *testing.T) {
 	eff := string(Effective(Config{}, nil, env(nil), "db"))
-	for _, want := range []string{`"embed_timeout_ms": 3000`, `"max_terms": 24`, `"auto": "edit"`, `"auto_debounce_ms": 10000`, `"auto_embed": false`, `"auto_summarize": false`, `"auto_deadline_s": 120`} {
+	for _, want := range []string{`"embed_timeout_ms": 3000`, `"max_terms": 24`, `"auto": "edit"`, `"auto_debounce_ms": 10000`, `"auto_summarize": false`, `"auto_deadline_s": 120`} {
 		if !strings.Contains(eff, want) {
 			t.Errorf("config output lacks %s:\n%s", want, eff)
 		}
 	}
 	ini := string(Init(nil, nil))
-	for _, want := range []string{`"embed_timeout_ms": 3000`, `"auto": "edit"`, `"auto_embed": false`, "Claude Code plugin"} {
+	for _, want := range []string{`"embed_timeout_ms": 3000`, `"auto": "edit"`, "Claude Code plugin"} {
 		if !strings.Contains(ini, want) {
 			t.Errorf("config init lacks %s", want)
 		}
+	}
+	// the starter file pins neither the built-in embedder nor auto_embed
+	var raw struct {
+		Embed map[string]any `json:"embed"`
+		Index map[string]any `json:"index"`
+	}
+	if err := json.Unmarshal([]byte(ini), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"enabled", "provider", "model", "base_url"} {
+		if _, ok := raw.Embed[k]; ok {
+			t.Errorf("config init pins embed.%s", k)
+		}
+	}
+	if _, ok := raw.Index["auto_embed"]; ok {
+		t.Error("config init pins index.auto_embed")
 	}
 }

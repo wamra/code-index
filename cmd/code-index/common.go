@@ -8,7 +8,6 @@ import (
 	"os/exec"
 
 	"github.com/wamra/code-index/internal/config"
-	"github.com/wamra/code-index/internal/provider"
 	"github.com/wamra/code-index/internal/store"
 	"github.com/wamra/code-index/internal/workspace"
 )
@@ -65,22 +64,6 @@ func printNotes(w io.Writer, notes []string) {
 	for _, n := range notes {
 		fmt.Fprintf(w, "note: %s\n", n)
 	}
-}
-
-// newEmbedder builds the configured embedder, or nil when embeddings are not
-// enabled. When the model's vector size is unknown and st is given, the
-// index's stored size is used.
-func newEmbedder(cfg config.Config, st *store.Store) (provider.Embedder, error) {
-	if !cfg.EmbedEnabled() {
-		return nil, nil
-	}
-	ec := cfg.Embed.EmbedConfig
-	if ec.Dims == 0 && st != nil {
-		if d, err := st.VecDims(context.Background()); err == nil {
-			ec.Dims = d
-		}
-	}
-	return provider.NewEmbedder(ec)
 }
 
 // dbFor is the index database of the repo at root: CODE_INDEX_DB, else paths.db

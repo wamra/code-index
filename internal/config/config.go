@@ -45,7 +45,11 @@ func (i Index) SecretPatterns() []string {
 }
 
 // Embed is the "embed" section: the provider settings plus an on/off switch.
-// Enabled left unset means "on when a provider or model is given".
+// Enabled left unset means "on" when a provider or model is given. With neither
+// (and no base_url beyond this machine) it means the built-in default: a local
+// Ollama with the default model, used only while it answers and has the model
+// (see Config.EmbedImplicit). embed.enabled false, or CODE_INDEX_EMBED=off,
+// turns embeddings off.
 type Embed struct {
 	Enabled *bool `json:"enabled,omitempty"`
 	// Summaries (default true) also embeds the LLM summaries, so search finds code by what its summary says;
@@ -336,6 +340,10 @@ type Config struct {
 	// about a repo-file key LoadLayered dropped, so Validate can say why a name
 	// is undefined.
 	gate map[string]string
+
+	// embedImplicit is set by the loader when embed.enabled, provider and model
+	// are all unset: the default local embedder (see Embed).
+	embedImplicit bool
 }
 
 // Path returns the config file path: $CODE_INDEX_CONFIG, else
@@ -388,7 +396,7 @@ func readFile(path string) (c Config, sections map[string]bool, entrySections ma
 //
 // Environment, applied over the file: CODE_INDEX_EMBED_{PROVIDER,MODEL,BASE_URL},
 // CODE_INDEX_SUMMARIZE_{PROVIDER,MODEL,BASE_URL}, CODE_INDEX_OLLAMA (both base URLs
-// while the provider is ollama), CODE_INDEX_AUTO (index.auto) and CODE_INDEX_AUTO_CREATE (index.auto_create). CODE_INDEX_PEERS (paths.peers, entries separated by the OS path-list separator, replaces the list from the files).
+// while the provider is ollama), CODE_INDEX_AUTO (index.auto) and CODE_INDEX_AUTO_CREATE (index.auto_create), CODE_INDEX_EMBED (off or on: embed.enabled). CODE_INDEX_PEERS (paths.peers, entries separated by the OS path-list separator, replaces the list from the files).
 func Load(path string, getenv func(string) string) (c Config, found bool, err error) {
 	c, _, _, found, err = readFile(path)
 	if err != nil {
@@ -410,6 +418,10 @@ func finish(c *Config, getenv func(string) string) {
 	applyEnv(c, getenv)
 	if c.Embed.Enabled == nil {
 		on := c.Embed.Provider != "" || c.Embed.Model != ""
+		// nothing chosen, nothing pointing off this machine: the default local embedder
+		if !on && (c.Embed.BaseURL == "" || provider.LocalHost(c.Embed.BaseURL)) {
+			on, c.embedImplicit = true, true
+		}
 		c.Embed.Enabled = &on
 	}
 }
@@ -440,6 +452,14 @@ func applyEnv(c *Config, getenv func(string) string) {
 	if v := getenv("CODE_INDEX_PEERS"); v != "" {
 		c.Paths.Peers = SplitPeers(v)
 	}
+	switch strings.ToLower(getenv("CODE_INDEX_EMBED")) {
+	case "0", "false", "off", "no":
+		f := false
+		c.Embed.Enabled = &f
+	case "1", "true", "on", "yes":
+		t := true
+		c.Embed.Enabled = &t
+	}
 	switch strings.ToLower(getenv("CODE_INDEX_AUTO_CREATE")) {
 	case "0", "false", "off", "no":
 		f := false
@@ -452,6 +472,11 @@ func applyEnv(c *Config, getenv func(string) string) {
 
 // EmbedEnabled reports whether an embedder is configured and switched on.
 func (c Config) EmbedEnabled() bool { return c.Embed.Enabled != nil && *c.Embed.Enabled }
+
+// EmbedImplicit reports whether the embedder is the built-in default (nothing
+// in the config or environment chose or switched it): a local Ollama with the
+// default model, which callers use only after checking that it is available.
+func (c Config) EmbedImplicit() bool { return c.embedImplicit && c.EmbedEnabled() }
 
 // EmbedSummaries reports whether summaries are embedded and searched by vector (embed.summaries, default true).
 func (c Config) EmbedSummaries() bool { return c.Embed.Summaries == nil || *c.Embed.Summaries }
@@ -473,6 +498,12 @@ func (c Config) Resolved() Config {
 		c.Paths.DB = DefaultDB
 	}
 	c.Search = c.Search.Resolved()
+	// automatic runs embed by default only for the built-in local embedder; any
+	// chosen embedder keeps auto_embed off until the config says otherwise
+	if c.Index.AutoEmbed == nil && c.EmbedImplicit() {
+		t := true
+		c.Index.AutoEmbed = &t
+	}
 	c.Index = c.Index.resolved()
 	langs := make(map[string]Language, len(c.Languages))
 	for name, l := range c.Languages {
@@ -567,12 +598,13 @@ func (c Config) LanguageFor(ext string) (string, bool) {
 }
 
 type embedOut struct {
-	Enabled     bool    `json:"enabled"`
+	// Enabled is left out while the built-in default applies (see Embed).
+	Enabled     *bool   `json:"enabled,omitempty"`
 	Summaries   bool    `json:"summaries"`
-	Provider    string  `json:"provider"`
-	BaseURL     string  `json:"base_url"`
-	Model       string  `json:"model"`
-	Dims        int     `json:"dims"`
+	Provider    string  `json:"provider,omitempty"`
+	BaseURL     string  `json:"base_url,omitempty"`
+	Model       string  `json:"model,omitempty"`
+	Dims        int     `json:"dims,omitempty"`
 	DocPrefix   *string `json:"doc_prefix,omitempty"`
 	QueryPrefix *string `json:"query_prefix,omitempty"`
 	APIKeyEnv   string  `json:"api_key_env"`
@@ -623,7 +655,8 @@ func (c Config) out(comment string) out {
 	for n, l := range c.Languages {
 		o.Languages[n] = languageOut{Extensions: l.Extensions, Extractor: l.Extractor}
 	}
-	o.Embed = embedOut{c.EmbedEnabled(), *e.Summaries, e.Provider, e.BaseURL, e.Model, e.Dims, e.DocPrefix, e.QueryPrefix, e.APIKeyEnv, e.Region, e.Profile, e.MaxItemsPerDay}
+	en := c.EmbedEnabled()
+	o.Embed = embedOut{&en, *e.Summaries, e.Provider, e.BaseURL, e.Model, e.Dims, e.DocPrefix, e.QueryPrefix, e.APIKeyEnv, e.Region, e.Profile, e.MaxItemsPerDay}
 	kinds := s.Kinds
 	if len(kinds) == 0 {
 		kinds = append([]string(nil), provider.SummaryKindNames...)
@@ -673,8 +706,20 @@ func Effective(c Config, src Sources, getenv func(string) string, db string) []b
 		DB           string   `json:"_db"`
 		Peers        []string `json:"_peers"`
 		Languages    string   `json:"_languages,omitempty"`
-	}{src, o, state(r.Embed.APIKeyEnv), state(r.Summarize.APIKeyEnv), capText(r.Embed.DailyCap), capText(r.Summarize.DailyCap), repoTrust(r, src), db, peers, langs}, "", "  ")
+		EmbedMode    string   `json:"_embed"`
+	}{src, o, state(r.Embed.APIKeyEnv), state(r.Summarize.APIKeyEnv), capText(r.Embed.DailyCap), capText(r.Summarize.DailyCap), repoTrust(r, src), db, peers, langs, embedMode(r)}, "", "  ")
 	return append(b, '\n')
+}
+
+// embedMode says how embeddings are chosen.
+func embedMode(c Config) string {
+	switch {
+	case !c.EmbedEnabled():
+		return "off: embed.enabled is false (or CODE_INDEX_EMBED is off); search uses names and full text only"
+	case c.EmbedImplicit():
+		return "default: " + provider.Ollama + " " + c.Embed.Model + " at " + c.Embed.BaseURL + ", used while the server answers and has the model; automatic runs embed (index.auto_embed)"
+	}
+	return "configured: " + c.Embed.Provider + " " + c.Embed.Model
 }
 
 // repoTrust says how the repo's own .index/config.json is treated.
@@ -698,7 +743,7 @@ func capText(f func() (int, string)) string {
 }
 
 // InitComment is the "_comment" of the file written by `config init`.
-const InitComment = "code-index configuration. embed: provider \"ollama\", \"openai\" (any OpenAI-compatible server) or \"bedrock\"; set enabled to true to build and use embeddings (without them everything works through full-text search). embed.summaries (default true) also embeds the one-line summaries so searches match what code does; false embeds chunks only. api_key_env is the NAME of an environment variable holding the API key, never the key itself. summarize: the model that writes the one-line summaries of functions and chunks that `code-index summarize` (and `index --summarize`) store; nothing is summarized unless one of them runs. Same provider fields as embed plus enabled, max_tokens, temperature, max_items_per_run (model calls in one run, 0 = no limit), max_items_per_day (UTC day; 0 = 2000 for a hosted provider, unlimited for a local one, negative = unlimited), max_input_chars (default 8000) and kinds (function, chunk; default both). Hosted providers (anthropic, bedrock, openai on a public URL) send source code off the machine. languages: one entry per language, with its extensions (they must include the dot) and the extractor(s) that give its symbols and call edges, in run order. extractors: the definitions the languages name; type \"lsp\" is a language server (argv is the command line), type \"exec\" is a subprocess that prints JSON-lines records ({root}, {listFile} and {embedded:NAME} are replaced in argv); powershell-ast is built in. The older shape (a language with command, args, env) is still read. index.ignore: path patterns skipped in addition to .gitignore. A pattern is a gitignore-style glob (no slash: the base name at any depth; with a slash: anchored at the repo root; ** crosses directories; a leading ! re-includes) unless it starts with \"re:\", then the rest is a Go (RE2) regular expression, case-sensitive and tested unanchored against the slash-separated path relative to the repo root (anchor with ^ and $); a regular expression is tested against every file and every directory (no trailing slash), and a match on a directory skips everything below it; \"!re:...\" negates, and later patterns win; a backslash is an escape, never a path separator; an invalid pattern is a load error. index.include (default empty = no restriction): when not empty a file is indexed only if its relative path matches at least one include pattern (same syntax; a glob such as \"src\" or \"src/\" also selects what is inside that directory); it is in addition to everything else, so a file of an unconfigured language, or one that .gitignore, index.ignore or index.secret_ignore excludes is never indexed because it matches an include pattern, and directories are still walked. Example: \"ignore\": [\"re:\\\\.gen\\\\.go$\", \"re:^third_party/\"], \"include\": [\"src/**\", \"re:^cmd/.*\\\\.go$\"]. Changing either list makes the next `index` (also the automatic one) drop the files that no longer match and index the new ones. index.ignore adds up across files: the patterns of the central file come first, then those of its repos entry, then those of the repo's own file, exact duplicates dropped, and later patterns win; a file that leaves index.ignore out leaves the list as it was, and \"ignore\": [] in the central file (or a repos entry) clears the built-in defaults and everything before it. The first trusted list replaces the built-in defaults; a repo's own file that is not trusted adds to them. A repo's own file may set index.include (only when the central file sets none) and add index.ignore patterns, but cannot widen what is indexed: its \"!\" patterns (which re-include) are dropped with a note unless the repo is trusted (trust_repo_config). Every other key of the index and search sections is merged key by key too, so a file that sets one key keeps the rest from the files before it. index.max_file_size in bytes; index.body_search (default true) also stores the text of every indexed file in line windows, so search finds comments, string literals, error messages and code inside functions (the body leg; `search --kind text` returns only those hits) and index.body_max_file_size (bytes, default 262144) is the largest file that gets that text (ignored files, secret files and files over index.max_file_size never do); a repo's own file can only switch body_search off and only lower body_max_file_size unless it is trusted; index.secret_ignore (central file only) replaces the built-in list of secret-file patterns (globs only, no \"re:\") that are never indexed (.env, *.pem, *.key, id_rsa*, .aws/, .ssh/ and similar). paths.db: the index database (default {root}/.index/code.db). A bare file name such as \"myindex.sqlite\" (no path separator) is a file inside the repo's .index/ directory; any other value is a path: ~ is the home directory, {root} the repo root, a relative path is relative to the repo root. CODE_INDEX_DB is always read as a path. Changing it moves an existing index of the repo from the default location to the new one. search: default_k (hits when --k is not given), rrf_k (rank-fusion constant), candidate_multiplier and min_candidates (candidates per search leg: the multiplier times k, at least min_candidates), path_filter_multiplier and path_filter_max (candidates widened while --path filters afterwards: the vector legs, and every leg when --path is a glob or \"re:\" regular expression, which is tested in Go after the fetch; plain --path text stays a substring match, text with * ? or [ is a glob matched against the path, a pattern without a slash against the base name at any depth), embed_timeout_ms (how long a query waits for its embedding before falling back to full text, default 3000) and max_terms (query terms used for full-text matching, default 24); 0 means the default. paths.peers: other repo roots (absolute or ~/ paths) that `search --peers` also searches, read-only; include_peers (search section, default false) makes that the default; neither can come from a repo's own file unless it is trusted index.auto keeps the index current without running `index` yourself: \"off\", \"session\" (a run at session start) or \"edit\" (also after file edits; default), started by the Claude Code plugin through `index --hook`; auto_debounce_ms (minimum gap between automatic runs for one repo, default 10000), auto_deadline_s (wall-clock bound of one automatic run, default 120), auto_embed and auto_summarize (default false: automatic runs also embed / summarize; a repo's own file cannot set them unless trusted) and auto_create (default true: an automatic run in a git repo that has no index yet and has files of a configured language builds it; a repo's own file can only set it to false). A manual `index` ignores these keys. repos: settings for one repo, keyed by its root path, same shape as this file (trust_repo_config true also lets that repo's own .index/config.json define extractors and commands; otherwise it can only set language extensions, extractor names, index and search; its paths.db is ignored unless it is a bare file name). Environment overrides: CODE_INDEX_CONFIG, CODE_INDEX_DB, CODE_INDEX_AUTO, CODE_INDEX_AUTO_CREATE (true or false), CODE_INDEX_PEERS (path-list), CODE_INDEX_{EMBED,SUMMARIZE}_{PROVIDER,MODEL,BASE_URL}."
+const InitComment = "code-index configuration. embed: provider \"ollama\", \"openai\" (any OpenAI-compatible server) or \"bedrock\"; with no embed settings a local Ollama with the model embeddinggemma is used for search by meaning while it answers and has the model (`ollama pull embeddinggemma`); set enabled to false, or CODE_INDEX_EMBED=off, to turn embeddings off; without them everything works through full-text search. embed.summaries (default true) also embeds the one-line summaries so searches match what code does; false embeds chunks only. api_key_env is the NAME of an environment variable holding the API key, never the key itself. summarize: the model that writes the one-line summaries of functions and chunks that `code-index summarize` (and `index --summarize`) store; nothing is summarized unless one of them runs. Same provider fields as embed plus enabled, max_tokens, temperature, max_items_per_run (model calls in one run, 0 = no limit), max_items_per_day (UTC day; 0 = 2000 for a hosted provider, unlimited for a local one, negative = unlimited), max_input_chars (default 8000) and kinds (function, chunk; default both). Hosted providers (anthropic, bedrock, openai on a public URL) send source code off the machine. languages: one entry per language, with its extensions (they must include the dot) and the extractor(s) that give its symbols and call edges, in run order. extractors: the definitions the languages name; type \"lsp\" is a language server (argv is the command line), type \"exec\" is a subprocess that prints JSON-lines records ({root}, {listFile} and {embedded:NAME} are replaced in argv); powershell-ast is built in. The older shape (a language with command, args, env) is still read. index.ignore: path patterns skipped in addition to .gitignore. A pattern is a gitignore-style glob (no slash: the base name at any depth; with a slash: anchored at the repo root; ** crosses directories; a leading ! re-includes) unless it starts with \"re:\", then the rest is a Go (RE2) regular expression, case-sensitive and tested unanchored against the slash-separated path relative to the repo root (anchor with ^ and $); a regular expression is tested against every file and every directory (no trailing slash), and a match on a directory skips everything below it; \"!re:...\" negates, and later patterns win; a backslash is an escape, never a path separator; an invalid pattern is a load error. index.include (default empty = no restriction): when not empty a file is indexed only if its relative path matches at least one include pattern (same syntax; a glob such as \"src\" or \"src/\" also selects what is inside that directory); it is in addition to everything else, so a file of an unconfigured language, or one that .gitignore, index.ignore or index.secret_ignore excludes is never indexed because it matches an include pattern, and directories are still walked. Example: \"ignore\": [\"re:\\\\.gen\\\\.go$\", \"re:^third_party/\"], \"include\": [\"src/**\", \"re:^cmd/.*\\\\.go$\"]. Changing either list makes the next `index` (also the automatic one) drop the files that no longer match and index the new ones. index.ignore adds up across files: the patterns of the central file come first, then those of its repos entry, then those of the repo's own file, exact duplicates dropped, and later patterns win; a file that leaves index.ignore out leaves the list as it was, and \"ignore\": [] in the central file (or a repos entry) clears the built-in defaults and everything before it. The first trusted list replaces the built-in defaults; a repo's own file that is not trusted adds to them. A repo's own file may set index.include (only when the central file sets none) and add index.ignore patterns, but cannot widen what is indexed: its \"!\" patterns (which re-include) are dropped with a note unless the repo is trusted (trust_repo_config). Every other key of the index and search sections is merged key by key too, so a file that sets one key keeps the rest from the files before it. index.max_file_size in bytes; index.body_search (default true) also stores the text of every indexed file in line windows, so search finds comments, string literals, error messages and code inside functions (the body leg; `search --kind text` returns only those hits) and index.body_max_file_size (bytes, default 262144) is the largest file that gets that text (ignored files, secret files and files over index.max_file_size never do); a repo's own file can only switch body_search off and only lower body_max_file_size unless it is trusted; index.secret_ignore (central file only) replaces the built-in list of secret-file patterns (globs only, no \"re:\") that are never indexed (.env, *.pem, *.key, id_rsa*, .aws/, .ssh/ and similar). paths.db: the index database (default {root}/.index/code.db). A bare file name such as \"myindex.sqlite\" (no path separator) is a file inside the repo's .index/ directory; any other value is a path: ~ is the home directory, {root} the repo root, a relative path is relative to the repo root. CODE_INDEX_DB is always read as a path. Changing it moves an existing index of the repo from the default location to the new one. search: default_k (hits when --k is not given), rrf_k (rank-fusion constant), candidate_multiplier and min_candidates (candidates per search leg: the multiplier times k, at least min_candidates), path_filter_multiplier and path_filter_max (candidates widened while --path filters afterwards: the vector legs, and every leg when --path is a glob or \"re:\" regular expression, which is tested in Go after the fetch; plain --path text stays a substring match, text with * ? or [ is a glob matched against the path, a pattern without a slash against the base name at any depth), embed_timeout_ms (how long a query waits for its embedding before falling back to full text, default 3000) and max_terms (query terms used for full-text matching, default 24); 0 means the default. paths.peers: other repo roots (absolute or ~/ paths) that `search --peers` also searches, read-only; include_peers (search section, default false) makes that the default; neither can come from a repo's own file unless it is trusted index.auto keeps the index current without running `index` yourself: \"off\", \"session\" (a run at session start) or \"edit\" (also after file edits; default), started by the Claude Code plugin through `index --hook`; auto_debounce_ms (minimum gap between automatic runs for one repo, default 10000), auto_deadline_s (wall-clock bound of one automatic run, default 120), auto_embed (default true while the built-in local embedder is in use, false for an embedder you configure) and auto_summarize (default false): automatic runs also embed / summarize; a repo's own file cannot set them unless trusted and auto_create (default true: an automatic run in a git repo that has no index yet and has files of a configured language builds it; a repo's own file can only set it to false). A manual `index` ignores these keys. repos: settings for one repo, keyed by its root path, same shape as this file (trust_repo_config true also lets that repo's own .index/config.json define extractors and commands; otherwise it can only set language extensions, extractor names, index and search; its paths.db is ignored unless it is a bare file name). Environment overrides: CODE_INDEX_CONFIG, CODE_INDEX_DB, CODE_INDEX_AUTO, CODE_INDEX_AUTO_CREATE (true or false), CODE_INDEX_EMBED (off or on), CODE_INDEX_PEERS (path-list), CODE_INDEX_{EMBED,SUMMARIZE}_{PROVIDER,MODEL,BASE_URL}."
 
 // KnownServers are the language server commands `config init` looks for on PATH.
 var KnownServers = []struct {
@@ -772,17 +817,17 @@ func Discover(home string, lookPath func(string) (string, error)) (map[string]La
 // Init renders the default config file with the discovered languages and the
 // extractor definitions they name (Discover's two results).
 func Init(langs map[string]Language, exs map[string]Extractor) []byte {
-	off := false
 	c := Config{
-		Embed:      Embed{Enabled: &off, EmbedConfig: provider.EmbedConfig{Provider: provider.Ollama, Model: provider.DefaultEmbedModel}},
 		Languages:  langs,
 		Extractors: exs,
 	}
 	r := c.Resolved()
 	o := r.out(InitComment)
-	if _, known := provider.KnownEmbedModel(r.Embed.Model); known {
-		o.Embed.DocPrefix, o.Embed.QueryPrefix = nil, nil
-	}
+	// the file does not pin the built-in embedder: a local Ollama with the default model
+	// is used while it answers, and automatic runs embed with it (see Embed)
+	o.Embed.Enabled, o.Embed.Provider, o.Embed.BaseURL, o.Embed.Model, o.Embed.Dims = nil, "", "", "", 0
+	o.Embed.DocPrefix, o.Embed.QueryPrefix = nil, nil
+	o.Index.AutoEmbed = nil
 	b, _ := json.MarshalIndent(o, "", "  ")
 	return append(b, '\n')
 }

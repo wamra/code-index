@@ -481,6 +481,7 @@ func TestFingerprintMismatchSearchesPeerWithoutVectors(t *testing.T) {
 	defer srv.Close()
 	e := newPeerEnv(t)
 	e.central["embed"] = map[string]any{"provider": "ollama", "base_url": srv.URL, "model": "fake", "dims": 64, "doc_prefix": "", "query_prefix": ""}
+	t.Setenv("CODE_INDEX_EMBED", "")
 	e.write(t)
 	fp := provider.Fingerprint("ollama", "fake", 64, "")
 	cur, same, other := e.repo(t, "cur"), e.repo(t, "same"), e.repo(t, "other")
@@ -659,6 +660,7 @@ func TestEmbedTimeoutFallsBackToFullTextInEveryRepo(t *testing.T) {
 	srv.Delay.Store(int64(400 * 1e6)) // 400 ms, far over the 30 ms the search allows
 	e := newPeerEnv(t)
 	e.central["embed"] = map[string]any{"provider": "ollama", "base_url": srv.URL, "model": "fake", "dims": 64, "doc_prefix": "", "query_prefix": ""}
+	t.Setenv("CODE_INDEX_EMBED", "")
 	e.central["search"] = map[string]any{"embed_timeout_ms": 30}
 	e.write(t)
 	fp := provider.Fingerprint("ollama", "fake", 64, "")
@@ -689,6 +691,7 @@ func TestVectorModeSkipsMismatchedPeerWithOneReason(t *testing.T) {
 	defer srv.Close()
 	e := newPeerEnv(t)
 	e.central["embed"] = map[string]any{"provider": "ollama", "base_url": srv.URL, "model": "fake", "dims": 64, "doc_prefix": "", "query_prefix": ""}
+	t.Setenv("CODE_INDEX_EMBED", "")
 	e.write(t)
 	fp := provider.Fingerprint("ollama", "fake", 64, "")
 	cur, other := e.repo(t, "cur"), e.repo(t, "other")
@@ -742,6 +745,7 @@ func TestPeerSummaryVectorLegAndOlderPeers(t *testing.T) {
 	defer srv.Close()
 	e := newPeerEnv(t)
 	e.central["embed"] = map[string]any{"provider": "ollama", "base_url": srv.URL, "model": "fake", "dims": 64, "doc_prefix": "", "query_prefix": ""}
+	t.Setenv("CODE_INDEX_EMBED", "")
 	e.write(t)
 	fp := provider.Fingerprint("ollama", "fake", 64, "")
 	cur, withSum, noSum, other := e.repo(t, "cur"), e.repo(t, "withsum"), e.repo(t, "nosum"), e.repo(t, "other")
