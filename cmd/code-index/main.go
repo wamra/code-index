@@ -55,7 +55,7 @@ func init() {
 		"vacuum":    {cmdVacuum, "vacuum   (checkpoint and VACUUM the index database under the run locks)"},
 		"stats":     {cmdStats, "stats [--brief]"},
 		"doctor":    {cmdDoctor, "doctor"},
-		"config":    {cmdConfig, "config [init [--force]]"},
+		"config":    {cmdConfig, "config [init [--force] | upgrade [--write]]   (upgrade: a config file written by an older `config init` pins embeddings off; shows the fix as a diff, --write applies it and keeps a .bak)"},
 		"version":   {cmdVersion, "version"},
 	}
 }

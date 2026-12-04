@@ -14,10 +14,12 @@ import (
 // cmdConfig prints the effective configuration, or with `init` writes a
 // starter config file with the language servers found on this machine (the
 // same languages and extractors the effective configuration uses on its own
-// while no file defines a language).
+// while no file defines a language). `upgrade` shows (and with --write
+// applies) the removal of the embedder pin an older `init` wrote.
 func cmdConfig(args []string, out, errw io.Writer) int {
 	fs := newFlags("config", errw)
 	force := fs.Bool("force", false, "init: overwrite an existing config file")
+	write := fs.Bool("write", false, "upgrade: write the upgraded file (the old one is kept as a .bak); without it only the diff is shown")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
@@ -44,8 +46,10 @@ func cmdConfig(args []string, out, errw io.Writer) int {
 			return fail(errw, "config init: %v", err)
 		}
 		return 0
+	case len(pos) == 1 && pos[0] == "upgrade":
+		return configUpgrade(path, *write, out, errw)
 	}
-	fmt.Fprintln(errw, "config: usage: config [init [--force]]")
+	fmt.Fprintln(errw, "config: usage: config [init [--force] | upgrade [--write]]")
 	return 2
 }
 
