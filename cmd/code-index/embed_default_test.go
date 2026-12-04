@@ -8,6 +8,7 @@ import (
 
 	"github.com/wamra/code-index/internal/embedtest"
 	"github.com/wamra/code-index/internal/provider"
+	"github.com/wamra/code-index/internal/store"
 )
 
 // The default embedder is a local Ollama with the model embeddinggemma. None of
@@ -119,6 +120,24 @@ func TestDefaultEmbedderUsedWhenOllamaAnswers(t *testing.T) {
 	if srv.Requests.Load() != reqs {
 		t.Error("a run with nothing to embed sent a request")
 	}
+
+	// a partly embedded index (a first embed the deadline cut) is searched by full text,
+	// silently, until it is complete: the vector legs alone would see only part of it
+	ws, err := store.Open(e.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.DB().Exec(`UPDATE chunks SET embedded_at = NULL WHERE id > (SELECT min(id) FROM chunks)`); err != nil {
+		t.Fatal(err)
+	}
+	ws.Close()
+	code, out, errw = cli(t, "search", meaningQuery)
+	if code != 0 || errw != "" || !strings.HasSuffix(strings.TrimSpace(out), "route: fts+body") {
+		t.Errorf("search of a partly embedded index: %d %q\n%s", code, errw, out)
+	}
+	if out = mustOK(t, "stats"); !strings.Contains(out, "semantic:    on (1 of ") {
+		t.Errorf("stats of a partly embedded index:\n%s", out)
+	}
 }
 
 func TestDefaultEmbedderQuietWithoutOllama(t *testing.T) {
@@ -157,7 +176,7 @@ func TestDefaultEmbedderQuietWithoutOllama(t *testing.T) {
 	if code, _, errw := cli(t, "index", "--embed", e.root, "--quiet"); code != 1 || !strings.Contains(errw, "ollama pull embeddinggemma") {
 		t.Errorf("index --embed without Ollama: %d %q", code, errw)
 	}
-	if code, _, errw := cli(t, "search", "x", "--mode", "vector"); code != 1 || !strings.Contains(errw, "--mode fts") {
+	if code, _, errw := cli(t, "search", "x", "--mode", "vector"); code != 1 || !strings.Contains(errw, "--mode fts") || !strings.Contains(errw, "ollama pull embeddinggemma") {
 		t.Errorf("vector mode without Ollama: %d %q", code, errw)
 	}
 
@@ -315,6 +334,9 @@ func TestAutoEmbedKeepsAnotherEmbeddersVectors(t *testing.T) {
 	}
 	if after := mustOK(t, "stats"); !strings.Contains(after, "ollama|fake|64||v1 (64 dims)") || !strings.Contains(before, "pending 0") {
 		t.Errorf("the vectors were replaced:\n%s", after)
+	}
+	if after := mustOK(t, "stats"); !strings.Contains(after, "semantic:    off for this index: its vectors were made with ollama|fake|64") {
+		t.Errorf("stats does not say the vectors do not match:\n%s", after)
 	}
 	// search keeps its guard: a warning and full text
 	code, out, errw = cli(t, "search", meaningQuery)

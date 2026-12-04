@@ -89,6 +89,11 @@ func searchFailure(errw io.Writer, err error, cfg config.Config) int {
 		return fail(errw, "search: authentication failed for %s (try --mode fts)", cfg.Embed.Provider)
 	case errors.Is(err, provider.ErrDown):
 		return fail(errw, "search: %s unreachable at %s (try --mode fts)", cfg.Embed.Provider, cfg.Embed.BaseURL)
+	case errors.Is(err, search.ErrNoVectors) && cfg.EmbedImplicit():
+		if why := semanticOffText(cfg, probeDefault(context.Background(), cfg)); why != "" {
+			return fail(errw, "search: vector search unavailable: %s (try --mode fts)", strings.TrimPrefix(why, "semantic search is off: "))
+		}
+		return fail(errw, "search: vector search unavailable: no vectors yet for this index (the next automatic run, or `code-index index --embed`, adds them; try --mode fts)")
 	case errors.Is(err, search.ErrNoVectors):
 		return fail(errw, "search: %v (try --mode fts)", err)
 	}

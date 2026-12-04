@@ -107,12 +107,17 @@ func newEmbedder(cfg config.Config, st *store.Store) (provider.Embedder, error) 
 }
 
 // newSearchEmbedder is newEmbedder for queries. With the default embedder an
-// index that has no vectors yet gets none (nothing to search; the next
-// automatic run embeds), so a query stays silent instead of warning about
-// vectors that are on their way.
+// index that has no vectors yet, or fewer vectors than chunks still waiting for
+// one (a first embed the deadline cut), gets none: auto mode would otherwise
+// search the embedded part only and skip the full-text leg, and the next
+// automatic run is about to finish the job. The query stays silent and uses
+// full text.
 func newSearchEmbedder(cfg config.Config, st *store.Store) (provider.Embedder, error) {
 	if cfg.EmbedImplicit() && st != nil {
 		if fp, _ := st.Meta(context.Background(), "embed_fingerprint"); fp == "" {
+			return nil, nil
+		}
+		if done, pend := embeddedAndPending(context.Background(), st); pend > done {
 			return nil, nil
 		}
 	}
@@ -152,6 +157,13 @@ func embedderCheck(ctx context.Context, cfg config.Config, st *store.Store, add 
 // semanticStatus is the "semantic:" line of `stats`: whether search by meaning
 // is on for this index and, when it is off, the commands that turn it on. ""
 // when the configuration cannot be loaded.
+// embeddedAndPending counts the chunks that have a vector and those waiting for one.
+func embeddedAndPending(ctx context.Context, st *store.Store) (done, pend int) {
+	_ = st.DB().QueryRowContext(ctx, `SELECT count(*) FROM chunks WHERE embedded_at IS NOT NULL AND embedded_at <> 'failed'`).Scan(&done)
+	_ = st.DB().QueryRowContext(ctx, `SELECT count(*) FROM chunks WHERE embedded_at IS NULL`).Scan(&pend)
+	return done, pend
+}
+
 func semanticStatus(ctx context.Context, st *store.Store, root string) string {
 	cfg, _, _, err := loadConfig(root)
 	if err != nil {
@@ -168,6 +180,11 @@ func semanticStatus(ctx context.Context, st *store.Store, root string) string {
 		return "off: " + strings.TrimPrefix(semanticOffText(cfg, probe), "semantic search is off: ")
 	case efp == "":
 		return "on (" + emb.Fingerprint() + "), no vectors yet: the next automatic run, or `code-index index --embed`, adds them"
+	case efp != emb.Fingerprint():
+		return "off for this index: its vectors were made with " + efp + ", the embedder is " + emb.Fingerprint() + "; `code-index index --embed` re-embeds"
+	}
+	if done, pend := embeddedAndPending(ctx, st); pend > 0 {
+		return fmt.Sprintf("on (%d of %d chunk(s) embedded); the next automatic run, or `code-index index --embed`, adds the rest", done, done+pend)
 	}
 	return "on"
 }
