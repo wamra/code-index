@@ -27,8 +27,10 @@ const embedProbeRetry = 10 * time.Minute
 // reports to errw. The built-in default embedder is quiet: no server or no
 // model means nothing happens (the probe result is kept in the auto state so
 // edit-triggered runs do not ask again for embedProbeRetry), and it never
-// replaces vectors another embedder made.
-func autoEmbed(ctx context.Context, st *store.Store, cfg config.Config, event string, state *autoState, errw io.Writer) (clause string, cut bool) {
+// replaces vectors another embedder made. who names the command in the rare
+// message (an error other than the server being absent): "index --hook" for an
+// automatic run, "index" for a manual one (see runIndex).
+func autoEmbed(ctx context.Context, st *store.Store, cfg config.Config, event string, state *autoState, who string, errw io.Writer) (clause string, cut bool) {
 	if !*cfg.Index.AutoEmbed || !cfg.EmbedEnabled() {
 		return "", false
 	}
@@ -60,7 +62,7 @@ func autoEmbed(ctx context.Context, st *store.Store, cfg config.Config, event st
 	}
 	state.EmbedProbe = provider.ProbeOK
 	if err != nil {
-		fmt.Fprintf(errw, "index --hook: embed: %v\n", err)
+		fmt.Fprintf(errw, "%s: embed: %v\n", who, err)
 		return "", false
 	}
 	if stored != "" && stored != emb.Fingerprint() {
@@ -89,7 +91,7 @@ func autoEmbed(ctx context.Context, st *store.Store, cfg config.Config, event st
 		if errors.As(err, &capErr) {
 			return clause + "; " + capErr.Error(), false
 		}
-		fmt.Fprintf(errw, "index --hook: embed: %v\n", err)
+		fmt.Fprintf(errw, "%s: embed: %v\n", who, err)
 	}
 	return clause, false
 }

@@ -411,7 +411,7 @@ function pathArgv(i: PathInput): string[] {
 // "status" is stats --brief: counts, summaries, embedder and how many files changed since indexing.
 const STATUS_ARGV = ['stats', '--brief']
 
-// "reindex" is a plain index run of the repo: --quiet leaves the one summary line. It never embeds or summarizes.
+// "reindex" is a plain index run of the repo: --quiet leaves the summary line. It never summarizes; with the built-in local embedder it also embeds, quietly, while Ollama answers.
 const REINDEX_ARGV = ['index', '--quiet']
 const REINDEX_TIMEOUT_MS = 300_000
 
@@ -768,7 +768,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'reindex',
       description:
-        "Re-index the repo NOW when status shows STALE and the index did not refresh itself: reads new and changed files, drops deleted ones, rebuilds the call graph, returns a one-line summary. MAY START LANGUAGE SERVERS (tens of seconds; bounded to " + REINDEX_TIMEOUT_MS / 1000 + " s); never embeds or summarizes.",
+        "Re-index the repo NOW when status shows STALE and the index did not refresh itself: reads new and changed files, drops deleted ones, rebuilds the call graph, returns a short summary. MAY START LANGUAGE SERVERS (tens of seconds; bounded to " + REINDEX_TIMEOUT_MS / 1000 + " s); never summarizes, and embeds only with the built-in local embedder while Ollama answers.",
       inputSchema: { type: 'object', properties: { repo: REPO } },
       isDeferred: false,
     })

@@ -63,9 +63,9 @@ func TestDefaultEmbedderUsedWhenOllamaAnswers(t *testing.T) {
 	e := defaultEnv(t)
 	defaultOn(t, srv.URL)
 
-	mustOK(t, "index", e.root, "--quiet")
+	mustOK(t, "index", e.root, "--quiet", "--no-embed")
 	if srv.Texts.Load() != 0 {
-		t.Fatalf("a manual `index` without --embed embedded %d texts", srv.Texts.Load())
+		t.Fatalf("a manual `index --no-embed` embedded %d texts", srv.Texts.Load())
 	}
 	// no vectors yet: a query is silent and uses full text
 	code, out, errw := cli(t, "search", meaningQuery)
@@ -211,7 +211,7 @@ func TestDefaultEmbedderSwitchedOff(t *testing.T) {
 	defer srv.Close()
 	e := defaultEnv(t)
 	defaultOn(t, srv.URL)
-	mustOK(t, "index", e.root, "--quiet")
+	mustOK(t, "index", e.root, "--quiet", "--no-embed")
 	for _, c := range []struct {
 		name         string
 		apply, clear func()
@@ -293,7 +293,7 @@ func TestAutoEmbedDeadlineCutsAndTheNextRunResumes(t *testing.T) {
 	e := defaultEnv(t)
 	defaultOn(t, srv.URL)
 	patchConfig(t, e, map[string]any{"index": map[string]any{"auto_debounce_ms": 1, "auto_deadline_s": 1}})
-	mustOK(t, "index", e.root, "--quiet")
+	mustOK(t, "index", e.root, "--quiet", "--no-embed")
 
 	srv.Delay.Store(int64(5 * time.Second)) // every embed request outlives the 1 s deadline
 	code, out, errw, took := reexec(t, "", "index", "--hook", "--status")
@@ -359,7 +359,7 @@ func TestEditRunsHonorACachedNegativeProbe(t *testing.T) {
 	defer srv.Close()
 	e := defaultEnv(t)
 	defaultOn(t, srv.URL)
-	mustOK(t, "index", e.root, "--quiet")
+	mustOK(t, "index", e.root, "--quiet", "--no-embed")
 
 	// an earlier run found no server a moment ago
 	writeAutoState(e.dbPath, autoState{StartedMS: 1, FinishedMS: 1, Outcome: "ok", EmbedProbe: provider.ProbeNoServer, EmbedProbeMS: time.Now().UnixMilli()})
@@ -390,7 +390,7 @@ func TestUntrustedRepoFileCannotChooseTheEmbedder(t *testing.T) {
 	defer srv.Close()
 	e := defaultEnv(t)
 	defaultOn(t, srv.URL)
-	mustOK(t, "index", e.root, "--quiet")
+	mustOK(t, "index", e.root, "--quiet", "--no-embed")
 	// the repo file asks for a hosted provider and for auto_embed off: both are dropped
 	writeRepoFile(t, e.root, map[string]any{
 		"embed": map[string]any{"provider": "openai", "base_url": "https://api.openai.com", "model": "text-embedding-3-small", "enabled": true},

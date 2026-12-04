@@ -28,7 +28,8 @@ func sortedKeys[V any](m map[string]V) []string {
 
 func cmdIndex(args []string, out, errw io.Writer) int {
 	fs := newFlags("index", errw)
-	doEmbed := fs.Bool("embed", false, "embed pending chunks afterwards")
+	doEmbed := fs.Bool("embed", false, "embed pending chunks afterwards (always, with the configured embedder; a manual run embeds by itself only with the built-in local embedder)")
+	noEmbed := fs.Bool("no-embed", false, "do not embed afterwards, not even with the built-in local embedder")
 	doSummarize := fs.Bool("summarize", false, "summarize pending functions and chunks afterwards (calls the configured model)")
 	force := fs.Bool("force", false, "re-index files even when unchanged")
 	quiet := fs.Bool("quiet", false, "print only the summary")
@@ -47,7 +48,11 @@ func cmdIndex(args []string, out, errw io.Writer) int {
 		return 0
 	}
 	if err != nil || len(pos) > 1 {
-		fmt.Fprintln(errw, "index: usage: index [PATH] [--embed] [--summarize] [--force] [--no-edges] [--quiet] | index --hook [--stdin-hook] [--event session|edit] [--status] [--probe] [PATH]")
+		fmt.Fprintln(errw, "index: usage: index [PATH] [--embed | --no-embed] [--summarize] [--force] [--no-edges] [--quiet] | index --hook [--stdin-hook] [--event session|edit] [--status] [--probe] [PATH]")
+		return 2
+	}
+	if *doEmbed && *noEmbed {
+		fmt.Fprintln(errw, "index: --embed and --no-embed together")
 		return 2
 	}
 	if *hook {
@@ -90,12 +95,13 @@ func cmdIndex(args []string, out, errw io.Writer) int {
 	} else if p != "" {
 		fmt.Fprintf(out, "added the database and its lock files (%d entries) to %s\n", len(added), p)
 	}
-	return runIndex(st, root, *force, *doEmbed, *doSummarize, *quiet, *noEdges, out, errw)
+	return runIndex(st, root, *force, *doEmbed, *noEmbed, *doSummarize, *quiet, *noEdges, out, errw)
 }
 
 func cmdSweep(args []string, out, errw io.Writer) int {
 	fs := newFlags("sweep", errw)
-	doEmbed := fs.Bool("embed", false, "embed pending chunks afterwards")
+	doEmbed := fs.Bool("embed", false, "embed pending chunks afterwards (always, with the configured embedder; a manual run embeds by itself only with the built-in local embedder)")
+	noEmbed := fs.Bool("no-embed", false, "do not embed afterwards, not even with the built-in local embedder")
 	doSummarize := fs.Bool("summarize", false, "summarize pending functions and chunks afterwards (calls the configured model)")
 	force := fs.Bool("force", false, "re-index files even when unchanged")
 	quiet := fs.Bool("quiet", false, "print only the summary")
@@ -103,15 +109,19 @@ func cmdSweep(args []string, out, errw io.Writer) int {
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
+	if *doEmbed && *noEmbed {
+		fmt.Fprintln(errw, "sweep: --embed and --no-embed together")
+		return 2
+	}
 	st, root, err := openExisting(errw)
 	if err != nil {
 		return fail(errw, "sweep: %v", err)
 	}
 	defer st.Close()
-	return runIndex(st, root, *force, *doEmbed, *doSummarize, *quiet, *noEdges, out, errw)
+	return runIndex(st, root, *force, *doEmbed, *noEmbed, *doSummarize, *quiet, *noEdges, out, errw)
 }
 
-func runIndex(st *store.Store, root string, force, doEmbed, doSummarize, quiet, noEdges bool, out, errw io.Writer) int {
+func runIndex(st *store.Store, root string, force, doEmbed, noEmbed, doSummarize, quiet, noEdges bool, out, errw io.Writer) int {
 	cfg, csrc, notes, err := loadConfig(root)
 	printNotes(errw, notes)
 	if err != nil {
@@ -167,6 +177,14 @@ func runIndex(st *store.Store, root string, force, doEmbed, doSummarize, quiet, 
 	if doEmbed {
 		if c := runEmbed(ctx, st, cfg, out, errw); c != 0 {
 			code = c
+		}
+	}
+	if !doEmbed && !noEmbed && cfg.EmbedImplicit() {
+		// the built-in local embedder is used by every run, quietly: no server or no model means no
+		// vectors and no message (the full-text index above is complete either way), and nothing
+		// here changes the exit code. A configured embedder embeds only with --embed.
+		if clause, _ := autoEmbed(ctx, st, cfg, eventSession, &autoState{}, "index", errw); clause != "" {
+			fmt.Fprintln(out, clause)
 		}
 	}
 	if doSummarize {

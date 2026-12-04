@@ -41,8 +41,8 @@ var commands map[string]command
 
 func init() {
 	commands = map[string]command{
-		"index":     {cmdIndex, "index [PATH] [--embed] [--summarize] [--force] [--no-edges] [--quiet]   |   index --hook [--stdin-hook] [--event session|edit] [--status] [PATH]   (automatic run, see index.auto)"},
-		"sweep":     {cmdSweep, "sweep [--embed] [--summarize] [--force] [--no-edges] [--quiet]"},
+		"index":     {cmdIndex, "index [PATH] [--embed | --no-embed] [--summarize] [--force] [--no-edges] [--quiet]   |   index --hook [--stdin-hook] [--event session|edit] [--status] [PATH]   (automatic run, see index.auto)   (embeds by itself only with the built-in local embedder, while Ollama answers: --no-embed skips it, --embed also embeds with a configured embedder)"},
+		"sweep":     {cmdSweep, "sweep [--embed | --no-embed] [--summarize] [--force] [--no-edges] [--quiet]"},
 		"summarize": {cmdSummarize, "summarize [TARGET] [--kind function|chunk|all] [--limit N] [--force] [--dry-run] [--quiet]   (TARGET: a file, a directory or a SYMBOL; calls the configured model)"},
 		"chunks":    {cmdChunks, "chunks TARGET [--limit 20] [--json]   (TARGET: SYMBOL, a file path or path:line; the indexed chunks and their summaries)"},
 		"search":    {cmdSearch, "search QUERY [--mode auto|vector|fts|hybrid] [--kind KIND] [--lang LANG] [--path TEXT|GLOB|re:REGEX] [--k 10] [--json]"},

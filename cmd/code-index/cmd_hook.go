@@ -355,7 +355,7 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status, probe bool
 	// summarizing (only when config.json says so) come after the index, so a
 	// first index of a big repo has its symbols and full text before any vector.
 	// The daily caps, per-run caps and locks of the manual commands apply unchanged.
-	if clause, cut := autoEmbed(ctx, store1, cfg, event, &st, errw); clause != "" {
+	if clause, cut := autoEmbed(ctx, store1, cfg, event, &st, "index --hook", errw); clause != "" {
 		summary += "; " + clause
 		if cut && outcome == "ok" {
 			outcome = "deadline"
