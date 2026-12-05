@@ -99,6 +99,11 @@ func DrainAll(ctx context.Context, st *store.Store, c provider.Embedder, o Opts)
 	}
 	defer l.Release()
 
+	// before anything is reset or counted; a server that cannot be asked fails
+	// at the first request instead
+	if err := provider.Verify(ctx, c); errors.Is(err, provider.ErrRemoteModel) {
+		return res, err
+	}
 	if c.Dims() == 0 { // unknown size: detect it with one probe request
 		if _, err := c.Embed(ctx, []string{"dimension probe"}, ""); err != nil {
 			return res, err

@@ -91,6 +91,9 @@ func summarizerLine(c provider.SummarizeConfig) string {
 	if provider.Hosted(c.Provider, c.BaseURL) {
 		kind = "hosted"
 	}
+	if provider.CheckModelName(c.Provider, c.BaseURL, c.Model) != nil {
+		kind = "hosted cloud model, refused"
+	}
 	return fmt.Sprintf("%s %s at %s (%s)", c.Provider, c.Model, where, kind)
 }
 
@@ -142,6 +145,10 @@ func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.
 			fmt.Fprintf(out, "; no daily cap (%s)", capSrc)
 		}
 		fmt.Fprintln(out)
+		if err := provider.CheckModelName(sc.Provider, sc.BaseURL, sc.Model); err != nil {
+			fmt.Fprintf(out, "a run would send nothing: %v\n", err)
+			return 0, false
+		}
 		fmt.Fprintf(out, "a run would send %d item(s)", pending)
 		if limit > 0 && pending > limit {
 			fmt.Fprintf(out, " (the first %d)", limit)

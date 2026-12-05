@@ -25,11 +25,14 @@ const (
 	ProbeNoServer  = "no-server"
 	ProbeNoModel   = "no-model"
 	ProbeUndecided = "unknown"
+	// ProbeRemote: the model would run off this machine; it is never used.
+	ProbeRemote = "remote-model"
 )
 
 // ProbeOllama asks the Ollama server at base for its model list (GET /api/tags,
 // ProbeTimeout) and says whether model is there: ProbeOK, ProbeNoModel when the
-// server answers without it, ProbeNoServer for anything else (refused, timeout,
+// server answers without it, ProbeRemote when it would run off this machine,
+// ProbeNoServer for anything else (refused, timeout,
 // bad answer). The error says why.
 func ProbeOllama(ctx context.Context, base, model string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
@@ -38,6 +41,8 @@ func ProbeOllama(ctx context.Context, base, model string) (string, error) {
 	switch {
 	case err == nil:
 		return ProbeOK, nil
+	case errors.Is(err, ErrRemoteModel):
+		return ProbeRemote, err
 	case errors.Is(err, ErrModelMissing):
 		return ProbeNoModel, err
 	}

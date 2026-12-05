@@ -166,7 +166,16 @@ func TestErrorClassification(t *testing.T) {
 	}
 	ctx := context.Background()
 	for code, want := range cases {
-		s := server(t, code, `{"error":"x"}`, nil)
+		// the model list answers; the status is the one of the request that carries the input
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/tags" {
+				fmt.Fprint(w, `{"models":[]}`)
+				return
+			}
+			w.WriteHeader(code)
+			fmt.Fprint(w, `{"error":"x"}`)
+		}))
+		t.Cleanup(s.Close)
 		sums := map[string]func() Summarizer{
 			Ollama: func() Summarizer { x, _ := NewSummarizer(SummarizeConfig{Provider: Ollama, BaseURL: s.URL}); return x },
 			OpenAI: func() Summarizer {
@@ -377,7 +386,8 @@ func TestOpenAIHealthRestrictedKeyFallsBackToProbe(t *testing.T) {
 	if err := openaiEmb(t, s.URL, EmbedConfig{Model: "m"}).Health(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 2 || paths[1] != "/v1/embeddings" {
+	// first the model list that would name a remote model: this server is local
+	if len(paths) != 3 || paths[0] != "/api/tags" || paths[2] != "/v1/embeddings" {
 		t.Fatalf("%v", paths)
 	}
 	// 401 stays a failure

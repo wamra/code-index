@@ -12,7 +12,8 @@ index instead of grepping and reading whole files: faster answers, far fewer tok
 - **Zero setup.** The index builds and refreshes itself in the background. It works without a model and uses a local Ollama with `embeddinggemma`
   for search by meaning when one is running. Glob and regex file patterns scope what is indexed and searched.
 - **Private.** One SQLite file in the repo's `.index/`, ignored by git. Nothing leaves your machine
-  unless you configure a hosted embedder.
+  unless you configure a hosted embedder or summarizer. Ollama cloud models, which a local Ollama
+  forwards to a hosted service (tag `cloud` or `-cloud`, or reported as remote), are refused.
 - **Any language.** Language servers or your own extractors. macOS, Linux and Windows, Intel and Arm,
   with the binaries bundled.
 

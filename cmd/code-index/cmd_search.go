@@ -49,6 +49,11 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 		return fail(errw, "search: %v", err)
 	}
 	emb, err := newSearchEmbedder(cfg, st)
+	if errors.Is(err, provider.ErrRemoteModel) && *mode != search.ModeVector {
+		// a refused model gets no query: search the text that is here
+		fmt.Fprintf(errw, "search: warning: %v; using full-text search\n", err)
+		emb, err = nil, nil
+	}
 	if err != nil {
 		return fail(errw, "search: %v", err)
 	}

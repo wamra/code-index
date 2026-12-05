@@ -70,8 +70,9 @@ func (s Stats) Total() int {
 // It stops on the Limit, on the daily cap (*ErrDailyCap), when the provider is
 // down or rejects the credentials (the error wraps provider.ErrDown or
 // provider.ErrAuth), after BreakerThreshold identical item failures in a row or
-// TimeoutLimit timeouts in a row, and when ctx ends. What was written before
-// stays.
+// TimeoutLimit timeouts in a row, when the model would run off this machine
+// (provider.ErrRemoteModel, before anything is sent or counted), and when ctx
+// ends. What was written before stays.
 func Run(ctx context.Context, st *store.Store, c provider.Summarizer, o Opts) (Stats, error) {
 	stats := Stats{Done: map[string]int{}}
 	l, err := filelock.Try(filepath.Join(filepath.Dir(st.Path()), "summarize.lock"))
@@ -82,6 +83,10 @@ func Run(ctx context.Context, st *store.Store, c provider.Summarizer, o Opts) (S
 		return stats, err
 	}
 	defer l.Release()
+	// a server that cannot be asked fails at the first request instead
+	if err := provider.Verify(ctx, c); errors.Is(err, provider.ErrRemoteModel) {
+		return stats, err
+	}
 
 	db := st.DB()
 	if _, err := store.BackfillSummaryKeys(ctx, db); err != nil {

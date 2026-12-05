@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -476,6 +477,10 @@ func summarizerCheck(ctx context.Context, cfg config.Config, add func(level, nam
 	hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	herr := s.Health(hctx)
 	cancel()
+	if errors.Is(herr, provider.ErrRemoteModel) {
+		add("FAIL", "summarizer", "%s %s: %v", sc.Provider, sc.Model, herr)
+		return
+	}
 	if herr != nil {
 		add("WARN", "summarizer", "%s %s: %v", sc.Provider, sc.Model, herr)
 		return

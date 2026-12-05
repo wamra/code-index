@@ -243,8 +243,10 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 	return hits, route, err
 }
 
+// isDown reports whether err leaves search without an embedder: the full-text
+// legs still answer.
 func isDown(err error) bool {
-	return errors.Is(err, provider.ErrDown) || errors.Is(err, context.DeadlineExceeded)
+	return errors.Is(err, provider.ErrDown) || errors.Is(err, provider.ErrRemoteModel) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // EmbedTimeoutError means the query embedding did not arrive within
@@ -263,6 +265,9 @@ func embedWarning(err error, what string) string {
 	var te *EmbedTimeoutError
 	if errors.As(err, &te) {
 		return fmt.Sprintf("%s, %s", te, what)
+	}
+	if errors.Is(err, provider.ErrRemoteModel) {
+		return fmt.Sprintf("%v; %s", err, what)
 	}
 	return fmt.Sprintf("embedder unreachable, %s: %v", what, err)
 }

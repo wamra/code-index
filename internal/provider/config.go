@@ -87,7 +87,8 @@ var SummaryKindNames = []string{"function", "chunk"}
 
 // Hosted reports whether a provider sends data off the machine: anthropic and
 // bedrock always, openai unless base_url points at this machine or a private
-// network (LM Studio, vLLM). Ollama is local.
+// network (LM Studio, vLLM). Ollama is local; its hosted models are refused
+// (see CheckModelName).
 func Hosted(providerName, baseURL string) bool {
 	switch providerName {
 	case Anthropic, Bedrock:
@@ -280,6 +281,9 @@ func NewEmbedder(c EmbedConfig) (Embedder, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
+	if err := CheckModelName(c.Provider, c.BaseURL, c.Model); err != nil {
+		return nil, err
+	}
 	switch c.Provider {
 	case OpenAI:
 		return newOpenAIEmbedder(c), nil
@@ -293,6 +297,9 @@ func NewEmbedder(c EmbedConfig) (Embedder, error) {
 func NewSummarizer(c SummarizeConfig) (Summarizer, error) {
 	c = c.Resolved()
 	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	if err := CheckModelName(c.Provider, c.BaseURL, c.Model); err != nil {
 		return nil, err
 	}
 	switch c.Provider {

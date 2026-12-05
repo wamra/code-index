@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -61,6 +62,8 @@ func semanticOffText(cfg config.Config, p embedProbe) string {
 		return fmt.Sprintf("semantic search is off: no Ollama answers at %s. Start Ollama and run `ollama pull %s`; the next index run then adds the vectors. Search uses names and full text meanwhile", cfg.Embed.BaseURL, cfg.Embed.Model)
 	case provider.ProbeNoModel:
 		return fmt.Sprintf("semantic search is off: Ollama at %s does not have the model %s. Run `ollama pull %s`; the next index run then adds the vectors. Search uses names and full text meanwhile", cfg.Embed.BaseURL, cfg.Embed.Model, cfg.Embed.Model)
+	case provider.ProbeRemote:
+		return fmt.Sprintf("semantic search is off: %v (Ollama at %s). Search uses names and full text meanwhile", p.Err, cfg.Embed.BaseURL)
 	}
 	return ""
 }
@@ -136,6 +139,9 @@ func embedderCheck(ctx context.Context, cfg config.Config, st *store.Store, add 
 	case err != nil:
 		add("FAIL", "embedder", "%v", err)
 		return nil
+	case emb == nil && probe.State == provider.ProbeRemote:
+		add("WARN", "embedder", "%s", embedderOffText(cfg, probe))
+		return nil
 	case emb == nil:
 		add("ok", "embedder", "%s", embedderOffText(cfg, probe))
 		return nil
@@ -146,7 +152,9 @@ func embedderCheck(ctx context.Context, cfg config.Config, st *store.Store, add 
 	hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	herr := emb.Health(hctx)
 	cancel()
-	if herr != nil {
+	if errors.Is(herr, provider.ErrRemoteModel) {
+		add("FAIL", "embedder", "%s %s: %v", cfg.Embed.Provider, cfg.Embed.Model, herr)
+	} else if herr != nil {
 		add("WARN", "embedder", "%s %s: %v", cfg.Embed.Provider, cfg.Embed.Model, herr)
 	} else {
 		add("ok", "embedder", "%s %s reachable (api key: %s)", cfg.Embed.Provider, cfg.Embed.Model, provider.KeyState(cfg.Embed.APIKeyEnv))
@@ -174,6 +182,8 @@ func semanticStatus(ctx context.Context, st *store.Store, root string) string {
 	switch {
 	case !cfg.EmbedEnabled():
 		return "off (embed.enabled is false or CODE_INDEX_EMBED is off): names and full text only"
+	case errors.Is(err, provider.ErrRemoteModel):
+		return "off: " + err.Error()
 	case err != nil:
 		return ""
 	case emb == nil:
