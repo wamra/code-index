@@ -7,14 +7,19 @@ import (
 	"strconv"
 )
 
-// CreateChunkVecSQL returns the statement that creates chunk_vec with dims.
-// kind and lang are metadata columns so filters run inside the KNN.
+// CreateChunkVecSQL returns the statement that creates chunk_vec with dims: a
+// plain table of little-endian float32 vectors keyed by chunks.id (the rowid,
+// so `rowid` keeps working in the statements that wrote the vec0 table of
+// v3.1.1), with the metadata columns kind and lang the vector search filters
+// on. Ranking is done in Go (Nearest), so the table needs no extension module.
+// The CHECK keeps every vector at the index's size, as the vec0 table did.
 func CreateChunkVecSQL(dims int) string {
-	return fmt.Sprintf(`CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vec USING vec0(
-  embedding float[%d],
-  kind text,
-  lang text
-)`, dims)
+	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS chunk_vec(
+  id INTEGER PRIMARY KEY,
+  embedding BLOB NOT NULL CHECK(length(embedding) = %d),
+  kind TEXT,
+  lang TEXT
+)`, dims*4)
 }
 
 // VecDims returns meta.vec_dims (0 when chunk_vec was never created).
@@ -48,7 +53,7 @@ func (s *Store) EnsureVec(ctx context.Context, dims int) error {
 	}
 	defer tx.Rollback()
 	if stored != 0 {
-		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS chunk_vec`); err != nil {
+		if err := DropVec(ctx, tx, ChunkVecTable); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM vec_stash`); err != nil {
@@ -105,8 +110,8 @@ func FTSCommand(ctx context.Context, db *sql.DB, table, cmd string) error {
 	return nil
 }
 
-// MetaText fits s into a vec0 text metadata column (at most 12 bytes), so
-// inserts and filters agree.
+// MetaText fits s into the 12 bytes a vec0 text metadata column kept, so
+// inserts and filters agree with the rows v3.1.1 wrote.
 func MetaText(s string) string {
 	if len(s) > 12 {
 		return s[:12]

@@ -70,10 +70,11 @@ func chunkHashes(t *testing.T, st *store.Store) map[string]string {
 // topHit returns the owner of the chunk whose vector is nearest to q.
 func topHit(t *testing.T, st *store.Store, q string) string {
 	t.Helper()
-	var id int64
-	if err := st.DB().QueryRow(`SELECT rowid FROM chunk_vec WHERE embedding MATCH ? AND k = 1`, embed.VecBytes(embedtest.Vector(q, vecDims))).Scan(&id); err != nil {
-		t.Fatal(err)
+	near, err := store.Nearest(context.Background(), st.DB(), store.ChunkVecTable, embedtest.Vector(q, vecDims), 1, store.VecFilter{})
+	if err != nil || len(near) != 1 {
+		t.Fatalf("nearest: %v %v", near, err)
 	}
+	id := near[0].ID
 	var owner string
 	if err := st.DB().QueryRow(`SELECT COALESCE(s.qualified_name, 'file:' || f.path)
 		FROM chunks c JOIN files f ON f.id = c.file_id LEFT JOIN symbols s ON c.target_kind='symbol' AND s.id = c.target_id WHERE c.id=?`, id).Scan(&owner); err != nil {

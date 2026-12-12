@@ -61,23 +61,14 @@ func TestVecRoundTripAndMetadataFilter(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows, err := st.DB().Query(`SELECT rowid FROM chunk_vec WHERE embedding MATCH ? AND k = 2 ORDER BY distance`, vecBytes(embedtest.Vector("alpha widget", 64)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var first int64
-	rows.Next()
-	rows.Scan(&first)
-	rows.Close()
-	if first != 1 {
-		t.Errorf("nearest = %d, want 1", first)
+	near, err := Nearest(ctx, st.DB(), ChunkVecTable, embedtest.Vector("alpha widget", 64), 2, VecFilter{})
+	if err != nil || len(near) != 2 || near[0].ID != 1 || near[0].Distance != 0 {
+		t.Errorf("nearest = %+v err=%v, want 1 first at distance 0", near, err)
 	}
 	// metadata filter, including a kind longer than 12 bytes (MetaText trims it)
-	var id int64
-	err = st.DB().QueryRow(`SELECT rowid FROM chunk_vec WHERE embedding MATCH ? AND k = 5 AND kind = ?`,
-		vecBytes(embedtest.Vector("beta", 64)), MetaText("typeparameter")).Scan(&id)
-	if err != nil || id != 2 {
-		t.Errorf("filtered rowid = %d err=%v, want 2", id, err)
+	near, err = Nearest(ctx, st.DB(), ChunkVecTable, embedtest.Vector("beta", 64), 5, VecFilter{Kind: MetaText("typeparameter")})
+	if err != nil || len(near) != 1 || near[0].ID != 2 {
+		t.Errorf("filtered = %+v err=%v, want only 2", near, err)
 	}
 }
 

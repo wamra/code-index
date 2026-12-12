@@ -18,7 +18,7 @@ func TestOpenAddsEdgesReasonToOldDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite3", dsn(path, url.Values{}))
+	db, err := openDB(path, url.Values{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestOpenMigratesSummariesOfOldDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite3", dsn(path, url.Values{}))
+	db, err := openDB(path, url.Values{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestOpenAddsSummaryVectorsWithoutInvalidatingChunks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite3", dsn(path, url.Values{}))
+	db, err := openDB(path, url.Values{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestOpenAddsEdgeProvenanceToOldDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite3", dsn(path, url.Values{}))
+	db, err := openDB(path, url.Values{})
 	if err != nil {
 		t.Fatal(err)
 	}

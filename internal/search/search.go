@@ -590,40 +590,27 @@ func vectorLegs(ctx context.Context, db *sql.DB, e provider.Embedder, q string, 
 	return legs, nil
 }
 
-// chunkVecLeg runs a KNN over chunk_vec; kind and lang filters run inside the
-// KNN through the metadata columns, the path filter afterwards.
+// chunkVecLeg ranks chunk_vec exactly by L2 distance (store.Nearest); the kind
+// and lang filters select the vectors compared, the path filter runs afterwards.
 func chunkVecLeg(ctx context.Context, db *sql.DB, v []float32, n int, o Opts) ([]cand, error) {
 	knn := knnCandidates(o.Tuning, n, o.Path != "")
 	if o.goPath != nil {
 		knn = max(knn, widen(o.Tuning, n, o))
 	}
-	sqlText := `SELECT rowid, distance FROM chunk_vec WHERE embedding MATCH ? AND k = ?`
-	args := []any{embed.VecBytes(v), knn}
+	f := store.VecFilter{}
 	if o.Kind != "" {
-		sqlText += ` AND kind = ?`
-		args = append(args, store.MetaText(strings.ToLower(o.Kind)))
+		f.Kind = store.MetaText(strings.ToLower(o.Kind))
 	}
 	if o.Lang != "" {
-		sqlText += ` AND lang = ?`
-		args = append(args, store.MetaText(o.Lang))
+		f.Lang = store.MetaText(o.Lang)
 	}
-	rows, err := db.QueryContext(ctx, sqlText, args...)
+	near, err := store.Nearest(ctx, db, store.ChunkVecTable, v, knn, f)
 	if err != nil {
 		return nil, fmt.Errorf("vector search: %w", err)
 	}
-	defer rows.Close()
-	var chunks []cand
-	for rows.Next() {
-		var c cand
-		var d float64
-		if err := rows.Scan(&c.id, &d); err != nil {
-			return nil, err
-		}
-		c.score = 1 - d
-		chunks = append(chunks, c)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	chunks := make([]cand, len(near))
+	for i, n := range near {
+		chunks[i] = cand{id: n.ID, score: 1 - n.Distance}
 	}
 	if o.goPath != nil {
 		// the KNN knows no paths: filter its candidates here and cut back to n
@@ -652,10 +639,21 @@ func summaryVecLeg(ctx context.Context, db *sql.DB, v []float32, fp string, n in
 	if o.goPath != nil {
 		knn = max(knn, widen(o.Tuning, n, o))
 	}
-	args := []any{embed.VecBytes(v), knn, fp}
+	near, err := store.Nearest(ctx, db, store.SummaryVecTable, v, knn, store.VecFilter{})
+	if err != nil || len(near) == 0 {
+		return nil
+	}
+	// the neighbours join the rest as a table of (rowid, distance)
+	vals := make([]string, len(near))
+	args := make([]any, 0, 2*len(near)+1)
+	for i, nb := range near {
+		vals[i] = "(?, ?)"
+		args = append(args, nb.ID, nb.Distance)
+	}
+	args = append(args, fp)
 	where := filters(o, "COALESCE(s.kind, c.target_kind)", &args)
 	args = append(args, widen(o.Tuning, n, o))
-	rows, err := db.QueryContext(ctx, `WITH knn AS (SELECT rowid, distance FROM summary_vec WHERE embedding MATCH ? AND k = ?)
+	rows, err := db.QueryContext(ctx, `WITH knn(rowid, distance) AS (VALUES `+strings.Join(vals, ", ")+`)
 SELECT c.id, knn.distance, f.path
 FROM knn JOIN summary_embeds e ON e.summary_id = knn.rowid AND e.embed_fingerprint = ? AND e.embedded_at <> 'failed'
 JOIN summaries m ON m.id = e.summary_id AND m.status = 'ok'

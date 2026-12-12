@@ -6,17 +6,20 @@ import (
 	"fmt"
 )
 
-// CreateSummaryVecSQL returns the statement that creates summary_vec with dims.
-// Its rowid is summaries.id.
+// CreateSummaryVecSQL returns the statement that creates summary_vec with dims:
+// a plain table like chunk_vec without metadata columns. Its rowid (id) is
+// summaries.id.
 func CreateSummaryVecSQL(dims int) string {
-	return fmt.Sprintf(`CREATE VIRTUAL TABLE IF NOT EXISTS summary_vec USING vec0(
-  embedding float[%d]
-)`, dims)
+	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS summary_vec(
+  id INTEGER PRIMARY KEY,
+  embedding BLOB NOT NULL CHECK(length(embedding) = %d)
+)`, dims*4)
 }
 
 // execer is the part of *sql.DB and *sql.Tx the helpers below use.
 type execer interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	Execer
+	Querier
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
@@ -35,11 +38,11 @@ func HasTable(ctx context.Context, x interface {
 // the table summary_vec is dropped when drop is set (another vector size).
 func dropSummaryVectors(ctx context.Context, x execer, drop bool) error {
 	if HasTable(ctx, x, "summary_vec") {
-		q := `DELETE FROM summary_vec`
 		if drop {
-			q = `DROP TABLE summary_vec`
-		}
-		if _, err := x.ExecContext(ctx, q); err != nil {
+			if err := DropVec(ctx, x, SummaryVecTable); err != nil {
+				return err
+			}
+		} else if _, err := x.ExecContext(ctx, `DELETE FROM summary_vec`); err != nil {
 			return err
 		}
 	}

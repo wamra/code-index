@@ -1,5 +1,5 @@
 // Package store owns the SQLite index: connection setup, schema and the
-// sqlite-vec table.
+// vector tables.
 package store
 
 import (
@@ -13,52 +13,37 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 
-	_ "github.com/asg017/sqlite-vec-go-bindings/ncruces"
 	"github.com/ncruces/go-sqlite3"
-	_ "github.com/ncruces/go-sqlite3/driver"
-	"github.com/tetratelabs/wazero"
-	"github.com/tetratelabs/wazero/api"
-	"github.com/tetratelabs/wazero/experimental"
+	"github.com/ncruces/go-sqlite3/driver"
+	"github.com/ncruces/go-sqlite3/ext/fts5"
 )
 
 // SchemaVersion is meta.schema_version.
 const SchemaVersion = 1
 
-// The sqlite-vec wasm build uses atomics, which wazero gates behind the
-// threads feature flag. Must be set before the first connection is opened.
-func init() { sqlite3.RuntimeConfig = baseConfig() }
-
-func baseConfig() wazero.RuntimeConfig {
-	return wazero.NewRuntimeConfig().
-		WithCoreFeatures(api.CoreFeaturesV2 | experimental.CoreFeaturesThreads)
+// openDB opens a database/sql handle on the "file:" URI of path with the query
+// q. FTS5 is not built into the driver's SQLite, so every connection registers
+// it, and the vec0 stub of vec_legacy.go. A handle that can write begins its
+// transactions IMMEDIATE: a read-then-write transaction that began DEFERRED
+// fails with SQLITE_BUSY_SNAPSHOT (which busy_timeout does not retry) when
+// another process commits between its read and its write. Read-only
+// transactions (sql.TxOptions{ReadOnly: true}) and mode=ro handles stay
+// deferred, so readers never take the write lock.
+func openDB(path string, q url.Values) (*sql.DB, error) {
+	if q.Get("mode") == "ro" {
+		q.Set("_txlock", "deferred")
+	} else {
+		q.Set("_txlock", "immediate")
+	}
+	return driver.Open(dsn(path, q), initConn)
 }
 
-var cacheOnce sync.Once
-
-// setupCompilationCache points the wazero runtime at an on-disk compilation
-// cache in the user cache dir (<cache>/code-index/wazero), never inside a repo,
-// so the sqlite wasm is compiled once, not on every process start. Failures
-// are non-fatal.
-func setupCompilationCache() {
-	cacheOnce.Do(func() {
-		base, err := os.UserCacheDir()
-		if err != nil {
-			return
-		}
-		dir := filepath.Join(base, "code-index", "wazero")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			fmt.Fprintf(os.Stderr, "code-index: compilation cache disabled: %v\n", err)
-			return
-		}
-		cache, err := wazero.NewCompilationCacheWithDir(dir)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "code-index: compilation cache disabled: %v\n", err)
-			return
-		}
-		sqlite3.RuntimeConfig = baseConfig().WithCompilationCache(cache)
-	})
+func initConn(c *sqlite3.Conn) error {
+	if err := fts5.Register(c); err != nil {
+		return err
+	}
+	return registerVec0Stub(c)
 }
 
 //go:embed schema.sql
@@ -74,10 +59,12 @@ type Store struct {
 // JournalMode is the journal mode every writable connection asks for: WAL on
 // every platform.
 //
-// Windows used a rollback journal while the pinned SQLite driver had three
-// WAL defects there. go.mod now replaces the driver with a fork
-// of the same version that fixes them (github.com/wamra/go-sqlite3, branch
-// wamra/v0.21.3-windows-wal).
+// Windows used a rollback journal while the pinned SQLite driver had WAL
+// defects there, then a fork of v0.21.3 fixed them (WAL-index regions mapped
+// at aligned, per-region offsets; no timed file locks, which could be granted
+// after timing out and never released). Driver v0.38.2 has upstream versions
+// of both (aligned per-region mapping, a timed lock that is cancelled and then
+// waited for), so no fork is needed.
 var JournalMode = journalMode(runtime.GOOS)
 
 func journalMode(goos string) string {
@@ -94,13 +81,12 @@ func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	setupCompilationCache()
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(30000)")
 	q.Add("_pragma", "journal_mode("+JournalMode+")")
 	q.Add("_pragma", "synchronous(NORMAL)")
 	q.Add("_pragma", "foreign_keys(1)")
-	db, err := sql.Open("sqlite3", dsn(path, q))
+	db, err := openDB(path, q)
 	if err != nil {
 		return nil, err
 	}
@@ -111,6 +97,10 @@ func Open(path string) (*Store, error) {
 	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	if err := convertLegacyVec(db, path); err != nil {
+		db.Close()
+		return nil, err
 	}
 	if _, err := db.Exec(`INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)`, strconv.Itoa(SchemaVersion)); err != nil {
 		db.Close()
@@ -234,11 +224,10 @@ func (s *Store) SetMeta(ctx context.Context, key, value string) error {
 // or a checkpoint that is busy because another process has the database open,
 // is an error.
 func CheckpointForMove(path string) (root string, err error) {
-	setupCompilationCache()
 	q := url.Values{}
 	q.Add("mode", "rw")
 	q.Add("_pragma", "busy_timeout(3000)")
-	db, err := sql.Open("sqlite3", dsn(path, q))
+	db, err := openDB(path, q)
 	if err != nil {
 		return "", err
 	}
@@ -271,7 +260,6 @@ func OpenReadOnly(path string) (*Store, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	setupCompilationCache()
 	mode, err := readOnlyMode(path)
 	if err != nil {
 		return nil, err
@@ -283,7 +271,7 @@ func OpenReadOnly(path string) (*Store, error) {
 	}
 	q.Add("_pragma", "busy_timeout(2000)")
 	q.Add("_pragma", "query_only(1)")
-	db, err := sql.Open("sqlite3", dsn(path, q))
+	db, err := openDB(path, q)
 	if err != nil {
 		return nil, err
 	}
