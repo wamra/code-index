@@ -6,13 +6,16 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"errors"
 	"fmt"
+	"math/rand"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ncruces/go-sqlite3"
 	"github.com/ncruces/go-sqlite3/driver"
@@ -76,8 +79,29 @@ func dsn(path string, q url.Values) string {
 	return "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + q.Encode()
 }
 
+// openRetry is how long Open keeps retrying when another process holds the
+// database in a way busy_timeout cannot wait out (a var so tests can shorten it).
+var openRetry = 30 * time.Second
+
 // Open opens (creating if needed) the index at path and applies the schema.
+//
+// Processes opening a new index at once (a hook and a manual run on a fresh
+// repo) race on the first writes: switching a new file to WAL while another
+// connection does the same, or adding a column another process just added. An
+// open that fails with SQLITE_BUSY, which the busy handler does not retry when
+// waiting would deadlock, starts over, for up to openRetry.
 func Open(path string) (*Store, error) {
+	deadline := time.Now().Add(openRetry)
+	for {
+		st, err := openOnce(path)
+		if err == nil || !errors.Is(err, sqlite3.BUSY) || time.Now().After(deadline) {
+			return st, err
+		}
+		time.Sleep(time.Duration(10+rand.Intn(40)) * time.Millisecond)
+	}
+}
+
+func openOnce(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}

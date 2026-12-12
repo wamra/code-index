@@ -33,6 +33,9 @@ func TestMain(m *testing.M) {
 		return
 	}
 	if os.Getenv("CODE_INDEX_TEST_CLI") == "1" { // the test binary as the CLI
+		for _, f := range stressChildSetup {
+			f()
+		}
 		main()
 		return
 	}
