@@ -139,9 +139,10 @@ func (r *stressRun) check(p *stressProc) {
 
 // expectedBusy: a run that finds another run holding its lock says so and fails; a
 // vacuum cannot checkpoint under readers; a vector search has nothing to search
-// while a forced run has every chunk pending.
+// while a forced run has every chunk pending; a read of a repository whose first
+// index run has not created the file yet says there is no index.
 func expectedBusy(out string) bool {
-	for _, s := range []string{"another", "in progress", "holds the lock", "locked by", "checkpoint failed (busy", "no embeddings stored yet"} {
+	for _, s := range []string{"another", "in progress", "holds the lock", "locked by", "checkpoint failed (busy", "no embeddings stored yet", "no index for"} {
 		if strings.Contains(out, s) {
 			return true
 		}
