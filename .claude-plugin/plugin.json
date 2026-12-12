@@ -1,0 +1,41 @@
+{
+  "name": "code-index",
+  "description": "Search and read a repo's code index: eleven model tools (search, show, chunks, summarize, callers, callees, impact, map, path, status, reindex), automatic first index and refresh at session start and after edits, a /code command, the code-search skill and the code-navigator agent. The code-index binaries for macOS, Linux and Windows are bundled.",
+  "userConfig": {
+    "binary": {
+      "type": "string",
+      "title": "code-index binary",
+      "description": "Command or absolute path of the code-index executable.",
+      "default": "code-index"
+    },
+    "auto_index": {
+      "type": "boolean",
+      "title": "Refresh the index automatically",
+      "description": "Run `code-index index --hook` in the background at session start and after file edits; it also builds the first index of a git repo that has none (index.auto_create). Those runs also embed new and changed chunks when a local Ollama with the embeddinggemma model answers (silently skipped otherwise; embed.enabled false turns it off). The binary decides from config.json (index.auto, index.auto_debounce_ms, index.auto_embed, ...) whether to do anything.",
+      "default": true
+    },
+    "guidance": {
+      "type": "boolean",
+      "title": "Tell the model about the index",
+      "description": "Add one short paragraph to the system prompt, in a repo that has a code index or will get one automatically, saying which tools to use for where-is-X, who-calls-X and what-breaks questions. Turn off to keep the system prompt unchanged.",
+      "default": true
+    },
+    "nudge": {
+      "type": "boolean",
+      "title": "Hint when Grep, Glob or a Bash search is used for a lookup",
+      "description": "In a repo that has a code index, when the model calls Grep or Glob, or runs grep, rg, ag, ack, git grep or find -name in Bash, with one identifier as the pattern, the call runs unchanged and one short line after its result names the index tool that answers it better. Never blocks or rewrites the call; not shown for subagents; at most nudge_cap times per session. Turn off for no hints.",
+      "default": true
+    },
+    "nudge_cap": {
+      "type": "number",
+      "title": "Most hints per session",
+      "description": "How many Grep/Glob/Bash search hints one session gets before they stop (0 gives none). Only used when nudge is on.",
+      "default": 3
+    }
+  },
+  "license": "MIT",
+  "author": {
+    "name": "wamra"
+  },
+  "version": "4.0.0"
+}

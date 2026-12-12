@@ -1,0 +1,53 @@
+# code-index
+
+A code index for Claude Code. Claude looks up symbols, callers and the impact of a change in a local
+index instead of grepping and reading whole files: faster answers, far fewer tokens.
+
+## Highlights
+
+- **Fewer tokens.** About 13× fewer bytes than grep plus file reads on the 31-question benchmark in
+  `bench/`. For vague, concept-style questions grep still wins, and Claude falls back to it.
+- **Exact answers.** Callers, callees, the impact of a diff, call paths and a one-screen map of the
+  architecture (`/code map`, `/code diff`). Every call edge is labelled `exact`, `inferred` or `unknown`.
+- **Zero setup.** The index builds and refreshes itself in the background. It works without a model and uses a local Ollama with `embeddinggemma`
+  for search by meaning when one is running. Glob and regex file patterns scope what is indexed and searched.
+- **Private.** One SQLite file in the repo's `.index/`, ignored by git. Nothing leaves your machine
+  unless you configure a hosted embedder or summarizer. Ollama cloud models, which a local Ollama
+  forwards to a hosted service (tag `cloud` or `-cloud`, or reported as remote), are refused.
+- **Any language.** Language servers or your own extractors. macOS, Linux and Windows, Intel and Arm,
+  with the binaries bundled.
+
+## Install
+
+Requires Claude Code v2.1.287 or later (the plugin is a hooks module).
+
+```
+claude plugin marketplace add wamra/wammy-plugins
+claude plugin install code-index@wammy-plugins
+```
+
+Restart Claude Code and open a git repo. If you installed `code-index-search` earlier,
+uninstall it and install `code-index`.
+
+```
+claude plugin marketplace update wammy-plugins && claude plugin update code-index@wammy-plugins
+claude plugin disable code-index@wammy-plugins
+claude plugin uninstall code-index@wammy-plugins
+```
+
+Settings are optional: `claude plugin configure code-index@wammy-plugins`. Updating or
+uninstalling never touches your indexes.
+
+## Upgrading an index from v3.1.1 or earlier
+
+Vectors used to live in sqlite-vec (`vec0`) tables. They are plain tables now, and the first run that
+writes to an older index (any `index`, `sweep` or automatic run, or a `search`) converts them once, in one
+transaction, copying every stored vector (nothing is embedded again) and checking the copy before it
+drops the old tables. A search only reading another repo's index (peers) reads the old tables as they
+are. The converted index no longer works for vector search with v3.1.1 or earlier: those versions fail
+`search` in the default, `vector` and `hybrid` modes (`--mode fts` and indexing still work), so update
+every install that shares the index. During the conversion the disk needs about two and a half times the size of the vectors in free space (the copy sits in the write-ahead log and then in the file; 100,000 vectors of 768 dimensions, 340 MB, took 3 s and peaked 825 MB above the old size). The old pages stay in the file as free space, so it grows by about the size of the vectors and shrinks only after `code-index vacuum`. Another process opening the index meanwhile waits for the conversion. If the old tables are damaged and cannot be converted, writing commands say so and name the files to delete before `code-index index --embed`; `search --mode fts`, `show` and `stats` still read the index.
+
+## License
+
+MIT. See `LICENSE`.
