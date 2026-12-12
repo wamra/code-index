@@ -38,6 +38,16 @@ claude plugin uninstall code-index@wammy-plugins
 Settings are optional: `claude plugin configure code-index@wammy-plugins`. Updating or
 uninstalling never touches your indexes.
 
+## Upgrading an index from v3.1.1 or earlier
+
+Vectors used to live in sqlite-vec (`vec0`) tables. They are plain tables now, and the first run that
+writes to an older index (any `index`, `sweep` or automatic run, or a `search`) converts them once, in one
+transaction, copying every stored vector (nothing is embedded again) and checking the copy before it
+drops the old tables. A search only reading another repo's index (peers) reads the old tables as they
+are. The converted index no longer works for vector search with v3.1.1 or earlier: those versions fail
+`search` in the default, `vector` and `hybrid` modes (`--mode fts` and indexing still work), so update
+every install that shares the index. The database file shrinks only after `code-index vacuum`.
+
 ## License
 
 MIT. See `LICENSE`.

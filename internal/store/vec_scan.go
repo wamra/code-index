@@ -68,20 +68,22 @@ func ScanVectors(ctx context.Context, q Querier, table string, f VecFilter, fn f
 	case VecLegacy:
 		return scanLegacy(ctx, q, table, ddl, f, fn)
 	case VecTable:
-		return scanTable(ctx, q, table, f, fn)
+		return scanTable(ctx, q, table, table == ChunkVecTable, f, fn)
 	}
 	return nil
 }
 
-func scanTable(ctx context.Context, q Querier, table string, f VecFilter, fn func(*VecRow) error) error {
+// scanTable reads the plain table named table; meta says it has the kind and
+// lang columns (chunk_vec, or its copy during the conversion).
+func scanTable(ctx context.Context, q Querier, table string, meta bool, f VecFilter, fn func(*VecRow) error) error {
 	cols := `id, embedding`
-	if table == ChunkVecTable {
+	if meta {
 		cols += `, kind, lang`
 	}
 	query := `SELECT ` + cols + ` FROM ` + table
 	var args []any
 	sep := ` WHERE `
-	if table == ChunkVecTable {
+	if meta {
 		if f.Kind != "" {
 			query += sep + `kind = ?`
 			args, sep = append(args, f.Kind), ` AND `
@@ -96,7 +98,7 @@ func scanTable(ctx context.Context, q Querier, table string, f VecFilter, fn fun
 		var emb sql.RawBytes
 		var kind, lang sql.NullString
 		var err error
-		if table == ChunkVecTable {
+		if meta {
 			err = r.Scan(&row.ID, &emb, &kind, &lang)
 		} else {
 			err = r.Scan(&row.ID, &emb)
@@ -169,25 +171,16 @@ func closer(a, b Neighbor) bool {
 }
 
 // l2 is the Euclidean distance between the little-endian float32 vector b and
-// v (len(b) == 4*len(v)), summed in four float32 lanes like sqlite-vec.
+// v (len(b) == 4*len(v)). It sums in one float32 accumulator in index order,
+// the way sqlite-vec compiled for wasm did, so distances that vec0 reported
+// equal stay equal and ties keep their order.
 func l2(b []byte, v []float32) float64 {
-	var s0, s1, s2, s3 float32
-	i := 0
-	for ; i+3 < len(v); i += 4 {
-		x0 := math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:])) - v[i]
-		x1 := math.Float32frombits(binary.LittleEndian.Uint32(b[i*4+4:])) - v[i+1]
-		x2 := math.Float32frombits(binary.LittleEndian.Uint32(b[i*4+8:])) - v[i+2]
-		x3 := math.Float32frombits(binary.LittleEndian.Uint32(b[i*4+12:])) - v[i+3]
-		s0 += x0 * x0
-		s1 += x1 * x1
-		s2 += x2 * x2
-		s3 += x3 * x3
-	}
-	for ; i < len(v); i++ {
+	var s float32
+	for i := range v {
 		x := math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:])) - v[i]
-		s0 += x * x
+		s += x * x
 	}
-	return float64(float32(math.Sqrt(float64((s0 + s1) + (s2 + s3)))))
+	return float64(float32(math.Sqrt(float64(s))))
 }
 
 // nbrHeap is a max-heap: the root is the worst kept neighbour.

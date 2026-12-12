@@ -467,7 +467,7 @@ func convertOne(ctx context.Context, conn *sql.Conn, table, ddl string) (int, er
 		return 0, err
 	}
 	var dst vecDigest
-	if err := scanTable(ctx, conn, tmp, VecFilter{Meta: true}, func(r *VecRow) error { dst.add(r); return nil }); err != nil {
+	if err := scanTable(ctx, conn, tmp, table == ChunkVecTable, VecFilter{Meta: true}, func(r *VecRow) error { dst.add(r); return nil }); err != nil {
 		return 0, err
 	}
 	if src.n != live || dst != src {
