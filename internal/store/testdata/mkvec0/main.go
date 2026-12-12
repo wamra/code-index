@@ -64,6 +64,8 @@ func main() {
 		return
 	case "small":
 		small(ctx, st, db)
+	case "big":
+		big(ctx, st, db)
 	case "multi":
 		multi(ctx, st, db)
 	}
@@ -214,4 +216,42 @@ func knn(db *sql.DB, which string) {
 		run("lang=go", base+` AND lang = ?`, "go")
 	}
 	run("summaries", `SELECT rowid, distance FROM summary_vec WHERE embedding MATCH ? AND k = 10`)
+}
+
+// big fills chunk_vec with N (default 100000) vectors of 768 dimensions and
+// summary_vec with N/10, in transactions, for timing the conversion at scale
+// (not a committed fixture: it is 300 MB). N comes from the environment
+// variable BIG_N.
+func big(ctx context.Context, st *store.Store, db *sql.DB) {
+	const dims = 768
+	n := 100000
+	if s := os.Getenv("BIG_N"); s != "" {
+		fmt.Sscan(s, &n)
+	}
+	must(st.EnsureVec(ctx, dims))
+	r := rand.New(rand.NewSource(5))
+	mk := func() []float32 {
+		v := make([]float32, dims)
+		for i := range v {
+			v[i] = float32(r.NormFloat64())
+		}
+		return v
+	}
+	fill := func(table string, count int, meta bool) {
+		for start := 1; start <= count; start += 5000 {
+			tx, err := db.Begin()
+			must(err)
+			for i := start; i < start+5000 && i <= count; i++ {
+				if meta {
+					_, err = tx.Exec(`INSERT INTO `+table+`(rowid, embedding, kind, lang) VALUES (?,?,?,?)`, i, vb(mk()), "function", "go")
+				} else {
+					_, err = tx.Exec(`INSERT INTO `+table+`(rowid, embedding) VALUES (?,?)`, i, vb(mk()))
+				}
+				must(err)
+			}
+			must(tx.Commit())
+		}
+	}
+	fill("chunk_vec", n, true)
+	fill("summary_vec", n/10, false)
 }

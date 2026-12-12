@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -112,6 +113,11 @@ func openExisting(errw io.Writer) (*store.Store, string, error) {
 		return nil, "", fmt.Errorf("no index for %s (looked for %s); run `code-index index`", root, p)
 	}
 	st, err := store.Open(p)
+	if errors.Is(err, store.ErrLegacyUnconvertible) {
+		// the vec0 tables of an old index cannot be converted: read what can be read
+		fmt.Fprintf(errw, "code-index: %v\ncode-index: reading the index as it is; vector search is unavailable (use --mode fts)\n", err)
+		st, err = store.OpenReadOnly(p)
+	}
 	if err != nil {
 		return nil, "", fmt.Errorf("open index: %w", err)
 	}

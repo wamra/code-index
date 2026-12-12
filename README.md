@@ -46,7 +46,7 @@ transaction, copying every stored vector (nothing is embedded again) and checkin
 drops the old tables. A search only reading another repo's index (peers) reads the old tables as they
 are. The converted index no longer works for vector search with v3.1.1 or earlier: those versions fail
 `search` in the default, `vector` and `hybrid` modes (`--mode fts` and indexing still work), so update
-every install that shares the index. The database file shrinks only after `code-index vacuum`.
+every install that shares the index. During the conversion the disk needs about two and a half times the size of the vectors in free space (the copy sits in the write-ahead log and then in the file; 100,000 vectors of 768 dimensions, 340 MB, took 3 s and peaked 825 MB above the old size). The old pages stay in the file as free space, so it grows by about the size of the vectors and shrinks only after `code-index vacuum`. Another process opening the index meanwhile waits for the conversion. If the old tables are damaged and cannot be converted, writing commands say so and name the files to delete before `code-index index --embed`; `search --mode fts`, `show` and `stats` still read the index.
 
 ## License
 

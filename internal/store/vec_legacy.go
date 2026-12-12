@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strconv"
@@ -562,9 +563,16 @@ func registerVec0Stub(c *sqlite3.Conn) error {
 // tests kill the process there).
 var BeforeVecConvertCommit func()
 
-// vecConvertWait is how long a writable open waits for another process that is
-// converting the same index (a var so tests can shorten it).
-var vecConvertWait = 60 * time.Second
+// How a writable open waits for another process that is converting the same
+// index (vars so tests need not sleep). Converting 100,000 vectors of 768
+// dimensions took 3.3 s on an SSD; the wait lasts while the holder holds the
+// lock, with a generous cap against a holder that hangs.
+var (
+	vecConvertWait             = 30 * time.Minute
+	vecConvertPoll             = 100 * time.Millisecond
+	vecConvertNotice           = 15 * time.Second
+	vecConvertLog    io.Writer = os.Stderr
+)
 
 // legacyConvertAttempts counts the tables migrateLegacyVec found as vec0 (for tests).
 var legacyConvertAttempts atomic.Int64
@@ -587,22 +595,46 @@ func hasLegacyVec(db *sql.DB) (bool, error) {
 	return false, nil
 }
 
+// ErrLegacyUnconvertible marks a vec0 table whose shadow tables cannot be
+// read or copied (damaged data), as opposed to a busy lock or a full disk.
+var ErrLegacyUnconvertible = errors.New("the vec0 vector tables cannot be converted")
+
+// legacyDataError reports whether err from the conversion is about the data
+// of the vec0 tables: a plain error (a bad shadow row, a failed copy check) or
+// a constraint failure, but not a lock, an I/O or a disk error from SQLite.
+func legacyDataError(err error) bool {
+	for _, c := range []sqlite3.ErrorCode{sqlite3.BUSY, sqlite3.LOCKED, sqlite3.IOERR, sqlite3.FULL, sqlite3.CANTOPEN, sqlite3.NOMEM, sqlite3.READONLY, sqlite3.INTERRUPT} {
+		if errors.Is(err, c) {
+			return false
+		}
+	}
+	return true
+}
+
+// RecoveryAdvice names the files to delete and the command to run to rebuild
+// an index whose vec0 tables cannot be converted.
+func RecoveryAdvice(path string) string {
+	return fmt.Sprintf("the index is unchanged and its full-text, symbol and graph data are still read by search --mode fts, show, callers and the like; to rebuild it, delete %s (with %s-wal and %s-shm if present) and run `code-index index --embed` (only summaries made by `code-index summarize` have to be made again)", path, path, path)
+}
+
 // convertLegacyVec converts the vec0 tables once. A writable handle must not
 // work on a vec0 table (the stub refuses every statement, and the delete,
 // stash and insert statements of the indexer and the embedder are spread over
 // the code), so an open that finds one converts it, one process at a time: an
-// open that finds the lock taken waits for the other process to finish
-// (vecConvertWait) and fails with a clear error if it does not. A conversion
-// that fails leaves the index as it was and returns its error. After a
-// conversion the WAL, which then holds a copy of every vector, is checkpointed
-// and truncated. With path == "" (a bare handle) it converts without a lock.
+// open that finds the lock taken waits for the holder, as long as it holds the
+// lock, up to vecConvertWait, and prints a progress line every vecConvertNotice;
+// it then finds nothing to do. A conversion that fails leaves the index as it
+// was and returns its error. After a conversion the WAL, which then holds a
+// copy of every vector, is checkpointed and truncated. With path == "" (a bare
+// handle) it converts without a lock.
 func convertLegacyVec(db *sql.DB, path string) error {
 	legacy, err := hasLegacyVec(db)
 	if err != nil || !legacy {
 		return err
 	}
 	if path != "" {
-		deadline := time.Now().Add(vecConvertWait)
+		start := time.Now()
+		last := start
 		for {
 			lk, err := filelock.Try(VecConvertLockPath(path))
 			if err == nil {
@@ -613,17 +645,27 @@ func convertLegacyVec(db *sql.DB, path string) error {
 				return err
 			}
 			// another process is converting: wait for it, then find nothing to do
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(vecConvertPoll)
 			if legacy, err := hasLegacyVec(db); err != nil || !legacy {
 				return err
 			}
-			if time.Now().After(deadline) {
+			if now := time.Now(); now.Sub(start) > vecConvertWait {
 				return fmt.Errorf("another code-index process has been converting the vec0 vector tables of %s for %s; try again in a moment", path, vecConvertWait)
+			} else if now.Sub(last) >= vecConvertNotice {
+				last = now
+				fmt.Fprintf(vecConvertLog, "code-index: waiting for another process to convert the vector tables of %s (%s so far)\n", path, now.Sub(start).Round(time.Second))
 			}
 		}
 	}
 	if err := migrateLegacyVec(db); err != nil {
-		return fmt.Errorf("convert the vec0 vector tables (the index is unchanged; its vectors are kept; deleting the index and running `code-index index --embed` rebuilds it): %w", err)
+		switch {
+		case errors.Is(err, sqlite3.BUSY) || errors.Is(err, sqlite3.LOCKED):
+			return fmt.Errorf("another code-index process is writing the index; try again in a moment: %w", err)
+		case legacyDataError(err):
+			return fmt.Errorf("%w: %v: %s", ErrLegacyUnconvertible, err, RecoveryAdvice(path))
+		default:
+			return fmt.Errorf("could not convert the vec0 vector tables (the index is unchanged, free disk space or try again): %w", err)
+		}
 	}
 	if path != "" {
 		if conn, err := db.Conn(context.Background()); err == nil { // the handle has busy_timeout 30000

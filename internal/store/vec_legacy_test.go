@@ -1,11 +1,13 @@
 package store
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -13,12 +15,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ncruces/go-sqlite3"
 	"github.com/wamra/code-index/internal/embedtest"
 	"github.com/wamra/code-index/internal/filelock"
 )
@@ -304,12 +308,16 @@ func TestLegacyVec0OpenWaitsForTheConvertingProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := vecConvertWait
-	vecConvertWait = 700 * time.Millisecond
+	oldWait, oldPoll, oldNotice, oldLog := vecConvertWait, vecConvertPoll, vecConvertNotice, vecConvertLog
+	var logBuf bytes.Buffer
+	vecConvertWait, vecConvertPoll, vecConvertNotice, vecConvertLog = 400*time.Millisecond, 5*time.Millisecond, 50*time.Millisecond, &logBuf
 	_, err = Open(path)
-	vecConvertWait = old
+	vecConvertWait, vecConvertPoll, vecConvertNotice, vecConvertLog = oldWait, oldPoll, oldNotice, oldLog
 	if err == nil || !strings.Contains(err.Error(), "another code-index process") {
 		t.Fatalf("open with the lock held: %v", err)
+	}
+	if !strings.Contains(logBuf.String(), "waiting for another process") {
+		t.Fatalf("no progress line while waiting: %q", logBuf.String())
 	}
 	// the other process finishes the conversion while this one waits
 	done := make(chan error, 1)
@@ -436,4 +444,79 @@ func rowsDigestCount(q Querier, table string) (int, error) {
 	n := 0
 	err := ScanVectors(context.Background(), q, table, VecFilter{}, func(*VecRow) error { n++; return nil })
 	return n, err
+}
+
+// A damaged shadow table (here a NULL chunk id) is a data problem: the open
+// fails with ErrLegacyUnconvertible and advice that names the files to delete
+// and the command that rebuilds the index, and the index itself is untouched.
+func TestLegacyVec0UnconvertibleNamesTheRecovery(t *testing.T) {
+	path := legacyMulti.unpack(t)
+	db, err := openDB(path, url.Values{"_pragma": {"busy_timeout(2000)"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE chunk_vec_rowids SET chunk_id = NULL WHERE rowid = 3`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	_, err = Open(path)
+	if !errors.Is(err, ErrLegacyUnconvertible) {
+		t.Fatalf("open: %v", err)
+	}
+	for _, want := range []string{path, path + "-wal", "code-index index --embed", "delete", "unchanged"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the message lacks %q: %v", want, err)
+		}
+	}
+	// read-only access still works on the same file
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ro.Close()
+}
+
+func TestLegacyDataErrorTellsDataFromLocksAndDisks(t *testing.T) {
+	if !legacyDataError(errors.New("copy check failed")) {
+		t.Error("a plain error is a data problem")
+	}
+	for _, c := range []sqlite3.ErrorCode{sqlite3.BUSY, sqlite3.FULL, sqlite3.IOERR} {
+		if legacyDataError(fmt.Errorf("copy: %w", c)) {
+			t.Errorf("%v is not a data problem", c)
+		}
+	}
+}
+
+// Nearest leaves out a vector that holds NaN or Inf: it can neither win a
+// place nor push a real neighbour out.
+func TestNearestSkipsNaNAndInf(t *testing.T) {
+	st := open(t)
+	ctx := context.Background()
+	if err := st.EnsureVec(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	rows := map[int64][]float32{
+		1: {1, 1}, 2: {float32(math.NaN()), 0}, 3: {float32(math.Inf(1)), 0}, 4: {0.5, 0.5}, 5: {float32(math.Inf(-1)), 1},
+	}
+	for id, v := range rows {
+		if _, err := st.DB().Exec(`INSERT INTO chunk_vec(rowid, embedding, kind, lang) VALUES (?,?,?,?)`, id, f32bytes(v), "function", "go"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, k := range []int{1, 2, 0} {
+		got, err := Nearest(ctx, st.DB(), ChunkVecTable, []float32{0.5, 0.5}, k, VecFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []int64{4, 1}
+		if k == 1 {
+			want = want[:1]
+		}
+		if !reflect.DeepEqual(ids(got), want) {
+			t.Errorf("k=%d: %v, want %v", k, ids(got), want)
+		}
+	}
+	if got, _ := Nearest(ctx, st.DB(), ChunkVecTable, []float32{float32(math.NaN()), 0}, 3, VecFilter{}); len(got) != 0 {
+		t.Errorf("a NaN query matched %v", ids(got))
+	}
 }

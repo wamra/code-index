@@ -122,7 +122,7 @@ type Neighbor struct {
 // Nearest returns the k rows of table nearest to v by Euclidean (L2)
 // distance, nearest first, that f selects. The ranking is exact: every
 // selected vector is compared, as the vec0 KNN did. Rows of another size than
-// v are skipped. k <= 0 returns every row. Equal distances come out the
+// v, and rows whose distance is NaN or infinite, are skipped. k <= 0 returns every row. Equal distances come out the
 // higher id first, which is what vec0 gave for vectors added in id order
 // (it returned the slot written last first). The rows are read in one read
 // transaction.
@@ -145,6 +145,9 @@ func Nearest(ctx context.Context, db *sql.DB, table string, v []float32, k int, 
 			return nil
 		}
 		n := Neighbor{r.ID, l2(r.Embedding, v)}
+		if math.IsNaN(n.Distance) || math.IsInf(n.Distance, 0) {
+			return nil // a NaN or Inf vector (or query) has no place in the ranking
+		}
 		switch {
 		case k <= 0 || h.Len() < k:
 			heap.Push(h, n)
