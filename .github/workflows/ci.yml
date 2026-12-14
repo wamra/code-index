@@ -1,9 +1,7 @@
 name: ci
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  # CI runs locally before every push: GitHub runs this only by hand.
   workflow_dispatch:
 
 permissions:

@@ -15,22 +15,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  test:
-    strategy:
-      fail-fast: true
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.mod
-      - run: go vet ./...
-      - run: go test ./...
-
+  # Tests run in local CI before the tag is pushed, so the release does not re-run them.
   publish:
-    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: write
