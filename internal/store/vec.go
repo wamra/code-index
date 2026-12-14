@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // CreateChunkVecSQL returns the statement that creates chunk_vec with dims: a
@@ -258,4 +259,33 @@ ORDER BY c.id LIMIT 500`, fp)
 		}
 	}
 	return total, nil
+}
+
+// FTSIntegrity checks the full-text table with PRAGMA integrity_check, which
+// runs the FTS5 integrity check without writing (FTSCommand's 'integrity-check'
+// is an INSERT and needs a writable database). A problem is an error that
+// carries what SQLite reported.
+func FTSIntegrity(ctx context.Context, db *sql.DB, table string) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA integrity_check("`+table+`")`)
+	if err != nil {
+		return fmt.Errorf("%s integrity-check: %w", table, err)
+	}
+	defer rows.Close()
+	var problems []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return fmt.Errorf("%s integrity-check: %w", table, err)
+		}
+		if s != "ok" {
+			problems = append(problems, s)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("%s integrity-check: %w", table, err)
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%s integrity-check: %s", table, strings.Join(problems, "; "))
+	}
+	return nil
 }

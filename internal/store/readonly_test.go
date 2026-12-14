@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -241,5 +242,39 @@ func TestOpenReadOnlyWhileOwnerCheckpoints(t *testing.T) {
 	stop.Store(true)
 	if err := <-done; err != nil {
 		t.Fatalf("owner: %v", err)
+	}
+}
+
+// FTSIntegrity runs on a read-only open and reports a damaged full-text table.
+func TestFTSIntegrityReadOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "i.sqlite")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for i := 0; i < 50; i++ {
+		if _, err := st.DB().Exec(`INSERT INTO name_fts(rowid, name, qualified_name, path) VALUES (?, ?, ?, ?)`, i+1, fmt.Sprintf("n%d", i), fmt.Sprintf("q%d", i), "p"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := FTSIntegrity(ctx, ro.DB(), "name_fts"); err != nil {
+		t.Fatalf("healthy: %v", err)
+	}
+	ro.Close()
+	st, _ = Open(path)
+	if _, err := st.DB().Exec(`DELETE FROM name_fts_docsize WHERE id < 10`); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	ro, _ = OpenReadOnly(path)
+	defer ro.Close()
+	if err := FTSIntegrity(ctx, ro.DB(), "name_fts"); err == nil {
+		t.Fatal("damaged index not reported")
 	}
 }

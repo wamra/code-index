@@ -39,7 +39,7 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 		fmt.Fprintln(errw, "search: QUERY is required")
 		return 2
 	}
-	st, root, err := openExisting(errw)
+	st, root, err := openExistingReadOnly(errw)
 	if err != nil {
 		return fail(errw, "search: %v", err)
 	}

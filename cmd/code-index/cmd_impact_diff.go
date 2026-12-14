@@ -215,7 +215,7 @@ func cmdImpactDiff(diff optionalValue, pos []string, depth, limit int, exact, as
 	case len(pos) == 1:
 		ref = pos[0]
 	}
-	st, root, err := openExisting(errw)
+	st, root, err := openExistingReadOnly(errw)
 	if err != nil {
 		return fail(errw, "impact: %v", err)
 	}

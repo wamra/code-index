@@ -158,7 +158,11 @@ func TestChangedDBSettingMovesTheIndex(t *testing.T) {
 	st.Close()
 	before := countsOf(t)
 	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "other.sqlite"}})
-	code, out, errw := cli(t, "stats")
+	// a read command does not move the index: it says there is none, and leaves the old one alone
+	if code, _, errw := cli(t, "stats"); code != 1 || !strings.Contains(errw, "no index for") || strings.Contains(errw, "moved") || !exists(e.dbPath) {
+		t.Fatalf("stats must not move the index: %d %s", code, errw)
+	}
+	code, out, errw := cli(t, "index", e.root, "--quiet")
 	target := filepath.Join(e.root, ".index", "other.sqlite")
 	if code != 0 || !strings.Contains(errw, "moved the index from "+e.dbPath+" to "+target) {
 		t.Fatalf("stats: %d\n%s\n%s", code, out, errw)
@@ -189,7 +193,7 @@ func TestMoveIntoANewDirectoryAndWithSideFiles(t *testing.T) {
 	os.WriteFile(e.dbPath+"-wal", nil, 0o600)
 	os.WriteFile(e.dbPath+"-shm", nil, 0o600)
 	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "cache/deep/idx.sqlite"}})
-	mustOK(t, "stats")
+	mustOK(t, "index", e.root, "--quiet")
 	target := filepath.Join(e.root, "cache", "deep", "idx.sqlite")
 	if !exists(target) || exists(e.dbPath) || exists(e.dbPath+"-wal") {
 		t.Fatalf("moved=%v old=%v oldwal=%v", exists(target), exists(e.dbPath), exists(e.dbPath+"-wal"))
@@ -210,12 +214,13 @@ func TestMoveRefusals(t *testing.T) {
 	}
 	untouched := func(t *testing.T, e env, target string, wantNote string) {
 		t.Helper()
-		_, _, errw := cli(t, "stats")
+		before, _ := os.ReadFile(e.dbPath)
+		_, _, errw := cli(t, "index", e.root, "--quiet") // the move belongs to the index run, not to a read command
 		if !strings.Contains(errw, "was not moved") || !strings.Contains(errw, wantNote) {
 			t.Errorf("note: %s", errw)
 		}
-		if !exists(e.dbPath) || exists(target) {
-			t.Errorf("something moved: old=%v new=%v", exists(e.dbPath), exists(target))
+		if after, err := os.ReadFile(e.dbPath); err != nil || string(after) != string(before) {
+			t.Errorf("the old database changed or moved (err %v)", err)
 		}
 	}
 	t.Run("lock held", func(t *testing.T) {
@@ -231,7 +236,7 @@ func TestMoveRefusals(t *testing.T) {
 		e, target := setupMoved(t)
 		os.WriteFile(target, []byte("not yours"), 0o644)
 		before, _ := os.ReadFile(e.dbPath)
-		cli(t, "stats")
+		cli(t, "index", e.root, "--quiet")
 		if b, _ := os.ReadFile(target); string(b) != "not yours" {
 			t.Error("an existing target was overwritten")
 		}
@@ -349,7 +354,7 @@ func TestMoveKeepsVectorsAndSummaries(t *testing.T) {
 	}
 	t.Logf("stats before the move:\n%s", before)
 	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "other.sqlite"}})
-	_, _, errw := cli(t, "search", "function that returns a widget by name", "--k", "3")
+	_, _, errw := cli(t, "index", e.root, "--quiet")
 	if !strings.Contains(errw, "moved the index") {
 		t.Fatalf("no move note: %s", errw)
 	}
@@ -376,19 +381,18 @@ func TestDoctorFilesReadAreFiles(t *testing.T) {
 	}
 }
 
-// A move by search/stats (not only by index) into the repo keeps git status clean.
-func TestMoveByAReadCommandExcludesTheNewLocation(t *testing.T) {
+// A move by the index run into the repo keeps git status clean (a read command moves nothing).
+func TestMoveByIndexExcludesTheNewLocation(t *testing.T) {
 	needGit(t)
 	e := setup(t, "")
 	gitRun(t, e.root, "init", "-q")
 	mustOK(t, "index", e.root, "--quiet")
 	patchConfig(t, e, map[string]any{"paths": map[string]any{"db": "cache/idx.sqlite"}})
-	_, _, errw := cli(t, "search", "Get-Widget")
+	_, _, errw := cli(t, "index", e.root, "--quiet")
 	if !strings.Contains(errw, "moved the index") {
 		t.Fatalf("no move: %s", errw)
 	}
 	mustOK(t, "stats") // creates the lock files next to the moved database
-	cli(t, "index", e.root, "--quiet")
 	if st := statusOf(t, e.root); strings.Contains(st, "cache/") || strings.Contains(st, ".index") {
 		t.Errorf("git status after a move by search:\n%s", st)
 	}

@@ -98,9 +98,39 @@ func resolveDB(root string, getenv func(string) string) (db string, cfgNotes []s
 	return workspace.DBPath(root, homeDir(), c.Paths.DB, getenv), cfgNotes, nil
 }
 
+// openExistingReadOnly is openExisting for commands that only read the index
+// (search, show, callers, callees, impact, path, map, chunks, stats, doctor).
+// It writes nothing: the database is opened with store.OpenReadOnly (plain
+// mode=ro, query_only, no schema change, no migration, no vec0 conversion), a
+// default-location database is not moved to the configured one (that is left to
+// `code-index index`), and the root recorded in the index is only read. An index
+// that is missing, or whose schema this release cannot read as it is, is an
+// error that names `code-index index`.
+func openExistingReadOnly(errw io.Writer) (*store.Store, string, error) {
+	root := cwdRoot()
+	p, cfgNotes, err := resolveDB(root, os.Getenv)
+	printNotes(errw, cfgNotes)
+	if err != nil {
+		return nil, "", err
+	}
+	if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
+		return nil, "", fmt.Errorf("no index for %s (looked for %s); run `code-index index`", root, p)
+	}
+	st, err := store.OpenReadOnly(p)
+	if err != nil {
+		return nil, "", fmt.Errorf("cannot read the index at %s: %w; it may have been made by an older release: run `code-index index` (the automatic index run also upgrades it)", p, err)
+	}
+	if r, _ := st.Meta(context.Background(), "root"); r != "" && os.Getenv("CODE_INDEX_DB") != "" {
+		root = r
+	}
+	return st, root, nil
+}
+
 // openExisting opens the index of the repo that contains the working
 // directory (found by walking up to the nearest .git; its database is dbFor) and
 // returns the repo root. Config notes and the notes of a database move go to errw.
+// It opens read-write (schema, migrations, vec0 conversion): commands that store
+// data use it; the commands that only read use openExistingReadOnly.
 func openExisting(errw io.Writer) (*store.Store, string, error) {
 	root := cwdRoot()
 	p, cfgNotes, mv, err := dbFor(root)

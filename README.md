@@ -41,12 +41,11 @@ uninstalling never touches your indexes.
 ## Upgrading an index from v3.1.1 or earlier
 
 Vectors used to live in sqlite-vec (`vec0`) tables. They are plain tables now, and the first run that
-writes to an older index (any `index`, `sweep` or automatic run, or a `search`) converts them once, in one
+writes to an older index (any `index`, `sweep` or automatic run, `summarize` or `vacuum`) converts them once, in one
 transaction, copying every stored vector (nothing is embedded again) and checking the copy before it
-drops the old tables. A search only reading another repo's index (peers) reads the old tables as they
-are. The converted index no longer works for vector search with v3.1.1 or earlier: those versions fail
+drops the old tables. Commands that only read the index (`search`, `show`, `callers`, `callees`, `impact`, `path`, `map`, `chunks`, `stats`, `doctor`) open it read-only (SQLite `mode=ro`, never `immutable`): they convert, migrate and move nothing, and read the old vector tables as they are, as a search over a peer repo does. An index whose schema they cannot read, or that does not exist, is an error that says to run `code-index index` (the automatic run after the next edit does the upgrade too); moving a database after `paths.db` changed is also left to `index`. The converted index no longer works for vector search with v3.1.1 or earlier: those versions fail
 `search` in the default, `vector` and `hybrid` modes (`--mode fts` and indexing still work), so update
-every install that shares the index. During the conversion the disk needs about two and a half times the size of the vectors in free space (the copy sits in the write-ahead log and then in the file; 100,000 vectors of 768 dimensions, 340 MB, took 3 s and peaked 825 MB above the old size). The old pages stay in the file as free space, so it grows by about the size of the vectors and shrinks only after `code-index vacuum`. Another process opening the index meanwhile waits for the conversion. If the old tables are damaged and cannot be converted, writing commands say so and name the files to delete before `code-index index --embed`; `search --mode fts`, `show` and `stats` still read the index.
+every install that shares the index. During the conversion the disk needs about two and a half times the size of the vectors in free space (the copy sits in the write-ahead log and then in the file; 100,000 vectors of 768 dimensions, 340 MB, took 3 s and peaked 825 MB above the old size). The old pages stay in the file as free space, so it grows by about the size of the vectors and shrinks only after `code-index vacuum`. Another process opening the index meanwhile waits for the conversion. If the old tables are damaged and cannot be converted, writing commands say so and name the files to delete before `code-index index --embed`; the read-only commands (`search --mode fts`, `show`, `stats`) still read the index.
 
 ## License
 

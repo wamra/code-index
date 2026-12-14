@@ -53,9 +53,9 @@ func TestUnconvertibleLegacyIndexRecovery(t *testing.T) {
 	if code == 0 || !strings.Contains(errw, "code-index index --embed") || !strings.Contains(errw, e.dbPath) {
 		t.Fatalf("index: %d %q", code, errw)
 	}
-	// reading commands go on, with a note
+	// reading commands go on (the read-only open needs no conversion)
 	code, _, errw = cli(t, "search", "anything", "--mode", "fts")
-	if code != 0 || !strings.Contains(errw, "reading the index as it is") {
+	if code != 0 {
 		t.Fatalf("search --mode fts: %d %q", code, errw)
 	}
 	if code, _, _ := cli(t, "stats"); code != 0 {

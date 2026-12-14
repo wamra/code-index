@@ -82,7 +82,7 @@ func cmdMap(args []string, out, errw io.Writer) int {
 	case len(pos) == 1:
 		file = pos[0]
 	}
-	st, root, err := openExisting(errw)
+	st, root, err := openExistingReadOnly(errw)
 	if err != nil {
 		return fail(errw, "map: %v", err)
 	}

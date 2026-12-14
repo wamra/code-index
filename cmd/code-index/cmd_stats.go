@@ -55,7 +55,7 @@ func cmdStats(args []string, out, errw io.Writer) int {
 	if _, err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
-	st, root, err := openExisting(errw)
+	st, root, err := openExistingReadOnly(errw)
 	if err != nil {
 		return fail(errw, "stats: %v", err)
 	}
@@ -290,7 +290,7 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 		return printChecks(checks, out)
 	}
 
-	st, root, err := openExisting(errw)
+	st, root, err := openExistingReadOnly(errw)
 	if err != nil {
 		add("FAIL", "index", "%v", err)
 		return printChecks(checks, out)
@@ -335,7 +335,7 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 		autoChecks(cfg, st.Path(), add)
 	}
 	for _, t := range []string{"chunk_fts", "name_fts", "body_fts"} {
-		if err := store.FTSCommand(ctx, db, t, "integrity-check"); err != nil {
+		if err := store.FTSIntegrity(ctx, db, t); err != nil {
 			add("FAIL", t, "integrity check: %v", err)
 		} else {
 			add("ok", t, "integrity check passed")
@@ -516,7 +516,7 @@ func summaryChecks(ctx context.Context, st *store.Store, cfg config.Config, add 
 	}
 	if ok, rows := count(ctx, db, `SELECT count(*) FROM summaries WHERE status='ok'`), count(ctx, db, `SELECT count(*) FROM summary_fts`); ok != rows {
 		add("FAIL", "summary_fts", "summaries %d vs summary_fts %d (a summary row and its full-text row disagree)", ok, rows)
-	} else if err := store.FTSCommand(ctx, db, "summary_fts", "integrity-check"); err != nil {
+	} else if err := store.FTSIntegrity(ctx, db, "summary_fts"); err != nil {
 		add("FAIL", "summary_fts", "integrity check: %v", err)
 	} else {
 		add("ok", "summary_fts", "%d row(s) = summaries, integrity check passed", rows)

@@ -124,10 +124,17 @@ func (r *stressRun) kill(p *stressProc) {
 // stressBad are the messages that mean the storage engine or the index broke.
 var stressBad = regexp.MustCompile(`(?i)SQL logic error|malformed|corrupt|database is locked|disk image|SQLITE_BUSY|BUSY_SNAPSHOT|duplicate column|panic:|no such table|no such column|vec0 vector table|not a database|constraint failed|readonly database`)
 
+// stressNotYet is the refusal of a read command (read-only open, no migration) that meets an index
+// whose schema is not complete yet; it says what to do and breaks nothing.
+var stressNotYet = regexp.MustCompile(`(?s)cannot read the index at .*not readable as a current index: sqlite3: (SQL logic error: no such (table|column)|database schema has changed: no such (table|column)).*run .code-index index.`)
+
 // check inspects a process that ended without being killed: only a failure
 // that names a busy run or lock is expected, anything else fails the test.
 func (r *stressRun) check(p *stressProc) {
 	out := p.out.String()
+	if p.code == 1 && stressNotYet.MatchString(out) && !p.killed.Load() {
+		return // a read-only command that came before the first index run finished the schema: the designed refusal
+	}
 	if m := stressBad.FindString(out); m != "" && !p.killed.Load() {
 		r.fail("%s %v printed %q: %s", p.role, p.args, m, tail(out, 600))
 		return
