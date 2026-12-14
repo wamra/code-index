@@ -87,6 +87,16 @@ func expectedSummarize(providerName, answer string) summarizeWant {
 	case "reply":
 		w.text = "a short summary"
 	case "empty-reply":
+	case "no-reply":
+		// A JSON answer without the message, choices or content. The doc comments
+		// of openai and anthropic say what is returned (choices[0], the first
+		// text block), and without it they fail the item. The doc comment of the
+		// ollama driver does not say; it returns an empty text and no error,
+		// which is pinned here as it is. The summarize run turns an empty text
+		// into the item failure "empty", so only the stored reason differs.
+		if providerName != Ollama {
+			w.class, w.reason = ErrItem, "bad response"
+		}
 	case "not-json":
 		w.class, w.reason = ErrItem, "bad response"
 	case "400":
@@ -108,12 +118,12 @@ func expectedSummarize(providerName, answer string) summarizeWant {
 }
 
 func TestSummarizeMatrix(t *testing.T) {
-	// Full: 30 combinations; the retry of a 429 depends on the provider.
+	// Full: 33 combinations; the retry of a 429 depends on the provider.
 	m := matrixtest.Matrix{
 		Name: "summarize by provider and server answer",
 		Dims: []matrixtest.Dim{
 			{Name: "provider", Levels: []string{Ollama, OpenAI, Anthropic}},
-			{Name: "answer", Levels: []string{"reply", "empty-reply", "not-json", "400", "401", "403", "404", "408", "429", "500"}},
+			{Name: "answer", Levels: []string{"reply", "empty-reply", "no-reply", "not-json", "400", "401", "403", "404", "408", "429", "500"}},
 		},
 		Strategy: matrixtest.Full,
 	}
@@ -125,6 +135,8 @@ func TestSummarizeMatrix(t *testing.T) {
 			body = replyBody(p, "  a short summary \n")
 		case "empty-reply":
 			body = replyBody(p, "")
+		case "no-reply":
+			body = map[string]string{Ollama: `{"done":true}`, OpenAI: `{"choices":[]}`, Anthropic: `{"content":[]}`}[p]
 		case "not-json":
 			body = "<html>busy</html>"
 		default:
@@ -165,6 +177,29 @@ func TestSummarizeMatrix(t *testing.T) {
 			t.Errorf("chat requests = %d, want %d", n, want.requests)
 		}
 	})
+}
+
+// The anthropic reply is the first text block: a block without a type counts
+// as text, and blocks of another type before it are passed over.
+func TestAnthropicReplyIsTheFirstTextBlock(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+		item             bool
+	}{
+		{"a block without a type", `{"content":[{"text":" x "}]}`, "x", false},
+		{"a tool_use block first", `{"content":[{"type":"tool_use","id":"t1","name":"f","input":{}},{"type":"text","text":"after the tool"}]}`, "after the tool", false},
+		{"two text blocks", `{"content":[{"type":"text","text":"first"},{"type":"text","text":"second"}]}`, "first", false},
+		{"no text block at all", `{"content":[{"type":"tool_use","id":"t1","name":"f","input":{}}]}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url, _ := givenChatServer(t, Anthropic, 200, tc.body)
+			got, err := givenSummarizer(t, Anthropic, url).Summarize(context.Background(), "s", "u", 0)
+			var ie *ItemError
+			if got != tc.want || (err != nil) != tc.item || (tc.item && (!errors.As(err, &ie) || ie.Reason != "bad response")) {
+				t.Errorf("Summarize = %q, %v; want %q, item failure %v", got, err, tc.want, tc.item)
+			}
+		})
+	}
 }
 
 // The health of a summarizer is the health of its model list.
