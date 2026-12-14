@@ -4,6 +4,8 @@ Some behaviour depends on several conditions at once. Those tests declare the co
 
 The matrix sections below are the files `scripts/coverage.sh` writes to `.git/coverage/matrices/`, with the test file added. Run the script again and regenerate this file after a matrix changes.
 
+A combination whose result contradicts the documentation is not excluded: it is skipped inside the test with `known defect:` and the reason, and does not count as passed. At the time of writing those are three combinations of `request by server condition`: a result of the wrong shape for `documentSymbol`, `prepareCallHierarchy` and `incomingCalls` fails without naming the request.
+
 ## Matrices
 
 ### chunks by target form
@@ -157,40 +159,27 @@ Combinations:
 
 File: `internal/indexer/incremental_matrix_test.go`. Oracle: `expectedIncremental`.
 
-Test: `TestIncrementalRunMatrix`. Strategy: full factorial. Combinations run: 24 of 24 possible (24 after exclusions).
+Test: `TestIncrementalRunMatrix`. Strategy: full factorial. Combinations run: 12 of 12 possible (12 after exclusions).
 
 | Dimension | Levels |
 |---|---|
 | change | unchanged, touched, edited, deleted, new, moved |
 | ignored | no, yes |
-| language | configured, not-configured |
 
 Combinations:
 
-- change=unchanged,ignored=no,language=configured
-- change=unchanged,ignored=no,language=not-configured
-- change=unchanged,ignored=yes,language=configured
-- change=unchanged,ignored=yes,language=not-configured
-- change=touched,ignored=no,language=configured
-- change=touched,ignored=no,language=not-configured
-- change=touched,ignored=yes,language=configured
-- change=touched,ignored=yes,language=not-configured
-- change=edited,ignored=no,language=configured
-- change=edited,ignored=no,language=not-configured
-- change=edited,ignored=yes,language=configured
-- change=edited,ignored=yes,language=not-configured
-- change=deleted,ignored=no,language=configured
-- change=deleted,ignored=no,language=not-configured
-- change=deleted,ignored=yes,language=configured
-- change=deleted,ignored=yes,language=not-configured
-- change=new,ignored=no,language=configured
-- change=new,ignored=no,language=not-configured
-- change=new,ignored=yes,language=configured
-- change=new,ignored=yes,language=not-configured
-- change=moved,ignored=no,language=configured
-- change=moved,ignored=no,language=not-configured
-- change=moved,ignored=yes,language=configured
-- change=moved,ignored=yes,language=not-configured
+- change=unchanged,ignored=no
+- change=unchanged,ignored=yes
+- change=touched,ignored=no
+- change=touched,ignored=yes
+- change=edited,ignored=no
+- change=edited,ignored=yes
+- change=deleted,ignored=no
+- change=deleted,ignored=yes
+- change=new,ignored=no
+- change=new,ignored=yes
+- change=moved,ignored=no
+- change=moved,ignored=yes
 
 ### index strategy by question kind
 
@@ -324,6 +313,35 @@ Combinations:
 - stash=wrong-size,file=failed,keep-all=no
 - stash=wrong-size,file=failed,keep-all=yes
 
+### search fallback by embedder failure
+
+File: `internal/search/fallback_matrix_test.go`. Oracle: `expectedFallback`.
+
+Test: `TestSearchFallbackMatrix`. Strategy: full factorial. Combinations run: 15 of 15 possible (15 after exclusions).
+
+| Dimension | Levels |
+|---|---|
+| mode | auto, hybrid, vector |
+| failure | timeout, remote-model, other-size, other-model, broken |
+
+Combinations:
+
+- mode=auto,failure=timeout
+- mode=auto,failure=remote-model
+- mode=auto,failure=other-size
+- mode=auto,failure=other-model
+- mode=auto,failure=broken
+- mode=hybrid,failure=timeout
+- mode=hybrid,failure=remote-model
+- mode=hybrid,failure=other-size
+- mode=hybrid,failure=other-model
+- mode=hybrid,failure=broken
+- mode=vector,failure=timeout
+- mode=vector,failure=remote-model
+- mode=vector,failure=other-size
+- mode=vector,failure=other-model
+- mode=vector,failure=broken
+
 ### search filters by path form and kind
 
 File: `internal/search/matrix_test.go`. Oracle: `expectedFiltered`.
@@ -367,13 +385,17 @@ Combinations:
 
 File: `internal/search/matrix_test.go`. Oracle: `expectedRoute`.
 
-Test: `TestSearchRouteMatrix`. Strategy: full factorial. Combinations run: 32 of 32 possible (32 after exclusions).
+Test: `TestSearchRouteMatrix`. Strategy: full factorial. Combinations run: 20 of 32 possible (20 after exclusions).
 
 | Dimension | Levels |
 |---|---|
 | mode | auto, fts, vector, hybrid |
 | embeddings | no-embedder, not-embedded, embedded, server-down |
 | query | identifier, plain-language |
+
+| Excluded | Combinations removed |
+|---|---|
+| only auto looks at the shape of the query; fts, vector and hybrid route an identifier as any other text, so one query shape stands for both | 12 |
 
 Combinations:
 
@@ -385,46 +407,35 @@ Combinations:
 - mode=auto,embeddings=embedded,query=plain-language
 - mode=auto,embeddings=server-down,query=identifier
 - mode=auto,embeddings=server-down,query=plain-language
-- mode=fts,embeddings=no-embedder,query=identifier
 - mode=fts,embeddings=no-embedder,query=plain-language
-- mode=fts,embeddings=not-embedded,query=identifier
 - mode=fts,embeddings=not-embedded,query=plain-language
-- mode=fts,embeddings=embedded,query=identifier
 - mode=fts,embeddings=embedded,query=plain-language
-- mode=fts,embeddings=server-down,query=identifier
 - mode=fts,embeddings=server-down,query=plain-language
-- mode=vector,embeddings=no-embedder,query=identifier
 - mode=vector,embeddings=no-embedder,query=plain-language
-- mode=vector,embeddings=not-embedded,query=identifier
 - mode=vector,embeddings=not-embedded,query=plain-language
-- mode=vector,embeddings=embedded,query=identifier
 - mode=vector,embeddings=embedded,query=plain-language
-- mode=vector,embeddings=server-down,query=identifier
 - mode=vector,embeddings=server-down,query=plain-language
-- mode=hybrid,embeddings=no-embedder,query=identifier
 - mode=hybrid,embeddings=no-embedder,query=plain-language
-- mode=hybrid,embeddings=not-embedded,query=identifier
 - mode=hybrid,embeddings=not-embedded,query=plain-language
-- mode=hybrid,embeddings=embedded,query=identifier
 - mode=hybrid,embeddings=embedded,query=plain-language
-- mode=hybrid,embeddings=server-down,query=identifier
 - mode=hybrid,embeddings=server-down,query=plain-language
 
 ### summarize by provider and server answer
 
 File: `internal/provider/summarize_matrix_test.go`. Oracle: `expectedSummarize`.
 
-Test: `TestSummarizeMatrix`. Strategy: full factorial. Combinations run: 30 of 30 possible (30 after exclusions).
+Test: `TestSummarizeMatrix`. Strategy: full factorial. Combinations run: 33 of 33 possible (33 after exclusions).
 
 | Dimension | Levels |
 |---|---|
 | provider | ollama, openai, anthropic |
-| answer | reply, empty-reply, not-json, 400, 401, 403, 404, 408, 429, 500 |
+| answer | reply, empty-reply, no-reply, not-json, 400, 401, 403, 404, 408, 429, 500 |
 
 Combinations:
 
 - provider=ollama,answer=reply
 - provider=ollama,answer=empty-reply
+- provider=ollama,answer=no-reply
 - provider=ollama,answer=not-json
 - provider=ollama,answer=400
 - provider=ollama,answer=401
@@ -435,6 +446,7 @@ Combinations:
 - provider=ollama,answer=500
 - provider=openai,answer=reply
 - provider=openai,answer=empty-reply
+- provider=openai,answer=no-reply
 - provider=openai,answer=not-json
 - provider=openai,answer=400
 - provider=openai,answer=401
@@ -445,6 +457,7 @@ Combinations:
 - provider=openai,answer=500
 - provider=anthropic,answer=reply
 - provider=anthropic,answer=empty-reply
+- provider=anthropic,answer=no-reply
 - provider=anthropic,answer=not-json
 - provider=anthropic,answer=400
 - provider=anthropic,answer=401
@@ -488,19 +501,22 @@ Combinations:
 
 ## Reusable steps
 
+The table lists the steps that are called from more than one place.
+
 | File | Steps |
 |---|---|
 | `bench/indexvsgrep/report_test.go` | `givenResults`, `givenReport`, `thenHasLines` |
 | `bench/indexvsgrep/run_test.go` | `whenBenchRuns`, `givenQuestions` |
 | `bench/indexvsgrep/steps_test.go` | `givenRepo`, `givenEnv` |
+| `cmd/code-index/cli_more_test.go` | `whenIndexEdited` |
 | `cmd/code-index/graph_matrix_test.go` | `givenGraphIndex`, `whenGraphJSON` |
-| `cmd/code-index/map_links_test.go` | `givenTwoClusters` |
 | `cmd/code-index/target_matrix_test.go` | `givenTargetIndex` |
 | `internal/embed/steps_test.go` | `givenUsedSummaries`, `thenChunkStates` |
-| `internal/indexer/incremental_matrix_test.go` | `givenIndexedWorkspace`, `givenWorkspaceFile`, `givenIgnored`, `whenFileChanges`, `thenIndexedPaths` |
+| `internal/indexer/incremental_matrix_test.go` | `givenIndexedWorkspace`, `givenWorkspaceFile`, `givenIgnored`, `whenFileChanges`, `thenIndexedPaths`, `thenIncremental` |
+| `internal/lsp/client_more_test.go` | `givenDyingServer` |
 | `internal/lsp/steps_test.go` | `givenScriptedServer`, `givenServerProcess` |
 | `internal/provider/summarize_matrix_test.go` | `givenChatServer`, `givenSummarizer` |
 | `internal/search/matrix_test.go` | `givenEmbeddedWorkspace`, `whenSearching` |
-| `internal/store/steps_test.go` | `givenIndexFile`, `givenShortReadOnlyRetry`, `givenFile`, `givenChunk`, `givenEmbedded`, `givenVectors`, `thenCount`, `thenIsCurrentIndex` |
+| `internal/store/steps_test.go` | `givenIndexFile`, `givenFile`, `givenChunk`, `givenEmbedded`, `givenVectors`, `thenCount`, `thenIsCurrentIndex` |
 
 Other shared helpers: `scripted`, `refuseTexts` and `fixedDay` in `internal/embed/steps_test.go` (an embedder that answers by script); `script` and `answer` in `internal/lsp/steps_test.go` (a language server that answers by script over a pipe); `fakeCodeIndex` and `needGrep` in `bench/indexvsgrep/steps_test.go` (a stand-in for the code-index binary, and a skip when grep is missing); `replyBody` in `internal/provider/summarize_matrix_test.go` (a reply in each provider's shape).
