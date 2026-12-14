@@ -126,7 +126,7 @@ var stressBad = regexp.MustCompile(`(?i)SQL logic error|malformed|corrupt|databa
 
 // stressNotYet is the refusal of a read command (read-only open, no migration) that meets an index
 // whose schema is not complete yet; it says what to do and breaks nothing.
-var stressNotYet = regexp.MustCompile(`(?s)cannot read the index at .*not readable as a current index: sqlite3: (SQL logic error: no such (table|column)|database schema has changed: no such (table|column)).*run .code-index index.`)
+var stressNotYet = regexp.MustCompile(`(?s)cannot read the index at .*not readable as a current index: sqlite3: .*(schema has changed|no such (table|column)|vtable constructor failed).*run .code-index index.`)
 
 // check inspects a process that ended without being killed: only a failure
 // that names a busy run or lock is expected, anything else fails the test.

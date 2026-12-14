@@ -291,6 +291,25 @@ func OpenReadOnly(path string) (*Store, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
+	// A schema that another process is still creating or changing (the first index
+	// run) reads as incomplete or as "schema has changed": open and probe again for
+	// a short while before giving up.
+	deadline := time.Now().Add(readOnlyRetry)
+	for {
+		st, err := openReadOnlyOnce(path)
+		if err == nil || !errors.Is(err, errNotReadable) || time.Now().After(deadline) {
+			return st, err
+		}
+		time.Sleep(time.Duration(20+rand.Intn(60)) * time.Millisecond)
+	}
+}
+
+// readOnlyRetry is how long OpenReadOnly keeps probing a schema that is not complete.
+var readOnlyRetry = 2 * time.Second
+
+var errNotReadable = errors.New("not readable as a current index")
+
+func openReadOnlyOnce(path string) (*Store, error) {
 	q := url.Values{}
 	q.Add("mode", "ro")
 	q.Add("_pragma", "busy_timeout(2000)")
@@ -303,7 +322,7 @@ func OpenReadOnly(path string) (*Store, error) {
 		rows, err := db.Query(probe)
 		if err != nil {
 			db.Close()
-			return nil, fmt.Errorf("not readable as a current index: %w", err)
+			return nil, fmt.Errorf("%w: %w", errNotReadable, err)
 		}
 		rows.Close()
 	}

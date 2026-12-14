@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -277,4 +278,29 @@ func TestFTSIntegrityReadOnly(t *testing.T) {
 	if err := FTSIntegrity(ctx, ro.DB(), "name_fts"); err == nil {
 		t.Fatal("damaged index not reported")
 	}
+}
+
+// A read-only open that meets a schema another process is still creating waits
+// for it for a short while instead of failing.
+func TestOpenReadOnlyWaitsForASchemaBeingCreated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new.sqlite")
+	db, err := openDB(path, url.Values{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		if st, err := Open(path); err == nil {
+			st.Close()
+		}
+	}()
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatalf("read-only open during creation: %v", err)
+	}
+	ro.Close()
 }

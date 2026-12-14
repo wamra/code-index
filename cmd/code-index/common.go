@@ -118,7 +118,7 @@ func openExistingReadOnly(errw io.Writer) (*store.Store, string, error) {
 	}
 	st, err := store.OpenReadOnly(p)
 	if err != nil {
-		return nil, "", fmt.Errorf("cannot read the index at %s: %w; it may have been made by an older release: run `code-index index` (the automatic index run also upgrades it)", p, err)
+		return nil, "", fmt.Errorf("cannot read the index at %s: %w; if the index is being created or changed, retry in a moment; if it was made by an older release, run `code-index index` (the automatic index run also upgrades it)", p, err)
 	}
 	if r, _ := st.Meta(context.Background(), "root"); r != "" && os.Getenv("CODE_INDEX_DB") != "" {
 		root = r
