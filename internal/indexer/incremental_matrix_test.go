@@ -1,0 +1,225 @@
+package indexer_test
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wamra/code-index/internal/config"
+	"github.com/wamra/code-index/internal/matrixtest"
+	"github.com/wamra/code-index/internal/store"
+)
+
+// Steps shared by the incremental matrix and the tests around it.
+
+// fixturePaths are the files of testdata/fixture-ps that belong to the fake language.
+var fixturePaths = []string{"Widgets/Widgets.psd1", "Widgets/Widgets.psm1", "bad.ps1", "lib.ps1", "main.ps1"}
+
+// givenIndexedWorkspace copies the PowerShell fixture, adds one file of no
+// configured language (notes.txt) and indexes it once.
+func givenIndexedWorkspace(t *testing.T) (root string, st *store.Store, cfg config.Config) {
+	t.Helper()
+	root = copyTree(t, fixturePS)
+	givenWorkspaceFile(t, root, "notes.txt", "function Invoke-Note {\n}\n")
+	st = openStore(t)
+	cfg = fakeCfg("", psExts...)
+	if res := run(t, st, cfg, root, false); res.Indexed != len(fixturePaths) || res.Failed != 0 {
+		t.Fatalf("first run = %+v, want %d indexed", res, len(fixturePaths))
+	}
+	return root, st, cfg
+}
+
+func givenWorkspaceFile(t *testing.T, root, rel, content string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// givenIgnored writes a root .gitignore that names the given files.
+func givenIgnored(t *testing.T, root string, rels ...string) {
+	t.Helper()
+	givenWorkspaceFile(t, root, ".gitignore", strings.Join(rels, "\n")+"\n")
+}
+
+const editedBody = "function Invoke-Renamed {\n}\n"
+
+// whenFileChanges applies one kind of change to a file of the workspace and
+// returns every name the file has or had (the names an ignore rule must list).
+func whenFileChanges(t *testing.T, root, rel, change string) []string {
+	t.Helper()
+	abs := filepath.Join(root, rel)
+	ext := filepath.Ext(rel)
+	var err error
+	switch change {
+	case "unchanged":
+	case "touched":
+		future := time.Now().Add(time.Hour)
+		err = os.Chtimes(abs, future, future)
+	case "edited":
+		err = os.WriteFile(abs, []byte(editedBody), 0o644)
+	case "deleted":
+		err = os.Remove(abs)
+	case "new":
+		givenWorkspaceFile(t, root, "extra"+ext, editedBody)
+		return []string{"extra" + ext}
+	case "moved":
+		err = os.Rename(abs, filepath.Join(root, "moved"+ext))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []string{rel, "moved" + ext}
+	default:
+		t.Fatalf("unknown change %q", change)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []string{rel}
+}
+
+// thenIndexedPaths checks the paths of the files table, in order.
+func thenIndexedPaths(t *testing.T, st *store.Store, want []string) {
+	t.Helper()
+	rows, err := st.DB().Query(`SELECT path FROM files ORDER BY path`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, p)
+	}
+	want = append([]string(nil), want...)
+	sort.Strings(want)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("indexed paths = %v, want %v", got, want)
+	}
+}
+
+// incrementalWant is what the second run must report and leave behind.
+type incrementalWant struct {
+	scanned, indexed, unchanged, deleted int
+	paths                                []string // the files table afterwards
+	renamed                              bool     // the symbol of editedBody is indexed
+}
+
+// expectedIncremental is the oracle of the matrix, from the comments of Run
+// and Result: Scanned counts "files of configured languages found"; a file is
+// "unchanged, or needs indexing" by its content, so a new modification time
+// alone is not a change; files that "vanished, became ignored, or lost their
+// language" are dropped. A moved file is one file gone and one file found.
+func expectedIncremental(change, ignored, language string) incrementalWant {
+	n := len(fixturePaths)
+	same := incrementalWant{scanned: n, unchanged: n, paths: fixturePaths}
+	if language == "not-configured" {
+		return same // such a file is never a candidate, whatever happens to it
+	}
+	without := func(drop string) []string {
+		var out []string
+		for _, p := range fixturePaths {
+			if p != drop {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	gone := incrementalWant{scanned: n - 1, unchanged: n - 1, deleted: 1, paths: without("lib.ps1")}
+	if ignored == "yes" {
+		if change == "new" {
+			return same // never indexed, and not found now
+		}
+		return gone
+	}
+	switch change {
+	case "unchanged", "touched":
+		return same
+	case "edited":
+		return incrementalWant{scanned: n, indexed: 1, unchanged: n - 1, paths: fixturePaths, renamed: true}
+	case "deleted":
+		return gone
+	case "new":
+		return incrementalWant{scanned: n + 1, indexed: 1, unchanged: n, paths: append(without(""), "extra.ps1"), renamed: true}
+	case "moved":
+		return incrementalWant{scanned: n, indexed: 1, unchanged: n - 1, deleted: 1, paths: append(without("lib.ps1"), "moved.ps1")}
+	}
+	panic("no expectation for " + change)
+}
+
+func TestIncrementalRunMatrix(t *testing.T) {
+	// Full: 24 combinations, and the conditions interact (an ignore rule or an
+	// unconfigured language overrides what the change alone would do).
+	m := matrixtest.Matrix{
+		Name: "incremental run by file change",
+		Dims: []matrixtest.Dim{
+			{Name: "change", Levels: []string{"unchanged", "touched", "edited", "deleted", "new", "moved"}},
+			{Name: "ignored", Levels: []string{"no", "yes"}},
+			{Name: "language", Levels: []string{"configured", "not-configured"}},
+		},
+		Strategy: matrixtest.Full,
+	}
+	matrixtest.Run(t, m, func(t *testing.T, c matrixtest.Combo) {
+		root, st, cfg := givenIndexedWorkspace(t)
+		target := "lib.ps1"
+		if c.Get("language") == "not-configured" {
+			target = "notes.txt"
+		}
+		names := whenFileChanges(t, root, target, c.Get("change"))
+		if c.Get("ignored") == "yes" {
+			givenIgnored(t, root, names...)
+		}
+
+		res := run(t, st, cfg, root, false)
+
+		want := expectedIncremental(c.Get("change"), c.Get("ignored"), c.Get("language"))
+		got := incrementalWant{scanned: res.Scanned, indexed: res.Indexed, unchanged: res.Unchanged, deleted: res.Deleted}
+		if got.scanned != want.scanned || got.indexed != want.indexed || got.unchanged != want.unchanged || got.deleted != want.deleted {
+			t.Errorf("scanned/indexed/unchanged/deleted = %d/%d/%d/%d, want %d/%d/%d/%d",
+				got.scanned, got.indexed, got.unchanged, got.deleted, want.scanned, want.indexed, want.unchanged, want.deleted)
+		}
+		if res.Failed != 0 || len(res.LangErrors) != 0 {
+			t.Errorf("failed = %d, language errors = %v", res.Failed, res.LangErrors)
+		}
+		thenIndexedPaths(t, st, want.paths)
+		wantRenamed := "0"
+		if want.renamed {
+			wantRenamed = "1"
+		}
+		if n := scalar(t, st, `SELECT count(*) FROM symbols WHERE name='Invoke-Renamed'`); n != wantRenamed {
+			t.Errorf("symbols named Invoke-Renamed = %s, want %s", n, wantRenamed)
+		}
+		// no row may outlive its file, in any table
+		for _, q := range []string{
+			`SELECT count(*) FROM symbols WHERE file_id NOT IN (SELECT id FROM files)`,
+			`SELECT count(*) FROM chunks WHERE file_id NOT IN (SELECT id FROM files)`,
+		} {
+			if n := scalar(t, st, q); n != "0" {
+				t.Errorf("%s = %s", q, n)
+			}
+		}
+		if a, b := scalar(t, st, `SELECT count(*) FROM chunks`), scalar(t, st, `SELECT count(*) FROM chunk_fts`); a != b {
+			t.Errorf("chunks %s vs chunk_fts %s", a, b)
+		}
+	})
+}
+
+// A forced run re-indexes every file, changed or not.
+func TestForcedRunReindexesEveryFile(t *testing.T) {
+	root, st, cfg := givenIndexedWorkspace(t)
+	res := run(t, st, cfg, root, true)
+	if res.Indexed != len(fixturePaths) || res.Unchanged != 0 || res.Deleted != 0 {
+		t.Fatalf("forced run = %+v", res)
+	}
+	thenIndexedPaths(t, st, fixturePaths)
+}
