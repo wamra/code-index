@@ -5,7 +5,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // dirSnapshot maps every entry under dir (relative path) to its bytes.
@@ -17,6 +20,10 @@ func dirSnapshot(t *testing.T, dir string) map[string][]byte {
 			return err
 		}
 		rel, _ := filepath.Rel(dir, p)
+		// SQLite may create -wal and -shm for a plain read-only open
+		if strings.HasSuffix(p, "-wal") || strings.HasSuffix(p, "-shm") {
+			return nil
+		}
 		if fi.IsDir() {
 			out[rel+"/"] = nil
 			return nil
@@ -117,8 +124,7 @@ func TestOpenReadOnlyNotAnIndex(t *testing.T) {
 
 func TestOpenReadOnlyWhileWritten(t *testing.T) {
 	ctx := context.Background()
-	dir := filepath.Join(t.TempDir(), ".index")
-	p := filepath.Join(dir, "code.db")
+	p := filepath.Join(t.TempDir(), ".index", "code.db")
 	w, err := Open(p)
 	if err != nil {
 		t.Fatal(err)
@@ -127,32 +133,51 @@ func TestOpenReadOnlyWhileWritten(t *testing.T) {
 	if err := w.SetMeta(ctx, "root", "/live"); err != nil {
 		t.Fatal(err)
 	}
-	names := func() []string {
-		es, _ := os.ReadDir(dir)
-		var n []string
-		for _, e := range es {
-			n = append(n, e.Name())
-		}
-		return n
-	}
-	before := names()
 	ro, err := OpenReadOnly(p)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer ro.Close()
 	if v, _ := ro.Meta(ctx, "root"); v != "/live" {
 		t.Fatalf("meta root = %q (a read-only open must see the writer's committed data)", v)
 	}
-	ro.Close()
-	after := names()
-	if len(before) != len(after) {
-		t.Fatalf("files before %v, after %v", before, after)
+}
+
+// A database whose -wal is missing or empty opens read-only and returns its rows.
+func TestOpenReadOnlyEmptyOrMissingWAL(t *testing.T) {
+	ctx := context.Background()
+	p := filepath.Join(t.TempDir(), "code.db")
+	st, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetMeta(ctx, "root", "/r"); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	for _, name := range []string{"no wal", "empty wal"} {
+		os.Remove(p + "-wal")
+		os.Remove(p + "-shm")
+		if name == "empty wal" {
+			if err := os.WriteFile(p+"-wal", nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ro, err := OpenReadOnly(p)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if v, _ := ro.Meta(ctx, "root"); v != "/r" {
+			t.Fatalf("%s: meta root = %q", name, v)
+		}
+		ro.Close()
 	}
 }
 
-func TestOpenReadOnlyIncompleteWAL(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, "code.db")
+// A leftover non-empty -wal without its -shm is no longer refused: SQLite
+// creates the -shm and recovers the log.
+func TestOpenReadOnlyWALWithoutSHM(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "code.db")
 	st, err := Open(p)
 	if err != nil {
 		t.Fatal(err)
@@ -161,9 +186,60 @@ func TestOpenReadOnlyIncompleteWAL(t *testing.T) {
 	if err := os.WriteFile(p+"-wal", []byte("leftover"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	before := dirSnapshot(t, dir)
-	if _, err := OpenReadOnly(p); err == nil {
-		t.Fatal("opened a database with a -wal but no -shm")
+	ro, err := OpenReadOnly(p)
+	if err != nil {
+		t.Fatalf("a -wal without a -shm should open read-only: %v", err)
 	}
-	sameSnapshot(t, before, dirSnapshot(t, dir))
+	ro.Close()
+}
+
+// The owner keeps committing and checkpointing (TRUNCATE rewrites the main
+// file) while readers open the database read-only. An immutable open failed
+// here with "database disk image is malformed" in about one open in five.
+func TestOpenReadOnlyWhileOwnerCheckpoints(t *testing.T) {
+	ctx := context.Background()
+	p := filepath.Join(t.TempDir(), ".index", "code.db")
+	w, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.SetMeta(ctx, "root", "/live"); err != nil {
+		t.Fatal(err)
+	}
+	var stop atomic.Bool
+	done := make(chan error, 1)
+	go func() {
+		var werr error
+		for i := 0; !stop.Load() && werr == nil; i++ {
+			if werr = w.SetMeta(ctx, "k", strings.Repeat("x", 1+i%5000)); werr != nil {
+				break
+			}
+			if _, werr = w.DB().ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); werr != nil {
+				break
+			}
+		}
+		done <- werr
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	opens := 0
+	for time.Now().Before(deadline) || opens < 200 {
+		ro, err := OpenReadOnly(p)
+		if err != nil {
+			stop.Store(true)
+			<-done
+			t.Fatalf("open %d: %v", opens, err)
+		}
+		if v, err := ro.Meta(ctx, "root"); err != nil || v != "/live" {
+			stop.Store(true)
+			<-done
+			t.Fatalf("open %d: meta root = %q, %v", opens, v, err)
+		}
+		ro.Close()
+		opens++
+	}
+	stop.Store(true)
+	if err := <-done; err != nil {
+		t.Fatalf("owner: %v", err)
+	}
 }

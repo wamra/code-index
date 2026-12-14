@@ -369,6 +369,11 @@ func treeSnapshot(t *testing.T, dir string) map[string]string {
 			out[rel] = "dir"
 			return nil
 		}
+		// a plain read-only open lets SQLite create the -wal and -shm files; the
+		// main database and the sources must stay byte for byte the same
+		if strings.HasSuffix(p, "-wal") || strings.HasSuffix(p, "-shm") {
+			return nil
+		}
 		b, err := os.ReadFile(p)
 		out[rel] = fmt.Sprintf("%d:%x", fi.Size(), sha256.Sum256(b))
 		return err

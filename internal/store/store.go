@@ -271,11 +271,18 @@ func CheckpointForMove(path string) (root string, err error) {
 }
 
 // OpenReadOnly opens the existing index at path for reading only. It never
-// creates the file or its directory, never applies the schema or a migration
-// and never changes the journal mode. A missing file, a file that is not an
-// index and a schema that lacks something search reads (an index made by an
-// older release, which Open would migrate) are errors, so a caller can skip
+// creates the main file or its directory, never applies the schema or a
+// migration and never changes the journal mode. A missing file, a file that is
+// not an index and a schema that lacks something search reads (an index made by
+// an older release, which Open would migrate) are errors, so a caller can skip
 // the database.
+//
+// The open is always a plain read-only one (mode=ro), never immutable: an
+// immutable reader takes no locks, so a checkpoint by the repo's own indexer can
+// rewrite the main file under it and the read fails as malformed. A plain
+// read-only open takes the shared locks and reads through the write-ahead log.
+// SQLite may create the -wal and -shm files next to the database, so the
+// directory must be writable.
 func OpenReadOnly(path string) (*Store, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -284,15 +291,8 @@ func OpenReadOnly(path string) (*Store, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	mode, err := readOnlyMode(path)
-	if err != nil {
-		return nil, err
-	}
 	q := url.Values{}
 	q.Add("mode", "ro")
-	if mode == "immutable" {
-		q.Add("immutable", "1")
-	}
 	q.Add("_pragma", "busy_timeout(2000)")
 	q.Add("_pragma", "query_only(1)")
 	db, err := openDB(path, q)
@@ -321,25 +321,4 @@ var readProbes = []string{
 	`SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH 'x' LIMIT 0`,
 	`SELECT rowid FROM summary_fts WHERE summary_fts MATCH 'x' LIMIT 0`,
 	`SELECT id, content_key, status, text FROM summaries LIMIT 0`,
-}
-
-// readOnlyMode decides how a database can be opened without creating a file.
-// SQLite creates the -shm and -wal files when a reader opens a write-ahead-log
-// database that has none, so:
-//
-//   - no -wal, or an empty one: everything is in the main file, so it is opened
-//     "immutable" (no locks, no side files; a leftover -shm is not looked at);
-//   - a non-empty -wal and its -shm: a writer (or a crashed one) left them, and a
-//     plain read-only open uses them and creates nothing;
-//   - a non-empty -wal without -shm would make SQLite create one, which is refused.
-func readOnlyMode(path string) (string, error) {
-	wal, shm := path+"-wal", path+"-shm"
-	wfi, werr := os.Stat(wal)
-	if werr != nil || wfi.Size() == 0 {
-		return "immutable", nil
-	}
-	if _, err := os.Stat(shm); err == nil {
-		return "ro", nil
-	}
-	return "", fmt.Errorf("it has a write-ahead log without its shared-memory file (%s, %s); open it once with code-index in its repo", filepath.Base(wal), filepath.Base(shm))
 }

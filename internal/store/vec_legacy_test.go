@@ -185,11 +185,9 @@ func TestLegacyVec0ReadOnlyReadsShadowTables(t *testing.T) {
 			}
 			f.checkRows(t, ro.DB())
 			f.checkNearest(t, ro.DB()) // the same KNN, from the shadow tables
-			// the read-only open changed nothing
-			for _, side := range []string{"-wal", "-shm"} {
-				if fi, err := os.Stat(path + side); err == nil && fi.Size() > 0 {
-					t.Errorf("%s has %d bytes after a read-only open", side, fi.Size())
-				}
+			// the read-only open wrote nothing to the log (the -shm file is scratch space)
+			if fi, err := os.Stat(path + "-wal"); err == nil && fi.Size() > 0 {
+				t.Errorf("-wal has %d bytes after a read-only open", fi.Size())
 			}
 			// direct SQL on the vec0 table names the conversion instead of a missing module
 			if _, err := ro.DB().Exec(`SELECT count(*) FROM chunk_vec`); err == nil || !strings.Contains(err.Error(), "convert") {
