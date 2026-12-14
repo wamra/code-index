@@ -231,10 +231,24 @@ func TestReferencesLocationLinksAndNull(t *testing.T) {
 func TestReaderSkipsStrayOutputAndStopsOnABadFrame(t *testing.T) {
 	cr, sw := io.Pipe()
 	sr, cw := io.Pipe()
-	go io.Copy(io.Discard, sr)
+	// every message the client writes arrives as one read; asked reports each
+	asked := make(chan string, 16)
+	go func() {
+		buf := make([]byte, 1<<16)
+		for {
+			n, err := sr.Read(buf)
+			if err != nil {
+				return
+			}
+			asked <- string(buf[:n])
+		}
+	}()
 	cl := lsp.NewClient(cr, cw, lsp.Spec{RequestTimeout: 5 * time.Second})
 	done := make(chan error, 1)
 	go func() { done <- cl.Call(context.Background(), "first", nil, nil) }()
+	if req := <-asked; !strings.Contains(req, `"method":"first"`) {
+		t.Fatalf("the client wrote %q", req)
+	}
 	go func() {
 		io.WriteString(sw, "log line on stdout\r\n")
 		io.WriteString(sw, frame(`this body is not JSON`))
@@ -248,6 +262,9 @@ func TestReaderSkipsStrayOutputAndStopsOnABadFrame(t *testing.T) {
 		t.Fatalf("the request after the stray output failed: %v", err)
 	}
 	go func() { done <- cl.Call(context.Background(), "second", nil, nil) }()
+	if req := <-asked; !strings.Contains(req, `"method":"second"`) {
+		t.Fatalf("the client wrote %q", req)
+	}
 	go io.WriteString(sw, "Content-Length: 99999999999999999999\r\n\r\n")
 	err := <-done
 	if err == nil || !strings.Contains(err.Error(), "bad Content-Length") || errors.Is(err, lsp.ErrClosed) {
