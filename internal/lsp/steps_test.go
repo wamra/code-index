@@ -20,14 +20,31 @@ import (
 // Reusable steps of the client tests: a scripted server on pipes, whose
 // answer to every request a test decides, and the fake server as a process.
 
-const envServe = "CODE_INDEX_LSP_TEST_SERVE"
+const (
+	envServe = "CODE_INDEX_LSP_TEST_SERVE"
+	// envNoise is the number of numbered lines the server writes to stderr
+	// between its first and its last line.
+	envNoise = "CODE_INDEX_LSP_TEST_NOISE"
+)
+
+const (
+	firstWords = "fake server: starting"
+	lastWords  = "fake server: reading requests"
+)
+
+func noiseLine(i int) string { return fmt.Sprintf("noise line %05d", i) }
 
 // TestMain turns the test binary into the fake language server when asked, so
-// that Start has a real process to launch. The server says one line on stderr
-// first, as real servers do.
+// that Start has a real process to launch. The server writes to stderr first,
+// as real servers do: a first line, the noise asked for, and a last line.
 func TestMain(m *testing.M) {
 	if os.Getenv(envServe) == "1" {
-		fmt.Fprintln(os.Stderr, "fake server: reading requests")
+		fmt.Fprintln(os.Stderr, firstWords)
+		n, _ := strconv.Atoi(os.Getenv(envNoise))
+		for i := 1; i <= n; i++ {
+			fmt.Fprintln(os.Stderr, noiseLine(i))
+		}
+		fmt.Fprintln(os.Stderr, lastWords)
 		lsptest.Main()
 		return
 	}
@@ -169,12 +186,13 @@ func givenScriptedServer(t *testing.T, s *script, timeout time.Duration) *lsp.Cl
 }
 
 // givenServerProcess launches the fake language server as a process of its
-// own, with the given CODE_INDEX_FAKE_LSP options, initialized for root.
-func givenServerProcess(t *testing.T, options, root string) *lsp.Client {
+// own, with the given CODE_INDEX_FAKE_LSP options and any further environment
+// entries, initialized for root.
+func givenServerProcess(t *testing.T, options, root string, env ...string) *lsp.Client {
 	t.Helper()
 	cl, err := lsp.Start(lsp.Spec{
 		Command: os.Args[0], Dir: root,
-		Env:            []string{envServe + "=1", "CODE_INDEX_FAKE_LSP=" + options},
+		Env:            append([]string{envServe + "=1", "CODE_INDEX_FAKE_LSP=" + options}, env...),
 		RequestTimeout: 10 * time.Second, StartupTimeout: 20 * time.Second,
 	})
 	if err != nil {

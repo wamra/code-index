@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,7 +49,7 @@ func TestStartTalksToAServerProcess(t *testing.T) {
 	if _, err := cl.DocumentSymbols(ctx, uri); !errors.As(err, &re) || re.Code != -32602 {
 		t.Errorf("documentSymbol after didClose: %v", err)
 	}
-	if got := cl.Stderr(); got != "fake server: reading requests" {
+	if got := cl.Stderr(); got != firstWords+"\n"+lastWords {
 		t.Errorf("stderr tail = %q", got)
 	}
 	cl.Close()
@@ -57,23 +59,109 @@ func TestStartTalksToAServerProcess(t *testing.T) {
 	}
 }
 
-// A server that exits in the middle of a request fails it with ErrClosed, and
-// the error carries the last line the server wrote to stderr.
-func TestServerProcessDyingNamesItsLastWords(t *testing.T) {
+// givenDyingServer is a server process that exits when asked for the symbols
+// of the file it returns the URI of.
+func givenDyingServer(t *testing.T, env ...string) (*lsp.Client, string) {
+	t.Helper()
 	root := t.TempDir()
 	file := filepath.Join(root, "boom.ps1")
 	if err := os.WriteFile(file, []byte("function F {\n}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cl := givenServerProcess(t, "diepath=boom", root)
+	cl := givenServerProcess(t, "diepath=boom", root, env...)
 	uri := lsp.PathToURI(file)
 	cl.DidOpen(uri, "powershell", 1, "function F {\n}\n")
+	return cl, uri
+}
+
+// A server that exits in the middle of a request fails it with ErrClosed, and
+// the error carries the last line the server wrote to stderr, not the first.
+func TestServerProcessDyingNamesItsLastWords(t *testing.T) {
+	cl, uri := givenDyingServer(t)
 	_, err := cl.DocumentSymbols(context.Background(), uri)
 	if !errors.Is(err, lsp.ErrClosed) {
 		t.Fatalf("err = %v, want ErrClosed", err)
 	}
-	if !strings.Contains(err.Error(), "(stderr: fake server: reading requests)") || !strings.HasPrefix(err.Error(), "textDocument/documentSymbol: ") {
-		t.Errorf("error = %q, want the request and the stderr tail", err)
+	if !strings.HasSuffix(err.Error(), "(stderr: "+lastWords+")") || !strings.HasPrefix(err.Error(), "textDocument/documentSymbol: ") {
+		t.Errorf("error = %q, want the request and the last stderr line", err)
+	}
+	if strings.Contains(err.Error(), firstWords) {
+		t.Errorf("error = %q carries the first stderr line", err)
+	}
+	if got := cl.Stderr(); got != firstWords+"\n"+lastWords {
+		t.Errorf("stderr = %q, want both lines", got)
+	}
+}
+
+// Only the last 4 KiB of what a server writes to stderr are kept.
+func TestStderrKeepsOnlyTheLastFourKiB(t *testing.T) {
+	const lines = 1000 // 17 bytes each: far more than 4 KiB
+	cl, uri := givenDyingServer(t, envNoise+"="+strconv.Itoa(lines))
+	_, err := cl.DocumentSymbols(context.Background(), uri)
+	if !errors.Is(err, lsp.ErrClosed) || !strings.HasSuffix(err.Error(), "(stderr: "+lastWords+")") {
+		t.Fatalf("err = %v, want ErrClosed with the last stderr line", err)
+	}
+	got := cl.Stderr()
+	// everything written, as the server wrote it
+	var all strings.Builder
+	all.WriteString(firstWords + "\n")
+	for i := 1; i <= lines; i++ {
+		all.WriteString(noiseLine(i) + "\n")
+	}
+	all.WriteString(lastWords + "\n")
+	whole := all.String()
+	if want := strings.TrimSpace(whole[len(whole)-4096:]); got != want {
+		t.Errorf("stderr holds %d bytes ending in %q, want the last 4096 bytes written (%d after trimming)", len(got), got[max(0, len(got)-40):], len(want))
+	}
+	if len(got) > 4096 || len(got) < 4000 {
+		t.Errorf("stderr holds %d bytes, want just under 4096", len(got))
+	}
+	if strings.Contains(got, firstWords) || strings.Contains(got, noiseLine(1)) || !strings.Contains(got, noiseLine(lines)) {
+		t.Errorf("stderr must hold the end of the output, not its start")
+	}
+}
+
+// "The server is starting" is recognized by the error code alone
+// (ServerNotInitialized, ContentModified) and by the message alone; the
+// request is sent again and its answer returned.
+func TestCallRetriesByCodeAloneAndByMessageAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+		msg  string
+	}{
+		{"ServerNotInitialized", -32002, "x"},
+		{"ContentModified", -32801, "x"},
+		{"message", -32000, "the workspace is still starting"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &script{answers: func(method string, n int) answer {
+				if n == 1 {
+					return answer{code: tc.code, msg: tc.msg}
+				}
+				return answer{result: `{"ok":true}`}
+			}}
+			cl := givenScriptedServer(t, s, 5*time.Second)
+			var got struct {
+				OK bool `json:"ok"`
+			}
+			if err := cl.Call(context.Background(), "workspace/symbol", nil, &got); err != nil || !got.OK {
+				t.Fatalf("Call = %v, result %+v; want success on the second attempt", err, got)
+			}
+			if r := s.received(); len(r) != 2 || r[0] != "workspace/symbol" || r[1] != "workspace/symbol" {
+				t.Errorf("the server received %v, want the request twice", r)
+			}
+		})
+	}
+	// neighbouring codes with a message that says nothing are not retried
+	for _, code := range []int{-32003, -32001, -32800, -32802} {
+		s := &script{answers: func(string, int) answer { return answer{code: code, msg: "x"} }}
+		cl := givenScriptedServer(t, s, 5*time.Second)
+		err := cl.Call(context.Background(), "workspace/symbol", nil, nil)
+		var re *lsp.RPCError
+		if !errors.As(err, &re) || re.Code != code || len(s.received()) != 1 {
+			t.Errorf("code %d: err = %v after %d request(s), want the error after one", code, err, len(s.received()))
+		}
 	}
 }
 
@@ -278,15 +366,25 @@ func TestReaderSkipsStrayOutputAndStopsOnABadFrame(t *testing.T) {
 }
 
 // A caller that gives up while the server is still starting gets its own
-// context's error, not a timeout.
+// context's error, not a timeout. The caller gives up as soon as the server
+// has the first request, well inside the wait before the second.
 func TestCallStopsRetryingWhenTheCallerGivesUp(t *testing.T) {
-	s := &script{answers: func(string, int) answer { return answer{code: -32002, msg: "not ready"} }}
+	arrived := make(chan struct{})
+	var once sync.Once
+	s := &script{answers: func(string, int) answer {
+		once.Do(func() { close(arrived) })
+		return answer{code: -32002, msg: "not ready"}
+	}}
 	cl := givenScriptedServer(t, s, 5*time.Second)
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go func() {
+		<-arrived
+		cancel()
+	}()
 	err := cl.Call(ctx, "workspace/symbol", nil, nil)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v, want the caller's deadline", err)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the caller's cancellation", err)
 	}
 	if n := len(s.received()); n < 1 || n > 2 {
 		t.Errorf("the server saw %d requests", n)

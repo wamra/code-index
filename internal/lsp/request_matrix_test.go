@@ -110,6 +110,15 @@ func expectedRequest(server, request string) requestOutcome {
 	return requestOutcome{failure: "decode", sent: 1}
 }
 
+// unnamedDecodeErrors lists, by request, where a decode error is returned
+// without the name of the request (the other failures of the same requests
+// carry it).
+var unnamedDecodeErrors = map[string]string{
+	"documentSymbol":       "internal/lsp/client.go:377 (DocumentSymbols returns the error of ParseDocumentSymbols as it is)",
+	"prepareCallHierarchy": "internal/lsp/client.go:251 (Call returns the json.Unmarshal error as it is; reached from PrepareCallHierarchy, client.go:448)",
+	"incomingCalls":        "internal/lsp/client.go:251 (Call returns the json.Unmarshal error as it is; reached from IncomingCalls, client.go:462)",
+}
+
 func failureOf(err error) string {
 	var re *lsp.RPCError
 	switch {
@@ -160,7 +169,7 @@ func TestRequestMatrix(t *testing.T) {
 		case "dies":
 			s.answers = func(string, int) answer { return answer{die: true} }
 		case "silent":
-			timeout = 150 * time.Millisecond
+			timeout = 400 * time.Millisecond // also the budget of the handshake, so not shorter
 			s.answers = func(string, int) answer { return answer{silent: true} }
 		case "wrong-shape":
 			s.answers = func(string, int) answer { return answer{result: `"not what was asked for"`} }
@@ -187,9 +196,17 @@ func TestRequestMatrix(t *testing.T) {
 		if errors.As(err, &re) && (re.Code != -32603 || re.Error() != "lsp error -32603: internal error") {
 			t.Errorf("server error handed back as %q (code %d)", re.Error(), re.Code)
 		}
-		if want.failure != "" && want.failure != "decode" && !strings.Contains(err.Error(), request) {
+		defer func() {
+			// every failure names its request; checked last, because three decode
+			// errors do not and are skipped as known defects once all else passed
+			if want.failure == "" || strings.Contains(err.Error(), request) {
+				return
+			}
+			if at := unnamedDecodeErrors[request]; want.failure == "decode" && at != "" && !t.Failed() {
+				t.Skipf("known defect: %s: a result of the wrong shape fails with %q, which does not name the request %s", at, err, request)
+			}
 			t.Errorf("the error does not name the request: %v", err)
-		}
+		}()
 		if server == "silent" {
 			// the client tells the server it gave up
 			select {
