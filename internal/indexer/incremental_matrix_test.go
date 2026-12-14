@@ -1,6 +1,8 @@
 package indexer_test
 
 import (
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wamra/code-index/internal/config"
+	"github.com/wamra/code-index/internal/indexer"
 	"github.com/wamra/code-index/internal/matrixtest"
 	"github.com/wamra/code-index/internal/store"
 )
@@ -222,4 +225,38 @@ func TestForcedRunReindexesEveryFile(t *testing.T) {
 		t.Fatalf("forced run = %+v", res)
 	}
 	thenIndexedPaths(t, st, fixturePaths)
+}
+
+// A file with a NUL byte in its first 8 KiB is binary: counted, never indexed.
+// A NUL byte further in does not make a file binary.
+func TestBinaryFilesAreCountedNotIndexed(t *testing.T) {
+	root, st, cfg := givenIndexedWorkspace(t)
+	givenWorkspaceFile(t, root, "blob.ps1", "function Invoke-Blob {\n}\n\x00\x01\x02")
+	givenWorkspaceFile(t, root, "late.ps1", "function Invoke-Late {\n}\n"+strings.Repeat("# padding\n", 900)+"\x00")
+
+	res := run(t, st, cfg, root, false)
+
+	if res.Binary != 1 || res.Indexed != 1 || res.Scanned != len(fixturePaths)+2 || res.Failed != 0 {
+		t.Fatalf("result = %+v, want 1 binary and 1 indexed of %d scanned", res, len(fixturePaths)+2)
+	}
+	thenIndexedPaths(t, st, append(append([]string(nil), fixturePaths...), "late.ps1"))
+	if n := scalar(t, st, `SELECT count(*) FROM symbols WHERE name='Invoke-Blob'`); n != "0" {
+		t.Errorf("symbols of the binary file = %s", n)
+	}
+}
+
+// One database indexes one workspace.
+func TestRunRefusesAnotherRoot(t *testing.T) {
+	root, st, cfg := givenIndexedWorkspace(t)
+	other := copyTree(t, fixturePS)
+
+	_, err := indexer.Run(context.Background(), st, cfg, indexer.Options{Root: other, Log: io.Discard, EmptyRetryDelays: fast})
+
+	if err == nil || err.Error() != "this database indexes "+root+", not "+other {
+		t.Fatalf("err = %v", err)
+	}
+	thenIndexedPaths(t, st, fixturePaths)
+	if got := scalar(t, st, `SELECT value FROM meta WHERE key='root'`); got != root {
+		t.Errorf("meta root = %q, want %q", got, root)
+	}
 }
