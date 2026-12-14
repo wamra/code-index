@@ -104,3 +104,17 @@ func thenChunkStates(t *testing.T, st *store.Store, embedded, parked, pending in
 		t.Errorf("chunk vectors = %d, want %d", got, embedded)
 	}
 }
+
+// drainBudget bounds every drain of the tests. A drain of a handful of rows
+// takes milliseconds; one that keeps finding work (parked rows handed out
+// again, say) would otherwise run until the test binary's own timeout.
+const drainBudget = 10 * time.Second
+
+// boundedCtx is a context that ends after drainBudget, so a drain that does
+// not finish fails its test with a deadline error instead of hanging.
+func boundedCtx(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), drainBudget)
+	t.Cleanup(cancel)
+	return ctx
+}

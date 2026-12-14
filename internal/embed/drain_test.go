@@ -1,7 +1,6 @@
 package embed_test
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -56,7 +55,7 @@ func TestDrainEmbedsPendingChunksOnce(t *testing.T) {
 	defer srv.Close()
 	st := newStore(t, 5)
 	e := embedder(t, srv.URL, "m", 32)
-	n, err := embed.Drain(context.Background(), st, e, embed.Opts{})
+	n, err := embed.Drain(boundedCtx(t), st, e, embed.Opts{})
 	if err != nil || n != 5 {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
@@ -66,11 +65,11 @@ func TestDrainEmbedsPendingChunksOnce(t *testing.T) {
 	if got := count(t, st, `SELECT count(*) FROM chunks WHERE embedded_at IS NOT NULL AND embed_fingerprint='`+e.Fingerprint()+`'`); got != 5 {
 		t.Errorf("embedded chunks with fingerprint = %d", got)
 	}
-	if fp, _ := st.Meta(context.Background(), "embed_fingerprint"); fp != e.Fingerprint() {
+	if fp, _ := st.Meta(boundedCtx(t), "embed_fingerprint"); fp != e.Fingerprint() {
 		t.Errorf("meta fingerprint = %q", fp)
 	}
 	before := srv.Texts.Load()
-	if n, err := embed.Drain(context.Background(), st, e, embed.Opts{}); err != nil || n != 0 || srv.Texts.Load() != before {
+	if n, err := embed.Drain(boundedCtx(t), st, e, embed.Opts{}); err != nil || n != 0 || srv.Texts.Load() != before {
 		t.Errorf("second drain: n=%d err=%v extra texts=%d", n, err, srv.Texts.Load()-before)
 	}
 }
@@ -79,7 +78,7 @@ func TestChangedFingerprintReembedsEverything(t *testing.T) {
 	srv := embedtest.New(32, "m1", "m2")
 	defer srv.Close()
 	st := newStore(t, 3)
-	ctx := context.Background()
+	ctx := boundedCtx(t)
 	if _, err := embed.Drain(ctx, st, embedder(t, srv.URL, "m1", 32), embed.Opts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +107,7 @@ func TestDrainProviderDownLeavesChunksPending(t *testing.T) {
 	defer srv.Close()
 	srv.Down.Store(true)
 	st := newStore(t, 2)
-	_, err := embed.Drain(context.Background(), st, embedder(t, srv.URL, "m", 16), embed.Opts{})
+	_, err := embed.Drain(boundedCtx(t), st, embedder(t, srv.URL, "m", 16), embed.Opts{})
 	if !errors.Is(err, provider.ErrDown) {
 		t.Fatalf("err = %v, want ErrDown", err)
 	}
@@ -123,17 +122,17 @@ func TestDailyCap(t *testing.T) {
 	st := newStore(t, 5)
 	now := func() time.Time { return time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC) }
 	e := embedder(t, srv.URL, "m", 16)
-	n, err := embed.Drain(context.Background(), st, e, embed.Opts{MaxPerDay: 3, Now: now})
+	n, err := embed.Drain(boundedCtx(t), st, e, embed.Opts{MaxPerDay: 3, Now: now})
 	var capErr *embed.ErrDailyCap
 	if !errors.As(err, &capErr) || n != 3 {
 		t.Fatalf("n=%d err=%v, want 3 embedded and ErrDailyCap", n, err)
 	}
-	if pending, _ := embed.Pending(context.Background(), st); pending != 2 {
+	if pending, _ := embed.Pending(boundedCtx(t), st); pending != 2 {
 		t.Errorf("pending = %d", pending)
 	}
 	// next UTC day: the rest goes through
 	next := func() time.Time { return now().Add(24 * time.Hour) }
-	if n, err := embed.Drain(context.Background(), st, e, embed.Opts{MaxPerDay: 3, Now: next}); err != nil || n != 2 {
+	if n, err := embed.Drain(boundedCtx(t), st, e, embed.Opts{MaxPerDay: 3, Now: next}); err != nil || n != 2 {
 		t.Errorf("next day: n=%d err=%v", n, err)
 	}
 }
@@ -147,7 +146,7 @@ func TestDrainLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Release()
-	if _, err := embed.Drain(context.Background(), st, embedder(t, srv.URL, "m", 16), embed.Opts{}); !errors.Is(err, embed.ErrLocked) {
+	if _, err := embed.Drain(boundedCtx(t), st, embedder(t, srv.URL, "m", 16), embed.Opts{}); !errors.Is(err, embed.ErrLocked) {
 		t.Errorf("err = %v, want ErrLocked", err)
 	}
 }
@@ -160,10 +159,10 @@ func TestUnknownDimsAreDetected(t *testing.T) {
 	if e.Dims() != 0 {
 		t.Fatalf("dims = %d, want 0 before the probe", e.Dims())
 	}
-	if n, err := embed.Drain(context.Background(), st, e, embed.Opts{}); err != nil || n != 2 {
+	if n, err := embed.Drain(boundedCtx(t), st, e, embed.Opts{}); err != nil || n != 2 {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
-	if d, _ := st.VecDims(context.Background()); d != 24 {
+	if d, _ := st.VecDims(boundedCtx(t)); d != 24 {
 		t.Errorf("vec dims = %d", d)
 	}
 }

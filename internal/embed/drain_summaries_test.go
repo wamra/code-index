@@ -1,7 +1,6 @@
 package embed_test
 
 import (
-	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -18,7 +17,7 @@ import (
 func summaryStore(t *testing.T) *store.Store {
 	t.Helper()
 	st := newStore(t, 3)
-	ctx := context.Background()
+	ctx := boundedCtx(t)
 	db := st.DB()
 	db.Exec(`UPDATE chunks SET summary_key='k1' WHERE id IN (1,2)`)
 	db.Exec(`UPDATE chunks SET summary_key='k2' WHERE id=3`)
@@ -34,7 +33,7 @@ func TestDrainEmbedsEachSummaryOnce(t *testing.T) {
 	srv := embedtest.New(32, "m")
 	defer srv.Close()
 	st := summaryStore(t)
-	ctx := context.Background()
+	ctx := boundedCtx(t)
 	e := embedder(t, srv.URL, "m", 32)
 
 	// off by default (Opts.Summaries): chunks only
@@ -80,7 +79,7 @@ func TestSummaryTextChangeAndFingerprintReembed(t *testing.T) {
 	srv := embedtest.New(32, "m1", "m2")
 	defer srv.Close()
 	st := summaryStore(t)
-	ctx := context.Background()
+	ctx := boundedCtx(t)
 	e1 := embedder(t, srv.URL, "m1", 32)
 	if _, err := embed.DrainAll(ctx, st, e1, embed.Opts{Summaries: true}); err != nil {
 		t.Fatal(err)
@@ -123,7 +122,7 @@ func TestSummariesCountAgainstTheDailyCap(t *testing.T) {
 	srv := embedtest.New(16, "m")
 	defer srv.Close()
 	st := summaryStore(t)
-	ctx := context.Background()
+	ctx := boundedCtx(t)
 	now := func() time.Time { return time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC) }
 	e := embedder(t, srv.URL, "m", 16)
 	// 3 chunks use 3 of the 4 slots; one summary gets the last one
@@ -150,7 +149,7 @@ func TestSummariesRespectTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Release()
-	if _, err := embed.DrainAll(context.Background(), st, embedder(t, srv.URL, "m", 16), embed.Opts{Summaries: true}); !errors.Is(err, embed.ErrLocked) {
+	if _, err := embed.DrainAll(boundedCtx(t), st, embedder(t, srv.URL, "m", 16), embed.Opts{Summaries: true}); !errors.Is(err, embed.ErrLocked) {
 		t.Errorf("err = %v, want ErrLocked", err)
 	}
 }

@@ -69,7 +69,7 @@ func TestDrainMatrix(t *testing.T) {
 		Strategy: matrixtest.Full,
 	}
 	matrixtest.Run(t, m, func(t *testing.T, c matrixtest.Combo) {
-		ctx := context.Background()
+		ctx := boundedCtx(t)
 		pending := map[string]int{"one": 1, "one-batch": matrixBatch, "one-batch-and-one": matrixBatch + 1}[c.Get("pending")]
 		withSummaries := c.Is("summaries", "on")
 		want := expectedDrain(c.Get("embedder"), pending, withSummaries)
@@ -141,7 +141,7 @@ func TestDrainMatrix(t *testing.T) {
 func TestDrainStopsAtTheDeadline(t *testing.T) {
 	st := newStore(t, 3)
 	e := &scripted{dims: 4}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(boundedCtx(t))
 	e.fail = func([]string) error { cancel(); return context.Canceled }
 	n, err := embed.Drain(ctx, st, e, embed.Opts{})
 	if !errors.Is(err, context.Canceled) || n != 0 {
@@ -154,24 +154,24 @@ func TestDrainStopsAtTheDeadline(t *testing.T) {
 func TestDrainWithoutADetectableSize(t *testing.T) {
 	st := newStore(t, 1)
 	e := &scripted{dims: 0, width: 4}
-	if _, err := embed.Drain(context.Background(), st, e, embed.Opts{}); !errors.Is(err, provider.ErrBroken) {
+	if _, err := embed.Drain(boundedCtx(t), st, e, embed.Opts{}); !errors.Is(err, provider.ErrBroken) {
 		t.Fatalf("err = %v, want ErrBroken", err)
 	}
-	if d, _ := st.VecDims(context.Background()); d != 0 {
+	if d, _ := st.VecDims(boundedCtx(t)); d != 0 {
 		t.Errorf("vector tables were created at size %d", d)
 	}
 	down := &scripted{dims: 0, fail: func([]string) error { return provider.ErrDown }}
-	if _, err := embed.Drain(context.Background(), st, down, embed.Opts{}); !errors.Is(err, provider.ErrDown) {
+	if _, err := embed.Drain(boundedCtx(t), st, down, embed.Opts{}); !errors.Is(err, provider.ErrDown) {
 		t.Fatalf("probe against an unreachable provider: %v", err)
 	}
-	if n, err := embed.Pending(context.Background(), st); n != 1 || err != nil {
+	if n, err := embed.Pending(boundedCtx(t), st); n != 1 || err != nil {
 		t.Errorf("pending = %d, %v", n, err)
 	}
 }
 
 // A summary the embedder refuses is parked for that embedder and not asked again.
 func TestRefusedSummaryIsParked(t *testing.T) {
-	ctx := context.Background()
+	ctx := boundedCtx(t)
 	st := newStore(t, 2)
 	givenUsedSummaries(t, st, 2)
 	e := &scripted{dims: 4, fail: refuseTexts(func(s string) bool { return s == "summary number 1" })}
@@ -203,7 +203,7 @@ func TestDailyCapMessageAndQuery(t *testing.T) {
 
 	// the cap is already used up: nothing is sent; with nothing pending it is no error
 	st := newStore(t, 2)
-	ctx := context.Background()
+	ctx := boundedCtx(t)
 	if err := store.AddUsage(ctx, st.DB(), store.UsageEmbed, 5, fixedDay()); err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func (hosted) Verify(ctx context.Context) error {
 // A model that runs off this machine is refused before anything is sent,
 // reset or counted.
 func TestDrainRefusesAHostedModel(t *testing.T) {
-	ctx := context.Background()
+	ctx := boundedCtx(t)
 	st := newStore(t, 2)
 	e := hosted{&scripted{dims: 4}}
 	if _, err := embed.Drain(ctx, st, e, embed.Opts{Now: fixedDay}); !errors.Is(err, provider.ErrRemoteModel) {
@@ -264,13 +264,13 @@ func TestDrainOnAClosedIndex(t *testing.T) {
 	if err := st.DB().Close(); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := embed.Drain(context.Background(), st, e, embed.Opts{}); err == nil || n != 0 {
+	if n, err := embed.Drain(boundedCtx(t), st, e, embed.Opts{}); err == nil || n != 0 {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
 	if e.calls.Load() != 0 {
 		t.Errorf("%d requests were sent", e.calls.Load())
 	}
-	if _, err := embed.Pending(context.Background(), st); err == nil {
+	if _, err := embed.Pending(boundedCtx(t), st); err == nil {
 		t.Error("Pending succeeded on a closed index")
 	}
 }

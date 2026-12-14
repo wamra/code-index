@@ -161,17 +161,21 @@ func TestStashThenRestoreKeepsTheVectorOfUnchangedText(t *testing.T) {
 func TestRestoreVectorsWithoutVectorsOrFingerprint(t *testing.T) {
 	ctx := context.Background()
 	st := open(t)
-	if n, err := st.RestoreVectors(ctx, false); n != 0 || err != nil {
-		t.Errorf("no vector table: %d, %v", n, err)
-	}
-	if err := st.EnsureVec(ctx, 4); err != nil {
-		t.Fatal(err)
-	}
 	givenFile(t, st.DB(), 1, "a.sh", "ok")
 	givenChunk(t, st.DB(), 1, 1, "sha")
 	if _, err := st.DB().Exec(`INSERT INTO vec_stash VALUES (1,'sha','','t',?)`, vecBytes([]float32{1, 2, 3, 4})); err != nil {
 		t.Fatal(err)
 	}
+	// an index without vector tables has nothing to restore into, and must
+	// not throw the stash away either
+	if n, err := st.RestoreVectors(ctx, false); n != 0 || err != nil {
+		t.Errorf("no vector table: %d, %v", n, err)
+	}
+	thenCount(t, st, 1, "stash rows kept without vector tables", `SELECT count(*) FROM vec_stash`)
+	if err := st.EnsureVec(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+	thenCount(t, st, 1, "stash rows", `SELECT count(*) FROM vec_stash`)
 	if n, err := st.RestoreVectors(ctx, true); n != 0 || err != nil {
 		t.Errorf("no fingerprint: %d, %v", n, err)
 	}

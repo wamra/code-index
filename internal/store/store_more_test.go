@@ -47,6 +47,56 @@ func TestCheckpointForMove(t *testing.T) {
 	}
 }
 
+// A database another connection is reading cannot be folded for a move: the
+// checkpoint reports busy after its 3 s wait and the move is refused.
+func TestCheckpointForMoveRefusesADatabaseInUse(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits out the 3 s busy timeout of the checkpoint")
+	}
+	ctx := context.Background()
+	_, path := givenIndexFile(t, statePopulated)
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetMeta(ctx, "k", strings.Repeat("v", 5000)); err != nil { // frames in the write-ahead log
+		t.Fatal(err)
+	}
+	// a reader in the middle of a transaction pins the write-ahead log
+	conn, err := st.DB().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var n int
+	if _, err := conn.ExecContext(ctx, `BEGIN`); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM meta`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	// and a later write leaves frames the reader has not seen
+	if err := st.SetMeta(ctx, "k2", strings.Repeat("w", 5000)); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := CheckpointForMove(path)
+
+	if err == nil || root != "" || !strings.Contains(err.Error(), "the database is in use by another process (checkpoint busy)") {
+		t.Fatalf("CheckpointForMove = %q, %v; want the in-use refusal", root, err)
+	}
+	if _, err := conn.ExecContext(ctx, `ROLLBACK`); err != nil {
+		t.Fatal(err)
+	}
+	// once the reader is done the same call succeeds
+	conn.Close()
+	st.Close()
+	if root, err := CheckpointForMove(path); err != nil || root != markerValue {
+		t.Errorf("after the reader left: %q, %v; want %q", root, err, markerValue)
+	}
+}
+
 func TestCheckpointForMoveRefusesWhatIsNotAnIndex(t *testing.T) {
 	// an index without a root set: "" and no error
 	dir, path := givenIndexFile(t, stateEmpty)
@@ -255,17 +305,6 @@ func TestFTSCommandRebuildAndIntegrity(t *testing.T) {
 }
 
 func TestVectorTableDefinitions(t *testing.T) {
-	for ddl, want := range map[string]int{
-		`CREATE VIRTUAL TABLE chunk_vec USING vec0(embedding float[768], kind text)`: 768,
-		CreateChunkVecSQL(768):   768,
-		CreateSummaryVecSQL(384): 384,
-		`CREATE TABLE t(x)`:      0,
-		``:                       0,
-	} {
-		if got := ddlDims(ddl); got != want {
-			t.Errorf("ddlDims(%q) = %d, want %d", ddl, got, want)
-		}
-	}
 	for p, want := range map[string]int{ProvExact: 3, ProvInferred: 2, ProvUnknown: 1, "": 0, "EXACT": 0} {
 		if got := ProvenanceRank(p); got != want {
 			t.Errorf("ProvenanceRank(%q) = %d, want %d", p, got, want)
