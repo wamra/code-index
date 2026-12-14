@@ -37,9 +37,14 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
+        # The text is docs/releases/<tag>.md, which scripts/release-notes.sh writes from the
+        # local coverage run and which is committed before the tag.
         run: |
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          [ -s "$notes" ] || { echo "$notes is missing: write it with scripts/release-notes.sh before the tag" >&2; exit 1; }
+          if grep -q '^EDIT:' "$notes"; then echo "$notes still has an EDIT: line" >&2; exit 1; fi
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.zip dist/checksums.txt \
-            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file "$notes" --verify-tag
 
   # The installable plugin: launcher plus the six binaries, listed by the wammy-plugins marketplace,
   # plugin.json version taken from the tag, one orphan commit. This push is the
