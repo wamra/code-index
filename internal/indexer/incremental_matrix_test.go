@@ -2,10 +2,12 @@ package indexer_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -269,5 +271,84 @@ func TestRunRefusesAnotherRoot(t *testing.T) {
 	thenIndexedPaths(t, st, fixturePaths)
 	if got := scalar(t, st, `SELECT value FROM meta WHERE key='root'`); got != root {
 		t.Errorf("meta root = %q, want %q", got, root)
+	}
+}
+
+// Edges skipped by --no-edges are owed: the next run computes them without
+// indexing a file again.
+func TestEdgesOwedAfterNoEdgesAreComputedByTheNextRun(t *testing.T) {
+	root := copyTree(t, fixturePS)
+	st := openStore(t)
+	cfg := fakeCfg("refs", psExts...)
+	edgesMeta := func() string { return scalar(t, st, `SELECT value FROM meta WHERE key='edges_lang:fake'`) }
+
+	res, err := indexer.Run(context.Background(), st, cfg, indexer.Options{Root: root, NoEdges: true, Log: io.Discard, EmptyRetryDelays: fast})
+	if err != nil || res.Indexed != len(fixturePaths) || res.EdgeLangs != 0 || res.Edges != 0 {
+		t.Fatalf("run without edges = %+v, %v", res, err)
+	}
+	if got := edgesMeta(); got != "" || scalar(t, st, `SELECT count(*) FROM edges`) != "0" {
+		t.Fatalf("after --no-edges: marker %q, want empty (owed) and no edge stored", got)
+	}
+
+	res = run(t, st, cfg, root, false)
+	if res.Unchanged != len(fixturePaths) || res.Indexed != 0 || res.EdgeLangs != 1 || res.Edges == 0 {
+		t.Fatalf("run that owes edges = %+v, want the edges of one language and no file indexed", res)
+	}
+	if got := scalar(t, st, `SELECT count(*) FROM edges`); got != strconv.Itoa(res.Edges) || edgesMeta() == "" {
+		t.Errorf("%s edge(s) stored for %d reported, marker %q; want them equal and a fingerprint", got, res.Edges, edgesMeta())
+	}
+	// nothing is owed afterwards
+	if res = run(t, st, cfg, root, false); res.EdgeLangs != 0 || res.Edges != 0 || res.Unchanged != len(fixturePaths) {
+		t.Errorf("a run with nothing to do = %+v", res)
+	}
+}
+
+// A language server that cannot start when no file needs indexing fails no
+// file: the run leaves the index as it is and notes that the LSP edges were
+// skipped (extractors/README.md, the table of notes).
+func TestMissingServerWithNothingToIndexIsANote(t *testing.T) {
+	// indexed without edges, so that the language owes edges and nothing else:
+	// a marker of another configuration would make every file due again
+	root := copyTree(t, fixturePS)
+	st := openStore(t)
+	if res, err := indexer.Run(context.Background(), st, fakeCfg("", psExts...), indexer.Options{Root: root, NoEdges: true, Log: io.Discard, EmptyRetryDelays: fast}); err != nil || res.Indexed != len(fixturePaths) {
+		t.Fatalf("first run = %+v, %v", res, err)
+	}
+	broken := config.Config{Languages: map[string]config.Language{
+		"fake": {Command: "no-such-language-server-anywhere", Extensions: psExts, LanguageID: "fake", StartupTimeoutS: 20, RequestTimeoutS: 10},
+	}}.Resolved()
+
+	res := run(t, st, broken, root, false)
+
+	if res.Unchanged != len(fixturePaths) || res.Indexed != 0 || res.Failed != 0 || len(res.LangErrors) != 0 || len(res.FileErrors) != 0 {
+		t.Fatalf("result = %+v, want every file unchanged and none failed", res)
+	}
+	noted := 0
+	for _, n := range res.Notes {
+		if strings.HasPrefix(n, "fake: no language server (") && strings.HasSuffix(n, "); LSP edges skipped") && strings.Contains(n, "no-such-language-server-anywhere") {
+			noted++
+		}
+	}
+	if noted != 1 {
+		t.Errorf("notes = %q, want one that says the LSP edges were skipped and why", res.Notes)
+	}
+	thenIndexedPaths(t, st, fixturePaths)
+	if got := scalar(t, st, `SELECT count(*) FROM files WHERE status='ok'`); got != strconv.Itoa(len(fixturePaths)) {
+		t.Errorf("%s file(s) still ok, want all %d", got, len(fixturePaths))
+	}
+}
+
+// A run that is cancelled returns the context's error and indexes nothing more.
+func TestRunStopsWhenCancelled(t *testing.T) {
+	root := copyTree(t, fixturePS)
+	st := openStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err := indexer.Run(ctx, st, fakeCfg("", psExts...), indexer.Options{Root: root, Log: io.Discard, EmptyRetryDelays: fast})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v (result %+v), want the cancellation", err, res)
+	}
+	if got := scalar(t, st, `SELECT count(*) FROM files WHERE status='ok'`); got != "0" {
+		t.Errorf("%s file(s) indexed by a cancelled run", got)
 	}
 }
