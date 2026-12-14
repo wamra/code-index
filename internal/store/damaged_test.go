@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -78,6 +81,46 @@ func TestOperationsOnAnIndexWithAMissingTableRollBack(t *testing.T) {
 			thenCount(t, st, 1, "summaries with the first text", `SELECT count(*) FROM summaries WHERE content_key='orphan' AND text='text of orphan'`)
 			if c.dropped != "chunks" {
 				thenCount(t, st, 1, "embedded chunks", `SELECT count(*) FROM chunks WHERE embedded_at=?`, stashTime)
+			}
+		})
+	}
+}
+
+// A database in which a name of the schema is taken by something else (here a
+// view) is not an index: Open says the migration failed and leaves the object
+// as it found it.
+func TestOpenRefusesADatabaseWhoseTablesAreSomethingElse(t *testing.T) {
+	for _, name := range []string{"files", "edges", "symbols", "chunks", "summaries", "meta"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "index.sqlite")
+			db, err := sql.Open("sqlite3", "file:"+filepath.ToSlash(path))
+			if err == nil {
+				_, err = db.Exec(`CREATE VIEW ` + name + ` AS SELECT 1 AS id`)
+				db.Close()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			st, err := Open(path)
+			if err == nil {
+				st.Close()
+				t.Fatalf("Open accepted a database whose %s is a view", name)
+			}
+			// SQLite names the view as the obstacle; every step but the last write
+			// to meta is reported as a failed migration
+			if !strings.Contains(strings.ToLower(err.Error()), "view") || (name != "meta" && !strings.HasPrefix(err.Error(), "migrate: ")) {
+				t.Errorf("err = %v, want a failed migration that names the view", err)
+			}
+
+			db, err = sql.Open("sqlite3", "file:"+filepath.ToSlash(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var typ string
+			if err := db.QueryRow(`SELECT type FROM sqlite_master WHERE name = ?`, name).Scan(&typ); err != nil || typ != "view" {
+				t.Errorf("%s is now %q, %v; want the view left in place", name, typ, err)
 			}
 		})
 	}

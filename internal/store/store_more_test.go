@@ -95,6 +95,7 @@ func TestCheckpointForMoveRefusesADatabaseInUse(t *testing.T) {
 	if root, err := CheckpointForMove(path); err != nil || root != markerValue {
 		t.Errorf("after the reader left: %q, %v; want %q", root, err, markerValue)
 	}
+	thenIsCurrentIndex(t, path, "k2", strings.Repeat("w", 5000))
 }
 
 func TestCheckpointForMoveRefusesWhatIsNotAnIndex(t *testing.T) {
@@ -509,5 +510,36 @@ func TestOpenBelowAFileFails(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(file); string(b) != "x" {
 		t.Error("the file was changed")
+	}
+}
+
+// The reader of old vec0 tables supports one float vector column and text or
+// integer metadata columns, and says what it cannot read.
+func TestParseLegacyDefinitions(t *testing.T) {
+	d, err := parseLegacyDef("CREATE VIRTUAL TABLE chunk_vec USING vec0(embedding  float[768], Kind TEXT, lang text, rank INTEGER, n int)")
+	if err != nil || d.dims != 768 {
+		t.Fatalf("dims = %d, %v", d.dims, err)
+	}
+	want := []legacyCol{{"kind", metaText}, {"lang", metaText}, {"rank", metaInteger}, {"n", metaInteger}}
+	if len(d.meta) != len(want) {
+		t.Fatalf("metadata columns = %+v, want %+v", d.meta, want)
+	}
+	for i := range want {
+		if d.meta[i] != want[i] {
+			t.Errorf("column %d = %+v, want %+v", i, d.meta[i], want[i])
+		}
+	}
+	for ddl, msg := range map[string]string{
+		"CREATE VIRTUAL TABLE v USING vec0": "unreadable vec0 definition",
+		") backwards (":                     "unreadable vec0 definition",
+		"CREATE VIRTUAL TABLE v USING vec0(embedding float[4], extra blob)":         `unsupported vec0 column "extra blob"`,
+		"CREATE VIRTUAL TABLE v USING vec0(embedding float[4], second float[8])":    `unsupported vec0 column "second float[8]"`,
+		"CREATE VIRTUAL TABLE v USING vec0(embedding float[4] distance_metric=cos)": "unsupported vec0 column",
+		"CREATE VIRTUAL TABLE v USING vec0(kind text)":                              "no float vector column",
+		"CREATE VIRTUAL TABLE v USING vec0(embedding float[0])":                     "no float vector column",
+	} {
+		if _, err := parseLegacyDef(ddl); err == nil || !strings.Contains(err.Error(), msg) {
+			t.Errorf("parseLegacyDef(%q) = %v, want an error with %q", ddl, err, msg)
+		}
 	}
 }
