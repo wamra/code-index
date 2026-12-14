@@ -68,6 +68,7 @@ func givenQuestions(t *testing.T, text string) string {
 }
 
 func TestRunWritesTheJSONReport(t *testing.T) {
+	needGrep(t) // every run includes the grep strategy
 	repo := givenRepo(t)
 	t.Setenv("CODE_INDEX_PEERS", "must-not-reach-the-binary")
 	out, err := whenBenchRuns(t, "--repo", repo, "--questions", givenQuestions(t, questionFile), "--json")
@@ -119,6 +120,7 @@ func TestRunWritesTheJSONReport(t *testing.T) {
 }
 
 func TestRunOptions(t *testing.T) {
+	needGrep(t) // every run includes the grep strategy
 	repo := givenRepo(t)
 	questions := givenQuestions(t, questionFile)
 

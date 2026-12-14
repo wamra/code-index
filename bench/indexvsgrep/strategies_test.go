@@ -25,23 +25,64 @@ type indexOutcome struct {
 // location of each file the index named; callers and impact are one command,
 // repeated as PATH:LINE for the candidate in the question's defined_in file
 // when the name is ambiguous; without such a candidate the question is left
-// with a note. The counts follow from what the fake binary prints.
-func expectedIndex(kind, name string) indexOutcome {
-	switch kind {
-	case "definition":
-		return indexOutcome{commands: []string{"code-index search Alpha"}, found: 1, cited: 1, relevant: 1, withReads: 2}
-	case "concept":
-		// two existing files named, one of them the answer; the third token names no file
-		return indexOutcome{commands: []string{"code-index search 'how are widgets built'"}, found: 1, cited: 2, relevant: 1, withReads: 3}
+// with a note.
+//
+// The counts are worked out from the lines the stand-in binary prints
+// (fakeSearch, fakeCallSites, fakeCandidates) by these rules: a location is
+// cited when a command printed it and its file exists in the repository; it
+// is relevant, and the answer found, when it is the location the question
+// expects; a run with reads makes one more call per distinct file cited. The
+// stand-in's lines are test data, so this checks how the strategy reads and
+// counts output, not what a real index would answer.
+func expectedIndex(kind, name, expected string) indexOutcome {
+	var o indexOutcome
+	var printed []string
+	search := func(query, shown string) {
+		o.commands = append(o.commands, "code-index search "+shown)
+		printed = append(printed, fakeSearch[query]...)
 	}
-	switch name {
-	case "unique":
-		return indexOutcome{commands: []string{"code-index " + kind + " Alpha"}, found: 1, cited: 1, relevant: 1}
-	case "ambiguous-resolved":
-		// the two candidates are cited too
-		return indexOutcome{commands: []string{"code-index " + kind + " Dup", "code-index " + kind + " lib/b.go:6"}, found: 1, cited: 3, relevant: 1}
+	graph := func(symbol string) {
+		o.commands = append(o.commands, "code-index "+kind+" "+symbol)
+		if symbol == ambiguousName {
+			printed = append(printed, fakeCandidates...)
+			return
+		}
+		printed = append(printed, fakeCallSites[symbol]...)
 	}
-	return indexOutcome{commands: []string{"code-index " + kind + " Dup"}, cited: 2, note: "ambiguous name, no candidate in defined_in"}
+	reads := false
+	switch {
+	case kind == "definition":
+		search("Alpha", "Alpha")
+		reads = true
+	case kind == "concept":
+		search("how are widgets built", "'how are widgets built'")
+		reads = true
+	case name == "unique":
+		graph("Alpha")
+	case name == "ambiguous-resolved":
+		graph(ambiguousName)
+		graph("lib/b.go:6") // the candidate in defined_in
+	default:
+		graph(ambiguousName)
+		o.note = "ambiguous name, no candidate in defined_in"
+	}
+	cited, files := map[string]bool{}, map[string]bool{}
+	for _, line := range printed {
+		loc := strings.Fields(line)[0]
+		file := loc[:strings.Index(loc, ":")]
+		if _, exists := repoFiles[file]; !exists {
+			continue
+		}
+		cited[loc], files[file] = true, true
+	}
+	o.cited = len(cited)
+	if cited[expected] {
+		o.found, o.relevant = 1, 1
+	}
+	if reads {
+		o.withReads = len(o.commands) + len(files)
+	}
+	return o
 }
 
 func TestIndexStrategyMatrix(t *testing.T) {
@@ -62,25 +103,26 @@ func TestIndexStrategyMatrix(t *testing.T) {
 	}
 	matrixtest.Run(t, m, func(t *testing.T, c matrixtest.Combo) {
 		kind, name := c.Get("kind"), c.Get("name")
-		want := expectedIndex(kind, name)
 		e := givenEnv(t)
 		q := Question{ID: "q", Kind: kind}
-		var expected []Item
+		var truth string // the location the question expects
 		switch kind {
 		case "definition":
-			q.Symbol, expected = "Alpha", items(t, "lib/a.go:3-5")
+			q.Symbol, truth = "Alpha", "lib/a.go:3-5"
 		case "concept":
-			q.Query, q.Grep, expected = "how are widgets built", "widget", items(t, "lib/b.go:1-4")
+			q.Query, q.Grep, truth = "how are widgets built", "widget", "lib/b.go:1-4"
 		default:
 			switch name {
 			case "unique":
-				q.Symbol, expected = "Alpha", items(t, "main.go:4")
+				q.Symbol, truth = "Alpha", "main.go:4"
 			case "ambiguous-resolved":
-				q.Symbol, q.DefinedIn, expected = "Dup", "lib/b.go", items(t, "main.go:5")
+				q.Symbol, q.DefinedIn, truth = ambiguousName, "lib/b.go", "main.go:5"
 			default:
-				q.Symbol, q.DefinedIn, expected = "Dup", "lib/c.go", items(t, "main.go:5")
+				q.Symbol, q.DefinedIn, truth = ambiguousName, "lib/c.go", "main.go:5"
 			}
 		}
+		expected := items(t, truth)
+		want := expectedIndex(kind, name, truth)
 
 		o := e.RunIndex(q, expected)
 		if got := cmds(o); !reflect.DeepEqual(got, want.commands) {

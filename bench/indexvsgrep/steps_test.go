@@ -55,29 +55,27 @@ func fakeCodeIndex(args []string) int {
 			os.Getenv("CODE_INDEX_EMBED"), os.Getenv("CODE_INDEX_EMBED_PROVIDER"), os.Getenv("CODE_INDEX_EMBED_MODEL"), os.Getenv("CODE_INDEX_PEERS"))
 		fmt.Println("  note this line is not kept")
 	case "search":
-		switch rest {
-		case "Alpha":
-			fmt.Println("lib/a.go:3-5 function Alpha")
-		case "how are widgets built":
-			fmt.Println("lib/b.go:1-4 function BuildWidget")
-			fmt.Println("lib/a.go:3-5 function Alpha")
-			fmt.Println("lib/gone.go:1-2 a file that does not exist")
-		default:
-			fmt.Println("no results")
+		lines, ok := fakeSearch[rest]
+		if !ok {
+			lines = []string{"no results"}
+		}
+		for _, l := range lines {
+			fmt.Println(l)
 		}
 	case "callers", "impact":
-		switch rest {
-		case "Alpha":
-			fmt.Println("main.go:4 main calls Alpha")
-		case "Dup":
-			fmt.Fprintln(os.Stderr, `"Dup" is ambiguous (2 candidates):`)
-			fmt.Fprintln(os.Stderr, "  lib/a.go:7 function Dup")
-			fmt.Fprintln(os.Stderr, "  lib/b.go:6 function Dup")
+		if rest == ambiguousName {
+			fmt.Fprintf(os.Stderr, "%q is ambiguous (%d candidates):\n", rest, len(fakeCandidates))
+			for _, l := range fakeCandidates {
+				fmt.Fprintln(os.Stderr, "  "+l)
+			}
 			return 1
-		case "lib/b.go:6":
-			fmt.Println("main.go:5 main calls Dup")
-		default:
-			fmt.Println("no callers")
+		}
+		lines, ok := fakeCallSites[rest]
+		if !ok {
+			lines = []string{"no callers"}
+		}
+		for _, l := range lines {
+			fmt.Println(l)
 		}
 	default:
 		fmt.Fprintln(os.Stderr, "unknown command", args[0])
@@ -85,6 +83,26 @@ func fakeCodeIndex(args []string) int {
 	}
 	return 0
 }
+
+// What the fake binary prints, as data, so that the expectations of the tests
+// are worked out from the same lines by a stated rule and not copied from a run.
+// Every line starts with the location it cites.
+var (
+	// fakeSearch: the lines of `search QUERY`.
+	fakeSearch = map[string][]string{
+		"Alpha":                 {"lib/a.go:3-5 function Alpha"},
+		"how are widgets built": {"lib/b.go:1-4 function BuildWidget", "lib/a.go:3-5 function Alpha", "lib/gone.go:1-2 a file that does not exist"},
+	}
+	// fakeCallSites: the lines of `callers SYMBOL` and `impact SYMBOL`.
+	fakeCallSites = map[string][]string{
+		"Alpha":      {"main.go:4 main calls Alpha"},
+		"lib/b.go:6": {"main.go:5 main calls Dup"},
+	}
+	// fakeCandidates: the candidates listed when the symbol is ambiguousName.
+	fakeCandidates = []string{"lib/a.go:7 function Dup", "lib/b.go:6 function Dup"}
+)
+
+const ambiguousName = "Dup"
 
 var repoFiles = map[string]string{
 	"lib/a.go": "package lib\n\nfunc Alpha() int {\n\treturn Beta() + 1\n}\n\nfunc Dup() {}\n",
