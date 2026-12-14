@@ -29,10 +29,11 @@ func statusOf(t *testing.T, root string) string {
 	return gitRun(t, root, "status", "--short", "-uall")
 }
 
+// countsOf is the stats output without the lines a move or an index run may change (location, time of the last run).
 func countsOf(t *testing.T) string {
 	t.Helper()
 	out := mustOK(t, "stats")
-	return regexp.MustCompile(`(?m)^(database|workspace):.*\n`).ReplaceAllString(out, "")
+	return regexp.MustCompile(`(?m)^(database|workspace|last index):.*\n`).ReplaceAllString(out, "")
 }
 
 // Scenario A: a bare name in the central file is a file in .index/, and git status stays clean.
