@@ -123,12 +123,9 @@ type incrementalWant struct {
 // "unchanged, or needs indexing" by its content, so a new modification time
 // alone is not a change; files that "vanished, became ignored, or lost their
 // language" are dropped. A moved file is one file gone and one file found.
-func expectedIncremental(change, ignored, language string) incrementalWant {
+func expectedIncremental(change, ignored string) incrementalWant {
 	n := len(fixturePaths)
 	same := incrementalWant{scanned: n, unchanged: n, paths: fixturePaths}
-	if language == "not-configured" {
-		return same // such a file is never a candidate, whatever happens to it
-	}
 	without := func(drop string) []string {
 		var out []string
 		for _, p := range fixturePaths {
@@ -160,61 +157,75 @@ func expectedIncremental(change, ignored, language string) incrementalWant {
 	panic("no expectation for " + change)
 }
 
+// thenIncremental checks the result of a second run and the index it left.
+func thenIncremental(t *testing.T, st *store.Store, res indexer.Result, want incrementalWant) {
+	t.Helper()
+	if res.Scanned != want.scanned || res.Indexed != want.indexed || res.Unchanged != want.unchanged || res.Deleted != want.deleted {
+		t.Errorf("scanned/indexed/unchanged/deleted = %d/%d/%d/%d, want %d/%d/%d/%d",
+			res.Scanned, res.Indexed, res.Unchanged, res.Deleted, want.scanned, want.indexed, want.unchanged, want.deleted)
+	}
+	if res.Failed != 0 || len(res.LangErrors) != 0 {
+		t.Errorf("failed = %d, language errors = %v", res.Failed, res.LangErrors)
+	}
+	thenIndexedPaths(t, st, want.paths)
+	wantRenamed := "0"
+	if want.renamed {
+		wantRenamed = "1"
+	}
+	if n := scalar(t, st, `SELECT count(*) FROM symbols WHERE name='Invoke-Renamed'`); n != wantRenamed {
+		t.Errorf("symbols named Invoke-Renamed = %s, want %s", n, wantRenamed)
+	}
+	// no row may outlive its file, in any table
+	for _, q := range []string{
+		`SELECT count(*) FROM symbols WHERE file_id NOT IN (SELECT id FROM files)`,
+		`SELECT count(*) FROM chunks WHERE file_id NOT IN (SELECT id FROM files)`,
+	} {
+		if n := scalar(t, st, q); n != "0" {
+			t.Errorf("%s = %s", q, n)
+		}
+	}
+	if a, b := scalar(t, st, `SELECT count(*) FROM chunks`), scalar(t, st, `SELECT count(*) FROM chunk_fts`); a != b {
+		t.Errorf("chunks %s vs chunk_fts %s", a, b)
+	}
+}
+
 func TestIncrementalRunMatrix(t *testing.T) {
-	// Full: 24 combinations, and the conditions interact (an ignore rule or an
-	// unconfigured language overrides what the change alone would do).
+	// Full: 12 combinations, and the conditions interact (an ignore rule
+	// overrides what the change alone would do).
 	m := matrixtest.Matrix{
 		Name: "incremental run by file change",
 		Dims: []matrixtest.Dim{
 			{Name: "change", Levels: []string{"unchanged", "touched", "edited", "deleted", "new", "moved"}},
 			{Name: "ignored", Levels: []string{"no", "yes"}},
-			{Name: "language", Levels: []string{"configured", "not-configured"}},
 		},
 		Strategy: matrixtest.Full,
 	}
 	matrixtest.Run(t, m, func(t *testing.T, c matrixtest.Combo) {
 		root, st, cfg := givenIndexedWorkspace(t)
-		target := "lib.ps1"
-		if c.Get("language") == "not-configured" {
-			target = "notes.txt"
-		}
-		names := whenFileChanges(t, root, target, c.Get("change"))
-		if c.Get("ignored") == "yes" {
+		names := whenFileChanges(t, root, "lib.ps1", c.Get("change"))
+		if c.Is("ignored", "yes") {
 			givenIgnored(t, root, names...)
 		}
 
 		res := run(t, st, cfg, root, false)
 
-		want := expectedIncremental(c.Get("change"), c.Get("ignored"), c.Get("language"))
-		got := incrementalWant{scanned: res.Scanned, indexed: res.Indexed, unchanged: res.Unchanged, deleted: res.Deleted}
-		if got.scanned != want.scanned || got.indexed != want.indexed || got.unchanged != want.unchanged || got.deleted != want.deleted {
-			t.Errorf("scanned/indexed/unchanged/deleted = %d/%d/%d/%d, want %d/%d/%d/%d",
-				got.scanned, got.indexed, got.unchanged, got.deleted, want.scanned, want.indexed, want.unchanged, want.deleted)
-		}
-		if res.Failed != 0 || len(res.LangErrors) != 0 {
-			t.Errorf("failed = %d, language errors = %v", res.Failed, res.LangErrors)
-		}
-		thenIndexedPaths(t, st, want.paths)
-		wantRenamed := "0"
-		if want.renamed {
-			wantRenamed = "1"
-		}
-		if n := scalar(t, st, `SELECT count(*) FROM symbols WHERE name='Invoke-Renamed'`); n != wantRenamed {
-			t.Errorf("symbols named Invoke-Renamed = %s, want %s", n, wantRenamed)
-		}
-		// no row may outlive its file, in any table
-		for _, q := range []string{
-			`SELECT count(*) FROM symbols WHERE file_id NOT IN (SELECT id FROM files)`,
-			`SELECT count(*) FROM chunks WHERE file_id NOT IN (SELECT id FROM files)`,
-		} {
-			if n := scalar(t, st, q); n != "0" {
-				t.Errorf("%s = %s", q, n)
-			}
-		}
-		if a, b := scalar(t, st, `SELECT count(*) FROM chunks`), scalar(t, st, `SELECT count(*) FROM chunk_fts`); a != b {
-			t.Errorf("chunks %s vs chunk_fts %s", a, b)
-		}
+		thenIncremental(t, st, res, expectedIncremental(c.Get("change"), c.Get("ignored")))
 	})
+}
+
+// A file of no configured language is never a candidate: whatever happens to
+// it, and whether or not it is ignored, the second run finds nothing to do.
+func TestFilesOfNoConfiguredLanguageAreLeftAlone(t *testing.T) {
+	nothing := incrementalWant{scanned: len(fixturePaths), unchanged: len(fixturePaths), paths: fixturePaths}
+	for _, change := range []string{"edited", "deleted", "new", "moved"} {
+		t.Run(change, func(t *testing.T) {
+			root, st, cfg := givenIndexedWorkspace(t)
+			names := whenFileChanges(t, root, "notes.txt", change)
+			thenIncremental(t, st, run(t, st, cfg, root, false), nothing)
+			givenIgnored(t, root, names...)
+			thenIncremental(t, st, run(t, st, cfg, root, false), nothing)
+		})
+	}
 }
 
 // A forced run re-indexes every file, changed or not.

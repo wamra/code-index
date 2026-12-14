@@ -100,8 +100,8 @@ func TestSearchRouteMatrix(t *testing.T) {
 	plain := setup(t)
 	embedded := givenEmbeddedWorkspace(t, e)
 
-	// Full: 32 combinations; the route depends on the mode, the embeddings
-	// and, in auto mode, the shape of the query together.
+	// Full: 20 combinations after the exclusion; the route depends on the mode
+	// and the embeddings together and, in auto mode only, on the shape of the query.
 	m := matrixtest.Matrix{
 		Name: "search route by mode and embeddings",
 		Dims: []matrixtest.Dim{
@@ -110,6 +110,10 @@ func TestSearchRouteMatrix(t *testing.T) {
 			{Name: "query", Levels: []string{"identifier", "plain-language"}},
 		},
 		Strategy: matrixtest.Full,
+		Exclude: []matrixtest.Exclusion{{
+			Reason: "only auto looks at the shape of the query; fts, vector and hybrid route an identifier as any other text, so one query shape stands for both",
+			Match:  func(c matrixtest.Combo) bool { return !c.Is("mode", "auto") && c.Is("query", "identifier") },
+		}},
 	}
 	matrixtest.Run(t, m, func(t *testing.T, c matrixtest.Combo) {
 		want := expectedRoute(c.Get("mode"), c.Get("embeddings"), c.Get("query"))
