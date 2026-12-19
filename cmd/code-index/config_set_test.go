@@ -22,8 +22,10 @@ func TestConfigJSONAndSet(t *testing.T) {
 			Enum    []string `json:"enum"`
 			Value   any      `json:"value"`
 			Default any      `json:"default"`
+			Source  string   `json:"source"`
 			Help    string   `json:"help"`
 		} `json:"settable"`
+		Preset string `json:"preset"`
 	}
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		t.Fatal(err)
@@ -31,7 +33,16 @@ func TestConfigJSONAndSet(t *testing.T) {
 	if doc.Schema != "config/1" || doc.File != e.cfgPath || doc.Effective["index"] == nil || len(doc.Settable) != 16 {
 		t.Fatalf("doc: schema %q file %q settable %d", doc.Schema, doc.File, len(doc.Settable))
 	}
+	if doc.Preset == "" || doc.Effective["_from_preset"] == nil {
+		t.Errorf("preset not reported: %q", doc.Preset)
+	}
 	for _, s := range doc.Settable {
+		if s.Source == "" {
+			t.Errorf("%s has no source", s.Key)
+		}
+		if s.Key == "summarize.enabled" && s.Source != "preset" && s.Source != "default" {
+			t.Errorf("summarize.enabled source %q", s.Source)
+		}
 		if s.Key == "index.auto" && (s.Type != "enum" || len(s.Enum) != 3 || s.Value != "edit" || s.Default != "edit") {
 			t.Errorf("index.auto: %+v", s)
 		}
@@ -64,16 +75,23 @@ func TestConfigJSONAndSet(t *testing.T) {
 	if b, _ := os.ReadFile(e.cfgPath + ".bak"); string(b) != string(cfgBefore) {
 		t.Error("the .bak is not the previous file")
 	}
+	if b, _ := os.ReadFile(e.cfgPath); strings.Contains(string(b), "summarize") || strings.Contains(string(b), "auto_summarize") {
+		t.Errorf("a preset-derived key was written:\n%s", b)
+	}
 	var after struct {
 		Settable []struct {
-			Key   string `json:"key"`
-			Value any    `json:"value"`
+			Key    string `json:"key"`
+			Value  any    `json:"value"`
+			Source string `json:"source"`
 		} `json:"settable"`
 	}
 	json.Unmarshal([]byte(mustOK(t, "config", "--json")), &after)
 	vals := map[string]any{}
 	for _, s := range after.Settable {
 		vals[s.Key] = s.Value
+		if s.Key == "search.default_k" && s.Source != "central file (repos entry)" {
+			t.Errorf("source of an explicit key: %q", s.Source)
+		}
 	}
 	if vals["search.default_k"] != float64(4) || vals["index.auto"] != "session" {
 		t.Errorf("values after set: %v %v", vals["search.default_k"], vals["index.auto"])

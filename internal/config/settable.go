@@ -336,3 +336,66 @@ func cloneMap(m map[string]any) map[string]any {
 	}
 	return out
 }
+
+// envOf names the environment variable that overrides a settable key.
+var envOf = map[string]string{
+	"embed.enabled": "CODE_INDEX_EMBED", "embed.model": "CODE_INDEX_EMBED_MODEL", "summarize.model": "CODE_INDEX_SUMMARIZE_MODEL",
+	"index.auto": "CODE_INDEX_AUTO", "paths.peers": "CODE_INDEX_PEERS",
+}
+
+// KeySources says where the value of each settable key comes from, for config
+// --json: "env:NAME", "repo file", "central file (repos entry)", "central file",
+// "preset" (the capacity preset's default, c is the effective config) or
+// "default". It only reads files. A value that comes from "preset" or "default"
+// is never written by config set unless asked for explicitly.
+func KeySources(central, root string, c Config, getenv func(string) string) map[string]string {
+	has := func(raw map[string]any, key string) bool {
+		section, name, _ := strings.Cut(key, ".")
+		sec, _ := raw[section].(map[string]any)
+		_, ok := sec[name]
+		return ok
+	}
+	load := func(p string) map[string]any {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil
+		}
+		var m map[string]any
+		_ = json.Unmarshal(b, &m)
+		return m
+	}
+	top := load(central)
+	var entry map[string]any
+	if repos, ok := top["repos"].(map[string]any); ok {
+		if g, _, _, _, err := readFile(central); err == nil {
+			if canon, err := canonKeys(g.Repos); err == nil {
+				if k, ok := canon[canonPath(root)]; ok {
+					entry, _ = repos[k].(map[string]any)
+				}
+			}
+		}
+	}
+	repo := load(RepoPath(root))
+	fromPreset := map[string]bool{}
+	for _, k := range c.PresetFromKeys() {
+		fromPreset[k] = true
+	}
+	out := map[string]string{}
+	for _, s := range Settable {
+		switch {
+		case envOf[s.Key] != "" && getenv(envOf[s.Key]) != "":
+			out[s.Key] = "env:" + envOf[s.Key]
+		case has(repo, s.Key) && (strings.HasPrefix(s.Key, "index.") || strings.HasPrefix(s.Key, "search.")):
+			out[s.Key] = "repo file"
+		case has(entry, s.Key):
+			out[s.Key] = "central file (repos entry)"
+		case has(top, s.Key):
+			out[s.Key] = "central file"
+		case fromPreset[s.Key]:
+			out[s.Key] = "preset"
+		default:
+			out[s.Key] = "default"
+		}
+	}
+	return out
+}

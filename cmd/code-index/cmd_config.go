@@ -105,18 +105,24 @@ func configJSON(path string, out, errw io.Writer) int {
 		Enum    []string `json:"enum,omitempty"`
 		Value   any      `json:"value"`
 		Default any      `json:"default"`
-		Help    string   `json:"help"`
+		// Source says where the value comes from: env:NAME, repo file, central
+		// file (repos entry), central file, preset (the capacity preset's
+		// default) or default. Only an explicit key is ever written by config set.
+		Source string `json:"source"`
+		Help   string `json:"help"`
 	}
+	sources := config.KeySources(path, root, r, os.Getenv)
 	var keys []settable
 	for _, s := range config.Settable {
-		keys = append(keys, settable{s.Key, s.Type, s.Enum, s.Current(r), s.Default(), s.Help})
+		keys = append(keys, settable{s.Key, s.Type, s.Enum, s.Current(r), s.Default(), sources[s.Key], s.Help})
 	}
 	doc := struct {
 		Schema    string          `json:"schema"`
 		File      string          `json:"file"`
 		Effective json.RawMessage `json:"effective"`
+		Preset    string          `json:"preset"`
 		Settable  []settable      `json:"settable"`
-	}{"config/1", path, config.Effective(c, src, os.Getenv, workspace.DBPath(root, homeDir(), c.Paths.DB, os.Getenv)), keys}
+	}{"config/1", path, config.Effective(c, src, os.Getenv, workspace.DBPath(root, homeDir(), c.Paths.DB, os.Getenv)), r.PresetLine(), keys}
 	enc := json.NewEncoder(out)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
