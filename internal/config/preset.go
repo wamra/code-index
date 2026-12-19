@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -127,7 +128,7 @@ func PresetValid(name string) bool {
 type presetState struct {
 	chosen   string   // auto, lite, standard, full or custom
 	resolved string   // the concrete preset (chosen unless it was auto)
-	by       string   // "CODE_INDEX_PRESET", "config file", "plugin option" or "default"
+	by       string   // "CODE_INDEX_PRESET", "config", "plugin option" or "default"
 	machine  Machine  // measured, when chosen is auto
 	fromKeys []string // keys whose value came from the preset
 	err      error    // an invalid CODE_INDEX_PRESET
@@ -140,11 +141,11 @@ func applyPreset(c *Config, getenv func(string) string) {
 	switch v := strings.ToLower(strings.TrimSpace(getenv(presetEnv))); {
 	case v != "" && !PresetValid(v):
 		st.err = fmt.Errorf("%s: %q is not a preset (%s)", presetEnv, v, strings.Join(PresetNames, ", "))
-		st.chosen, st.by = PresetCustom, presetEnv
+		st.chosen, st.by = PresetCustom, "env "+presetEnv
 	case v != "":
-		st.chosen, st.by = v, presetEnv
+		st.chosen, st.by = v, "env "+presetEnv
 	case c.Preset != "":
-		st.chosen, st.by = c.Preset, "config file"
+		st.chosen, st.by = c.Preset, "config"
 	default:
 		st.chosen, st.by = DefaultPreset, "default"
 		if v := strings.ToLower(strings.TrimSpace(getenv(PluginPresetEnv))); v != "" && PresetValid(v) {
@@ -176,7 +177,8 @@ func applyPreset(c *Config, getenv func(string) string) {
 }
 
 // PresetLine says which preset applies and how it was chosen, for config,
-// doctor and status: "auto -> lite (8 GiB RAM, 8 CPUs), chosen by default".
+// doctor and status: "auto -> lite (11.7 GiB RAM, 8 CPUs)", with the source in
+// square brackets when the choice did not come from the default: "lite [env CODE_INDEX_PRESET]".
 func (c Config) PresetLine() string {
 	st := c.preset
 	if st.chosen == "" {
@@ -190,7 +192,10 @@ func (c Config) PresetLine() string {
 		}
 		s += fmt.Sprintf(" -> %s (%s, %d CPUs)", st.resolved, ram, st.machine.CPUs)
 	}
-	return s + ", chosen by " + st.by
+	if st.by != "default" {
+		s += " [" + st.by + "]"
+	}
+	return s
 }
 
 // PresetFromKeys lists the keys whose value is the preset's default.
@@ -200,11 +205,19 @@ func (c Config) PresetFromKeys() []string { return c.preset.fromKeys }
 func (c Config) PresetName() string { return c.preset.resolved }
 
 func gib(b uint64) string {
-	g := float64(b) / (1 << 30)
-	if g == float64(int64(g)) {
-		return strconv.FormatInt(int64(g), 10) + " GiB"
+	return strings.TrimSuffix(strconv.FormatFloat(float64(b)/(1<<30), 'f', 1, 64), ".0") + " GiB"
+}
+
+// SummariesState says whether summaries are on for the status check "summaries":
+// "on", "off (preset lite)" when the preset switched them off, else "off (config)".
+func (c Config) SummariesState() string {
+	switch {
+	case c.Summarize.Enabled == nil || *c.Summarize.Enabled:
+		return "on"
+	case slices.Contains(c.preset.fromKeys, "summarize.enabled"):
+		return "off (preset " + c.preset.resolved + ")"
 	}
-	return strconv.FormatFloat(g, 'f', 1, 64) + " GiB"
+	return "off (config)"
 }
 
 // SummarizeBudget is how long one manual summarize run may take: summarize.budget_s,

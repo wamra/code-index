@@ -61,22 +61,22 @@ func TestPresetOptionRanksBelowEnvironmentAndConfigKey(t *testing.T) {
 		return got.Preset
 	}
 	// manual terminal run: the saved plugin option
-	if got := show(); got != "lite, chosen by plugin option" {
+	if got := show(); got != "lite [plugin option]" {
 		t.Errorf("saved option: %q", got)
 	}
 	// the variable Claude Code sets for hook processes beats the saved file
 	t.Setenv(config.PluginPresetEnv, "full")
-	if got := show(); got != "full, chosen by plugin option" {
+	if got := show(); got != "full [plugin option]" {
 		t.Errorf("hook env: %q", got)
 	}
 	// a preset key in config.json beats both
 	patchConfig(t, e, map[string]any{"preset": "standard"})
-	if got := show(); got != "standard, chosen by config file" {
+	if got := show(); got != "standard [config]" {
 		t.Errorf("config key: %q", got)
 	}
 	// CODE_INDEX_PRESET beats everything
 	t.Setenv("CODE_INDEX_PRESET", "custom")
-	if got := show(); got != "custom, chosen by CODE_INDEX_PRESET" {
+	if got := show(); got != "custom [env CODE_INDEX_PRESET]" {
 		t.Errorf("env: %q", got)
 	}
 }

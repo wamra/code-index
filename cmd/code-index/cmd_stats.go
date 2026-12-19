@@ -476,6 +476,10 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 func summarizerCheck(ctx context.Context, cfg config.Config, add func(level, name, format string, a ...any)) {
 	sc := cfg.Summarize
 	if sc.Enabled != nil && !*sc.Enabled {
+		if cfg.SummariesState() != "off (config)" {
+			add("ok", "summarizer", "disabled by the %s preset (summarize.enabled defaults to false there; set it to true in config.json, or preset to custom): no summaries are made", cfg.PresetName())
+			return
+		}
 		add("ok", "summarizer", "disabled (summarize.enabled is false): no summaries are made")
 		return
 	}

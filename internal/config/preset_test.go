@@ -78,7 +78,7 @@ func TestAutoPresetLiteSwitchesSummariesOffByDefault(t *testing.T) {
 	if *c.Summarize.Enabled || *c.Index.AutoSummarize {
 		t.Errorf("lite: summarize.enabled %v auto_summarize %v", *c.Summarize.Enabled, *c.Index.AutoSummarize)
 	}
-	if got := c.PresetLine(); got != "auto -> lite (8 GiB RAM, 8 CPUs), chosen by default" {
+	if got := c.PresetLine(); got != "auto -> lite (8 GiB RAM, 8 CPUs)" {
 		t.Errorf("line = %q", got)
 	}
 	if strings.Join(c.PresetFromKeys(), ",") != "summarize.enabled,index.auto_summarize" {
@@ -122,15 +122,15 @@ func TestPresetPrecedence(t *testing.T) {
 	}
 	// the environment beats the key, the key beats the plugin option, which beats auto
 	c, _, _ = loadPreset(t, `{"preset":"full"}`, "", map[string]string{"CODE_INDEX_PRESET": "custom", PluginPresetEnv: "lite"})
-	if c.PresetName() != PresetCustom || !strings.Contains(c.PresetLine(), "CODE_INDEX_PRESET") {
+	if c.PresetName() != PresetCustom || !strings.Contains(c.PresetLine(), "[env CODE_INDEX_PRESET]") {
 		t.Errorf("env: %s", c.PresetLine())
 	}
 	c, _, _ = loadPreset(t, `{"preset":"full"}`, "", map[string]string{PluginPresetEnv: "lite"})
-	if c.PresetName() != PresetFull || !strings.Contains(c.PresetLine(), "config file") {
+	if c.PresetName() != PresetFull || !strings.Contains(c.PresetLine(), "[config]") {
 		t.Errorf("key over plugin option: %s", c.PresetLine())
 	}
 	c, _, _ = loadPreset(t, `{}`, "", map[string]string{PluginPresetEnv: "full"})
-	if c.PresetName() != PresetFull || !strings.Contains(c.PresetLine(), "plugin option") {
+	if c.PresetName() != PresetFull || !strings.Contains(c.PresetLine(), "[plugin option]") {
 		t.Errorf("plugin option over auto: %s", c.PresetLine())
 	}
 	// a plugin option of auto, or one that is not a preset, leaves the automatic choice
@@ -197,7 +197,7 @@ func TestEffectiveShowsThePreset(t *testing.T) {
 	if err := json.Unmarshal(Effective(c, src, env(nil), ""), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Preset != "auto -> lite (8 GiB RAM, 8 CPUs), chosen by default" || got.Summarize.Enabled || got.Summarize.BudgetS != 600 ||
+	if got.Preset != "auto -> lite (8 GiB RAM, 8 CPUs)" || got.Summarize.Enabled || got.Summarize.BudgetS != 600 ||
 		strings.Join(got.FromPreset, ",") != "summarize.enabled,index.auto_summarize" {
 		t.Errorf("effective: %+v", got)
 	}
@@ -209,5 +209,30 @@ func TestStarterConfigLeavesPresetKeysUnset(t *testing.T) {
 		if strings.Contains(out, k) {
 			t.Errorf("config init pins %s, which would defeat a preset:\n%s", k, out)
 		}
+	}
+}
+
+func TestPresetLineFormatsRAMWithOneDecimal(t *testing.T) {
+	withPreset(t, Machine{gb * 117 / 10, 8})
+	c, _, _ := loadPreset(t, `{}`, "", nil)
+	if got := c.PresetLine(); got != "auto -> lite (11.7 GiB RAM, 8 CPUs)" {
+		t.Errorf("line = %q", got)
+	}
+	c, _, _ = loadPreset(t, `{"preset":"full"}`, "", map[string]string{"CODE_INDEX_PRESET": "lite"})
+	if got := c.PresetLine(); got != "lite [env CODE_INDEX_PRESET]" {
+		t.Errorf("line = %q", got)
+	}
+}
+
+func TestSummariesState(t *testing.T) {
+	withPreset(t, Machine{8 * gb, 8})
+	if c, _, _ := loadPreset(t, `{}`, "", nil); c.SummariesState() != "off (preset lite)" {
+		t.Errorf("lite: %s", c.SummariesState())
+	}
+	if c, _, _ := loadPreset(t, `{"summarize":{"enabled":false}}`, "", nil); c.SummariesState() != "off (config)" {
+		t.Errorf("config off: %s", c.SummariesState())
+	}
+	if c, _, _ := loadPreset(t, `{"summarize":{"enabled":true}}`, "", nil); c.SummariesState() != "on" {
+		t.Errorf("on: %s", c.SummariesState())
 	}
 }

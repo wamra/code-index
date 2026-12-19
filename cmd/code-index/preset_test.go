@@ -33,7 +33,7 @@ func TestConfigShowsThePresetAndWhatItSupplied(t *testing.T) {
 	if err := json.Unmarshal([]byte(mustOK(t, "config")), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Preset != "auto -> lite (8 GiB RAM, 8 CPUs), chosen by CODE_INDEX_PRESET" || got.Summarize.Enabled || got.Summarize.BudgetS != 600 ||
+	if got.Preset != "auto -> lite (8 GiB RAM, 8 CPUs) [env CODE_INDEX_PRESET]" || got.Summarize.Enabled || got.Summarize.BudgetS != 600 ||
 		!strings.Contains(strings.Join(got.FromPreset, ","), "summarize.enabled") {
 		t.Fatalf("config: %+v", got)
 	}
@@ -127,5 +127,40 @@ func TestRepoFilePresetIsDroppedWithANote(t *testing.T) {
 	_, _, errw := cli(t, "config")
 	if !strings.Contains(errw, "ignored preset") {
 		t.Fatalf("no note:\n%s", errw)
+	}
+}
+
+func TestStatusAndDoctorNameThePresetThatTurnedSummariesOff(t *testing.T) {
+	e := setupOpts(t, "", "")
+	mustOK(t, "index", e.root, "--quiet")
+	check := func() string {
+		var doc statusDoc
+		if err := json.Unmarshal([]byte(mustOK(t, "status", "--json")), &doc); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range doc.Indexes[0].Checks {
+			if c.Name == "summaries" {
+				return c.Status + ":" + c.Detail
+			}
+		}
+		return "missing"
+	}
+	t.Setenv("CODE_INDEX_PRESET", "lite")
+	if got := check(); got != "info:off (preset lite)" {
+		t.Errorf("lite: %s", got)
+	}
+	if out := mustOK(t, "doctor", "--no-index"); !strings.Contains(out, "disabled by the lite preset") {
+		t.Errorf("doctor:\n%s", out)
+	}
+	patchConfig(t, e, map[string]any{"summarize": map[string]any{"enabled": false}})
+	if got := check(); got != "info:off (config)" {
+		t.Errorf("config: %s", got)
+	}
+	if out := mustOK(t, "doctor", "--no-index"); !strings.Contains(out, "disabled (summarize.enabled is false)") {
+		t.Errorf("doctor:\n%s", out)
+	}
+	patchConfig(t, e, map[string]any{"summarize": map[string]any{"enabled": true}})
+	if got := check(); got != "info:on" {
+		t.Errorf("on: %s", got)
 	}
 }

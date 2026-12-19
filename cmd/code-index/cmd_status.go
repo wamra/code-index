@@ -225,7 +225,7 @@ func repoStatus(ctx context.Context, errw io.Writer, detail bool) (statusIndex, 
 		ix.Checks = append(ix.Checks, statusCheck{"semantic search", "ok", "on"})
 	}
 	if cerr == nil {
-		ix.Checks = append(ix.Checks, statusCheck{"preset", "info", presetDetail(cfg)})
+		ix.Checks = append(ix.Checks, statusCheck{"preset", "info", presetDetail(cfg)}, statusCheck{"summaries", "info", cfg.SummariesState()})
 	}
 	if failedFiles > 0 {
 		ix.Attention = append(ix.Attention, statusAttention{"medium", fmt.Sprintf("%d files failed to index.", failedFiles), "code-index index"})
