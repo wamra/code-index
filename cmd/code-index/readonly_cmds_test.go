@@ -30,6 +30,9 @@ var readCommands = [][]string{
 	{"stats"},
 	{"stats", "--brief"},
 	{"doctor"},
+	{"status", "--json"},
+	{"vectors", "--json"},
+	{"search", "Get-Widget", "--mode", "fts", "--json", "--explain"},
 }
 
 // treeState lists every file under dir with its hash, ignoring SQLite's side

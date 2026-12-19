@@ -712,7 +712,8 @@ func chunkVecLeg(ctx context.Context, db *sql.DB, v []float32, n int, o Opts) ([
 	if o.Lang != "" {
 		f.Lang = store.MetaText(o.Lang)
 	}
-	near, err := store.Nearest(ctx, db, store.ChunkVecTable, v, knn, f)
+	near, scanned, err := store.NearestScanned(ctx, db, store.ChunkVecTable, v, knn, f)
+	o.Explain.scanned(store.ChunkVecTable, scanned)
 	if err != nil {
 		return nil, fmt.Errorf("vector search: %w", err)
 	}
@@ -747,7 +748,8 @@ func summaryVecLeg(ctx context.Context, db *sql.DB, v []float32, fp string, n in
 	if o.goPath != nil {
 		knn = max(knn, widen(o.Tuning, n, o))
 	}
-	near, err := store.Nearest(ctx, db, store.SummaryVecTable, v, knn, store.VecFilter{})
+	near, scanned, err := store.NearestScanned(ctx, db, store.SummaryVecTable, v, knn, store.VecFilter{})
+	o.Explain.scanned(store.SummaryVecTable, scanned)
 	if err != nil || len(near) == 0 {
 		return nil
 	}

@@ -112,7 +112,7 @@ func TestSearchExplainWithEmbedder(t *testing.T) {
 			vec = &d.Legs[i]
 		}
 	}
-	if vec == nil || vec.Metric != "l2" || vec.HigherIsBetter || vec.Scanned == 0 || vec.Candidates == 0 {
+	if vec == nil || vec.Metric != "l2" || vec.HigherIsBetter || vec.Scanned < 5 || vec.Candidates == 0 {
 		t.Errorf("vector leg: %+v", vec)
 	}
 	// the explain hits are the top-level hits, by key and order

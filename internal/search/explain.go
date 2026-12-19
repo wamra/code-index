@@ -39,8 +39,9 @@ type Explain struct {
 	ranked   []cand
 	hitCands []cand
 	hydrate  float64
-	rrfK     int  // search.rrf_k in force
-	stale    bool // set when the fts leg fused chunk and summary text
+	rows     map[string]int // rows a vector scan compared, by table
+	rrfK     int            // search.rrf_k in force
+	stale    bool           // set when the fts leg fused chunk and summary text
 }
 
 type legRun struct {
@@ -161,6 +162,17 @@ func (x *Explain) leg(id string, start time.Time, cands []cand, scanned, note st
 		return // a leg that is often switched off or empty is listed only when it found something
 	}
 	x.legs = append(x.legs, &legRun{id: id, ms: ms(time.Since(start)), cands: cands, scanned: scanned, note: note})
+}
+
+// scanned notes how many rows a scan of table compared.
+func (x *Explain) scanned(table string, n int) {
+	if x == nil {
+		return
+	}
+	if x.rows == nil {
+		x.rows = map[string]int{}
+	}
+	x.rows[table] = n
 }
 
 // fused adds the time of one rank fusion pass.
@@ -287,6 +299,9 @@ func (x *Explain) Build(ctx context.Context, st *store.Store, mode, route string
 		Stages: []ExplainStage{}, Edges: [][2]string{}, Legs: []ExplainLeg{}, Hits: []ExplainHit{}, Candidates: []ExplainHit{}}
 	counts := map[string]int{}
 	count := func(table string) int {
+		if n, ok := x.rows[table]; ok {
+			return n // a vector scan counted the rows it compared
+		}
 		if n, ok := counts[table]; ok {
 			return n
 		}

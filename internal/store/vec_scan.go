@@ -127,23 +127,31 @@ type Neighbor struct {
 // (it returned the slot written last first). The rows are read in one read
 // transaction.
 func Nearest(ctx context.Context, db *sql.DB, table string, v []float32, k int, f VecFilter) ([]Neighbor, error) {
+	out, _, err := NearestScanned(ctx, db, table, v, k, f)
+	return out, err
+}
+
+// NearestScanned is Nearest that also says how many rows it compared.
+func NearestScanned(ctx context.Context, db *sql.DB, table string, v []float32, k int, f VecFilter) ([]Neighbor, int, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer tx.Rollback()
 	l, _, err := vecLayout(ctx, tx, table)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if l == VecNone {
-		return nil, fmt.Errorf("no %s table", table)
+		return nil, 0, fmt.Errorf("no %s table", table)
 	}
 	h := &nbrHeap{}
+	scanned := 0
 	err = ScanVectors(ctx, tx, table, f, func(r *VecRow) error {
 		if len(r.Embedding) != 4*len(v) {
 			return nil
 		}
+		scanned++
 		n := Neighbor{r.ID, l2(r.Embedding, v)}
 		if math.IsNaN(n.Distance) || math.IsInf(n.Distance, 0) {
 			return nil // a NaN or Inf vector (or query) has no place in the ranking
@@ -158,11 +166,11 @@ func Nearest(ctx context.Context, db *sql.DB, table string, v []float32, k int, 
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	out := []Neighbor(*h)
 	sort.Slice(out, func(i, j int) bool { return closer(out[i], out[j]) })
-	return out, nil
+	return out, scanned, nil
 }
 
 // closer orders neighbours: smaller distance first, then the higher id.
