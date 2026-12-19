@@ -44,8 +44,16 @@ type Machine struct {
 
 // ProbeMachine measures this machine without any model call. A variable so that
 // tests can replace it.
-var ProbeMachine = func() Machine {
-	return Machine{RAMBytes: totalRAM(), CPUs: runtime.NumCPU()}
+var ProbeMachine = hostProbe
+
+// hostProbe reads this machine; RAM and the CPU count honour a Linux container's
+// cgroup limits (the smaller of the host value and the limit).
+func hostProbe() Machine {
+	cpus := runtime.NumCPU()
+	if l := cpuLimit(); l > 0 && l < cpus {
+		cpus = l
+	}
+	return Machine{RAMBytes: totalRAM(), CPUs: cpus}
 }
 
 // Starting values of the automatic choice. They are first guesses, to be tuned
