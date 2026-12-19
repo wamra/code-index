@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/wamra/code-index/internal/filelock"
 	"github.com/wamra/code-index/internal/metrics"
 	"github.com/wamra/code-index/internal/search"
 	"github.com/wamra/code-index/internal/summarize"
@@ -69,6 +70,37 @@ type statusIndex struct {
 	Models []statusModel        `json:"models,omitempty"`
 	Search *metrics.SearchStats `json:"search,omitempty"`
 	Detail map[string]any       `json:"detail,omitempty"`
+	// Running lists the jobs that hold their lock now (see runningJobs).
+	Running []statusRunning `json:"running"`
+}
+
+// statusRunning is one job that is running: index, auto (an automatic run),
+// embed or summarize. Since is when it started, when that is known.
+type statusRunning struct {
+	Job   string `json:"job"`
+	Since string `json:"since,omitempty"`
+}
+
+// runningJobs probes the lock files beside the database without blocking: a
+// held lock means the job runs now. auto.json only adds when an automatic run
+// started; a "running" outcome there with no auto.lock held is a stale file and
+// is not reported.
+func runningJobs(dbPath string) []statusRunning {
+	dir := filepath.Dir(dbPath)
+	out := []statusRunning{}
+	for _, j := range []struct{ job, lock string }{{"index", "index.lock"}, {"auto", "auto.lock"}, {"embed", "embed.lock"}, {"summarize", "summarize.lock"}} {
+		if !filelock.Held(filepath.Join(dir, j.lock)) {
+			continue
+		}
+		r := statusRunning{Job: j.job}
+		if j.job == "auto" {
+			if as, ok := readAutoState(dbPath); ok && as.Outcome == "running" && as.StartedMS > 0 {
+				r.Since = time.UnixMilli(as.StartedMS).UTC().Format(time.RFC3339)
+			}
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 type statusDoc struct {
@@ -144,7 +176,7 @@ func repoStatus(ctx context.Context, errw io.Writer, detail bool) (statusIndex, 
 	}
 	defer st.Close()
 	db := st.DB()
-	ix := statusIndex{ID: filepath.Base(root), Kind: "code", Path: root, Counts: map[string]int64{}, Checks: []statusCheck{}, Attention: []statusAttention{}}
+	ix := statusIndex{ID: filepath.Base(root), Kind: "code", Path: root, Counts: map[string]int64{}, Checks: []statusCheck{}, Attention: []statusAttention{}, Running: runningJobs(st.Path())}
 	if fi, err := os.Stat(st.Path()); err == nil {
 		ix.SizeBytes = fi.Size()
 	}

@@ -34,3 +34,19 @@ func (l *Lock) Release() {
 
 // File returns the locked file, for a holder that keeps state in it.
 func (l *Lock) File() *os.File { return l.f }
+
+// Held reports whether another process holds the lock file at path, by trying
+// the lock without blocking and dropping it again at once. A file that does not
+// exist (or cannot be opened) is not held; the probe never creates it.
+func Held(path string) bool {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := lock(f); err != nil {
+		return errors.Is(err, ErrLocked)
+	}
+	unlock(f)
+	return false
+}
