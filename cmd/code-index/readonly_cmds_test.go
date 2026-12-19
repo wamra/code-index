@@ -31,8 +31,9 @@ var readCommands = [][]string{
 	{"doctor"},
 }
 
-// treeState lists every file under dir with its size, ignoring SQLite's side
-// files (-wal, -shm), which a read-only open may create.
+// treeState lists every file under dir with its hash, ignoring SQLite's side
+// files (-wal, -shm), which a read-only open may create, and metrics.jsonl,
+// the statistics log that search, show and chunks append one line to.
 func treeState(t *testing.T, dir string) string {
 	t.Helper()
 	var lines []string
@@ -41,7 +42,7 @@ func treeState(t *testing.T, dir string) string {
 			return nil
 		}
 		rel, _ := filepath.Rel(dir, p)
-		if strings.HasSuffix(p, "-wal") || strings.HasSuffix(p, "-shm") {
+		if strings.HasSuffix(p, "-wal") || strings.HasSuffix(p, "-shm") || filepath.Base(p) == "metrics.jsonl" {
 			return nil
 		}
 		if d.IsDir() {
