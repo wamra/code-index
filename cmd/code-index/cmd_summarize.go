@@ -222,7 +222,8 @@ func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.
 	switch {
 	case err == nil:
 		if stats.BudgetReached {
-			if left, e := remaining(ctx, st, fp, kinds, so); e == nil && left > 0 {
+			// under --force every item stays "pending", so only the run's own word counts
+			if left, e := remaining(ctx, st, fp, kinds, so); so.force || (e == nil && left > 0) {
 				fmt.Fprintf(out, "summarize: stopped at the budget of %s; remaining items stay pending (run again, or --budget 0 for no limit)\n", so.budget)
 				return 0, false, ""
 			}
