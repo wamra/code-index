@@ -439,6 +439,45 @@ test('with the auto_index option off nothing runs on session start or after an e
   expect(k.status.length).toBe(0)
 })
 
+test('the preset option reaches the binary as CLAUDE_PLUGIN_OPTION_PRESET, on run and on spawn', { options: { preset: 'lite' } } as never, async ($, on) => {
+  let runEnv: Record<string, string> | undefined
+  on('process.run', (_, e) => {
+    runEnv = e.init?.env
+    return OK(HITS)
+  })
+  const o2 = on as unknown as (name: string, fn: unknown) => unknown
+  let spawnEnv: Record<string, string> | undefined
+  o2('process.spawn', async function* (_: unknown, e: { env?: Record<string, string> }) {
+    spawnEnv = e.env
+    yield { stream: 'stdout' as const, text: INDEXED }
+    return { value: { code: 0, signal: null } }
+  })
+  o2('ui.status', () => ({ value: undefined }))
+  o2('clock.after', () => ({ value: undefined }))
+  on('tool.register', () => ({ value: { tool: 'x' } }))
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  await settle()
+  await $.tool.call({ tool: 'mcp__code-index__search', query: 'widget' })
+  expect(runEnv).toEqual({ CLAUDE_PLUGIN_OPTION_PRESET: 'lite' })
+  expect(spawnEnv).toEqual({ CLAUDE_PLUGIN_OPTION_PRESET: 'lite' })
+})
+
+test('the auto preset option, or none, passes no environment', { options: { preset: 'auto' } } as never, async ($, on) => {
+  let runEnv: Record<string, string> | undefined = { x: 'unset' }
+  on('process.run', (_, e) => {
+    runEnv = e.init?.env
+    return OK(HITS)
+  })
+  on('tool.register', () => ({ value: { tool: 'x' } }))
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__code-index__search', query: 'widget' })
+  expect(runEnv).toBeUndefined()
+})
+
 test('the path tool runs path FROM TO with both symbols after -- and says when there is no path', async ($, on) => {
   const seen: (readonly string[])[] = []
   let out = 'Main -> Get-Widget'

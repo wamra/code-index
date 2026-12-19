@@ -75,6 +75,45 @@ func modAutoStateFile(path string) (enabled, auto bool) {
 	return enabled, auto
 }
 
+// modPresetOption is the capacity preset the user saved as the plugin option
+// "preset" in Claude Code's settings files (user, project, local; a later file
+// wins), or "" when none sets one. It reads only. Terminal runs have no
+// CLAUDE_PLUGIN_OPTION_PRESET, so envWithPluginOptions falls back to this.
+func modPresetOption(paths ...string) string {
+	preset := ""
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var s struct {
+			PluginConfigs map[string]struct {
+				Options map[string]any `json:"options"`
+			} `json:"pluginConfigs"`
+		}
+		if json.Unmarshal(b, &s) != nil {
+			continue
+		}
+		for k, c := range s.PluginConfigs {
+			if v, ok := c.Options["preset"].(string); ok && isModPluginKey(k) && v != "" {
+				preset = v
+			}
+		}
+	}
+	return preset
+}
+
+// envWithPluginOptions is os.Getenv plus the plugin option that has no
+// variable in a terminal: CLAUDE_PLUGIN_OPTION_PRESET falls back to the saved
+// preset option. The variable Claude Code sets for hook processes wins when it exists.
+func envWithPluginOptions(key string) string {
+	v := os.Getenv(key)
+	if v == "" && key == config.PluginPresetEnv {
+		return modPresetOption(pluginSettingsFiles(filepath.Join(claudeDir(), "settings.json"))...)
+	}
+	return v
+}
+
 // enabledModPlugins lists the enabled code-index plugin ids (current and legacy name) in the Claude
 // Code settings.json at path, sorted.
 func enabledModPlugins(path string) []string {

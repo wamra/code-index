@@ -415,6 +415,12 @@ const STATUS_ARGV = ['stats', '--brief']
 const REINDEX_ARGV = ['index', '--quiet']
 const REINDEX_TIMEOUT_MS = 300_000
 
+// The capacity preset option reaches every binary run as CLAUDE_PLUGIN_OPTION_PRESET, the name Claude Code gives a plugin option
+// in the environment of its hook processes. The binary ranks it below CODE_INDEX_PRESET and the preset key of config.json.
+// "auto" is the binary's own default, so it is not passed.
+const PRESETS = ['lite', 'standard', 'full', 'custom']
+let binaryEnv: Record<string, string> | undefined
+
 const LAUNCH = 'if [ -f "$0" ]; then exec sh "$0" "$@"; fi; exit 127'
 
 // Without a "binary" option the plugin runs its bundled launcher (bin/ next to plugin.json) and
@@ -422,7 +428,7 @@ const LAUNCH = 'if [ -f "$0" ]; then exec sh "$0" "$@"; fi; exit 127'
 // all (for example there is no sh).
 async function run($: EngineInterface, bin: string, argv: string[], repo?: string, timeoutMs = 90_000) {
   try {
-    const opts = { timeoutMs, ...(repo ? { cwd: repo } : {}) }
+    const opts = { timeoutMs, ...(repo ? { cwd: repo } : {}), ...(binaryEnv ? { env: binaryEnv } : {}) }
     let r
     if (bin === DEFAULT_BIN) {
       // The existence test is explicit: a missing script makes bash exit 127 but dash exit 2.
@@ -462,7 +468,7 @@ const STATUS_CLEAR_MS = 6000
 // code-index on PATH when it is absent (exit 127) or cannot start, as run() does.
 async function runBackground($: EngineInterface, bin: string, argv: string[], cwd?: string, onText?: (soFar: string) => void) {
   const once = async (full: string[]) => {
-    const child = $.process.spawn({ argv: full, ...(cwd ? { cwd } : {}) })
+    const child = $.process.spawn({ argv: full, ...(cwd ? { cwd } : {}), ...(binaryEnv ? { env: binaryEnv } : {}) })
     let text = ''
     let r = await child.next()
     while (!r.done) {
@@ -620,6 +626,8 @@ export const register: Register = (on, options) => {
   const nudge = (options as { nudge?: boolean } | undefined)?.nudge !== false
   const capOpt = Number((options as { nudge_cap?: number } | undefined)?.nudge_cap)
   const nudgeCap = Number.isFinite(capOpt) && capOpt >= 0 ? Math.floor(capOpt) : NUDGE_CAP_DEFAULT
+  const presetOpt = String((options as { preset?: string } | undefined)?.preset ?? '').trim().toLowerCase()
+  binaryEnv = PRESETS.includes(presetOpt) ? { CLAUDE_PLUGIN_OPTION_PRESET: presetOpt } : undefined
   let auto: ReturnType<typeof autoRunner> | undefined
   // Asked once per session, by the first system prompt composed or the first nudge candidate, and answered from the cache afterwards.
   const sess: Session = { probe: undefined, cwd: undefined, nudged: 0 }

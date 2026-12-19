@@ -35,6 +35,8 @@ if (plugin.name !== 'code-index') throw new Error(`plugin name is ${JSON.stringi
 const d = plugin.description || ''
 if (!d.includes('bundled')) throw new Error('plugin.json description does not say the binaries are bundled')
 if (d.includes('on PATH')) throw new Error('plugin.json description mentions "on PATH"')
+const preset = (plugin.userConfig || {}).preset
+if (!preset || preset.type !== 'string' || preset.default !== 'auto' || JSON.stringify(preset.options) !== JSON.stringify(['auto', 'lite', 'standard', 'full', 'custom'])) throw new Error('plugin.json has no preset dropdown option (auto, lite, standard, full, custom; default auto)')
 JS
 [ ! -e "$OUT/.claude-plugin/marketplace.json" ] || fail "the tree carries a marketplace.json (the marketplace is wamra/wammy-plugins)"
 name="$(sed -n 's/^ *"name": *"\([^"]*\)".*/\1/p' "$OUT/.claude-plugin/plugin.json" | head -1)"

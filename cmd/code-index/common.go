@@ -49,7 +49,7 @@ func cwdRoot() string {
 // <root>/.index/config.json merged (config.LoadLayered). The notes say what the
 // trust rule ignored; callers that print them use printNotes.
 func loadConfig(root string) (config.Config, config.Sources, []string, error) {
-	c, src, notes, err := config.LoadLayeredDiscover(configPath(), root, os.Getenv, discovery())
+	c, src, notes, err := config.LoadLayeredDiscover(configPath(), root, envWithPluginOptions, discovery())
 	if err != nil {
 		return config.Config{}, nil, nil, err
 	}

@@ -27,7 +27,7 @@ func cmdConfig(args []string, out, errw io.Writer) int {
 	path := configPath()
 	switch {
 	case len(pos) == 0:
-		c, src, notes, err := config.LoadLayeredDiscover(path, cwdRoot(), os.Getenv, discovery())
+		c, src, notes, err := config.LoadLayeredDiscover(path, cwdRoot(), envWithPluginOptions, discovery())
 		printNotes(errw, notes)
 		if err != nil {
 			return fail(errw, "config: %v", err)
