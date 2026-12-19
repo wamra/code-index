@@ -368,7 +368,8 @@ func TestHookEmbedsAndSummarizesOnlyWhenConfigured(t *testing.T) {
 	if code, _, errw, _ := reexec(t, "", "index", "--hook"); code != 0 || emb.Requests.Load() == embedded || sum.Calls.Load() != summarized {
 		t.Fatalf("auto_embed: %d %q embed %d->%d summarize %d->%d", code, errw, embedded, emb.Requests.Load(), summarized, sum.Calls.Load())
 	}
-	patchConfig(t, e, map[string]any{"index": map[string]any{"auto_debounce_ms": 1, "auto_summarize": true}})
+	// auto_embed stays on: summarizing waits while chunks are waiting to be embedded
+	patchConfig(t, e, map[string]any{"index": map[string]any{"auto_debounce_ms": 1, "auto_embed": true, "auto_summarize": true}})
 	addFunc(t, e, "Get-Pin")
 	if code, _, errw, _ := reexec(t, "", "index", "--hook"); code != 0 || sum.Calls.Load() == summarized {
 		t.Fatalf("auto_summarize: %d %q summarize %d->%d", code, errw, summarized, sum.Calls.Load())

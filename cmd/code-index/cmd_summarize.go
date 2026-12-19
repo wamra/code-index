@@ -9,13 +9,14 @@ import (
 	"time"
 
 	"github.com/wamra/code-index/internal/config"
+	"github.com/wamra/code-index/internal/embed"
 	"github.com/wamra/code-index/internal/metrics"
 	"github.com/wamra/code-index/internal/provider"
 	"github.com/wamra/code-index/internal/store"
 	"github.com/wamra/code-index/internal/summarize"
 )
 
-const summarizeUsage = "summarize: usage: summarize [TARGET] [--kind function|chunk|all] [--limit N] [--force] [--dry-run] [--quiet]"
+const summarizeUsage = "summarize: usage: summarize [TARGET] [--kind function|chunk|all] [--limit N] [--force] [--dry-run] [--quiet] [--budget DURATION] [--ignore-backlog]"
 
 // sumOpts are the settings of one summarize run that do not come from the config.
 type sumOpts struct {
@@ -24,8 +25,12 @@ type sumOpts struct {
 	force  bool
 	dryRun bool
 	quiet  bool
-	scope  summarize.Scope
-	label  string // what the scope is, for messages
+	// budget stops the run after this long (0 = no limit).
+	budget time.Duration
+	// ignoreBacklog summarizes even while chunks wait to be embedded.
+	ignoreBacklog bool
+	scope         summarize.Scope
+	label         string // what the scope is, for messages
 }
 
 func cmdSummarize(args []string, out, errw io.Writer) int {
@@ -35,8 +40,10 @@ func cmdSummarize(args []string, out, errw io.Writer) int {
 	force := fs.Bool("force", false, "summarize every item in scope again, even when it has a current summary")
 	dryRun := fs.Bool("dry-run", false, "count what is pending and say which model would be called; call nothing")
 	quiet := fs.Bool("quiet", false, "print only the summary")
+	budget := fs.Duration("budget", defaultSummarizeBudget, "stop after this long (0 = no limit)")
+	ignoreBacklog := fs.Bool("ignore-backlog", false, "summarize even while chunks wait to be embedded (by default embedding comes first)")
 	pos, err := parseInterspersed(fs, args)
-	if err != nil || len(pos) > 1 || *limit < 0 {
+	if err != nil || len(pos) > 1 || *limit < 0 || *budget < 0 {
 		fmt.Fprintln(errw, summarizeUsage)
 		return 2
 	}
@@ -50,7 +57,7 @@ func cmdSummarize(args []string, out, errw io.Writer) int {
 		return fail(errw, "summarize: %v", err)
 	}
 	defer st.Close()
-	so := sumOpts{kinds: kinds, limit: *limit, force: *force, dryRun: *dryRun, quiet: *quiet, label: "the whole index"}
+	so := sumOpts{kinds: kinds, limit: *limit, force: *force, dryRun: *dryRun, quiet: *quiet, budget: *budget, ignoreBacklog: *ignoreBacklog, label: "the whole index"}
 	if len(pos) == 1 {
 		t, err := resolveTarget(context.Background(), st, root, pos[0])
 		var amb *ambiguousError
@@ -71,7 +78,7 @@ func cmdSummarize(args []string, out, errw io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
-	code, off := runSummarize(ctx, st, root, cfg, so, out, errw)
+	code, off, _ := runSummarize(ctx, st, root, cfg, so, out, errw)
 	if off {
 		return 1
 	}
@@ -99,13 +106,15 @@ func summarizerLine(c provider.SummarizeConfig) string {
 }
 
 // runSummarize is `summarize` and the summarize step of `index --summarize`. It
-// returns the exit code and whether summarize.enabled was false (which `summarize`
-// reports as a failure and `index --summarize` as a note).
-func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.Config, so sumOpts, out, errw io.Writer) (code int, disabled bool) {
+// returns the exit code, whether summarize.enabled was false (which `summarize`
+// reports as a failure and `index --summarize` as a note) and, for the summary
+// line of an automatic run, a clause saying that the run was cut short or did
+// not start ("" when it ran to its end or had nothing to do).
+func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.Config, so sumOpts, out, errw io.Writer) (code int, disabled bool, note string) {
 	sc := cfg.Summarize
 	if sc.Enabled != nil && !*sc.Enabled {
 		fmt.Fprintf(errw, "summarize: disabled (summarize.enabled is false in %s); no model was called\n", configPath())
-		return 0, true
+		return 0, true, ""
 	}
 	kinds := so.kinds
 	if kinds == nil {
@@ -114,7 +123,7 @@ func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.
 	fp := summarize.Fingerprint(sc)
 	plans, err := summarize.PlanFor(ctx, st.DB(), fp, kinds, so.scope, so.force)
 	if err != nil {
-		return fail(errw, "summarize: %v", err), false
+		return fail(errw, "summarize: %v", err), false, ""
 	}
 	capN, capSrc := sc.DailyCap()
 	runCap := sc.MaxItemsPerRun
@@ -148,23 +157,29 @@ func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.
 		fmt.Fprintln(out)
 		if err := provider.CheckModelName(sc.Provider, sc.BaseURL, sc.Model); err != nil {
 			fmt.Fprintf(out, "a run would send nothing: %v\n", err)
-			return 0, false
+			return 0, false, ""
 		}
 		fmt.Fprintf(out, "a run would send %d item(s)", pending)
 		if limit > 0 && pending > limit {
 			fmt.Fprintf(out, " (the first %d)", limit)
 		}
 		fmt.Fprintln(out)
-		return 0, false
+		return 0, false, ""
 	}
 
 	if pending == 0 {
 		fmt.Fprintf(out, "summarize: nothing to summarize in %s (%s)\n", so.label, fp)
-		return 0, false
+		return 0, false, ""
+	}
+	if !so.ignoreBacklog {
+		if n := embedBacklog(ctx, st, cfg); n > 0 {
+			fmt.Fprintf(out, "summarize: stopped, %d chunks are waiting to be embedded; embedding comes first (run `code-index index --embed`, or pass --ignore-backlog)\n", n)
+			return 0, false, fmt.Sprintf("summarize skipped: %d chunks are waiting to be embedded; embedding comes first", n)
+		}
 	}
 	s, err := provider.NewSummarizer(sc)
 	if err != nil {
-		return fail(errw, "summarize: %v", err), false
+		return fail(errw, "summarize: %v", err), false, ""
 	}
 	if provider.Hosted(sc.Provider, sc.BaseURL) {
 		fmt.Fprintf(errw, "summarize: sending source code to %s\n", summarizerLine(sc))
@@ -175,7 +190,7 @@ func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.
 	}
 	stats, err := summarize.Run(metrics.With(ctx, metricsFor(st, errw)), st, s, summarize.Opts{
 		Root: root, Fingerprint: fp, Kinds: kinds, Scope: so.scope,
-		Limit: limit, MaxPerDay: capN, Force: so.force,
+		Limit: limit, MaxPerDay: capN, Force: so.force, Budget: so.budget,
 		MaxTokens: sc.MaxTokens, MaxInputChars: sc.MaxInputChars, Log: logw,
 	})
 	fmt.Fprintf(out, "summarized %d function(s) and %d chunk(s) with %s", stats.Done[summarize.KindFunction], stats.Done[summarize.KindChunk], fp)
@@ -193,27 +208,60 @@ func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.
 	var brk *summarize.BreakerError
 	switch {
 	case err == nil:
+		if stats.BudgetReached {
+			if left, e := remaining(ctx, st, fp, kinds, so); e == nil && left > 0 {
+				fmt.Fprintf(out, "summarize: stopped at the budget of %s; remaining items stay pending (run again, or --budget 0 for no limit)\n", so.budget)
+				return 0, false, ""
+			}
+		}
 		if limit > 0 && stats.Calls >= limit {
 			if left, e := remaining(ctx, st, fp, kinds, so); e == nil && left > 0 {
 				fmt.Fprintf(out, "summarize: stopped at the limit of %d item(s); %d more stay pending\n", limit, left)
 			}
 		}
-		return 0, false
+		return 0, false, ""
 	case errors.As(err, &capErr):
 		fmt.Fprintf(out, "summarize: %v (summarize.max_items_per_day)\n", capErr)
-		return 0, false
+		return 0, false, ""
 	case errors.Is(err, summarize.ErrLocked):
-		return fail(errw, "summarize: another summarize run holds the lock"), false
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return fail(errw, "summarize: interrupted; what finished is stored, the rest stays pending"), false
+		return fail(errw, "summarize: another summarize run holds the lock"), false, ""
+	case errors.Is(err, context.DeadlineExceeded):
+		return fail(errw, "summarize: interrupted; what finished is stored, the rest stays pending"), false, "summarize paused at the deadline; the next run continues"
+	case errors.Is(err, context.Canceled):
+		return fail(errw, "summarize: interrupted; what finished is stored, the rest stays pending"), false, ""
 	case errors.Is(err, provider.ErrAuth):
-		return fail(errw, "summarize: authentication failed for %s (api_key_env %q: %s); items stay pending", sc.Provider, sc.APIKeyEnv, provider.KeyState(sc.APIKeyEnv)), false
+		return fail(errw, "summarize: authentication failed for %s (api_key_env %q: %s); items stay pending", sc.Provider, sc.APIKeyEnv, provider.KeyState(sc.APIKeyEnv)), false, ""
 	case errors.Is(err, provider.ErrDown):
-		return fail(errw, "summarize: %s unreachable at %s; items stay pending", sc.Provider, sc.BaseURL), false
+		return fail(errw, "summarize: %s unreachable at %s; items stay pending", sc.Provider, sc.BaseURL), false, ""
 	case errors.As(err, &brk), errors.Is(err, summarize.ErrTimeouts):
-		return fail(errw, "summarize: %v", err), false
+		return fail(errw, "summarize: %v", err), false, ""
 	}
-	return fail(errw, "summarize: %v", err), false
+	return fail(errw, "summarize: %v", err), false, ""
+}
+
+// defaultSummarizeBudget is the time one manual summarize run may take unless
+// --budget says otherwise.
+const defaultSummarizeBudget = 10 * time.Minute
+
+// embedBacklog is the number of chunks waiting to be embedded when summarizing
+// should let embedding go first, else 0. Nothing waits when embedding is off.
+// The built-in default embedder (nothing configured, used only while a local
+// server answers) counts only once it has embedded in this index (the stored
+// embed_fingerprint), because before that nothing says the backlog will drain.
+func embedBacklog(ctx context.Context, st *store.Store, cfg config.Config) int {
+	if !cfg.EmbedEnabled() {
+		return 0
+	}
+	if cfg.EmbedImplicit() {
+		if fp, _ := st.Meta(ctx, "embed_fingerprint"); fp == "" {
+			return 0
+		}
+	}
+	n, err := embed.Pending(ctx, st)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 func remaining(ctx context.Context, st *store.Store, fp string, kinds []string, so sumOpts) (int, error) {

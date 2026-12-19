@@ -362,7 +362,13 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status, probe bool
 		}
 	}
 	if *cfg.Index.AutoSummarize {
-		runSummarize(ctx, store1, root, cfg, sumOpts{quiet: true, label: "the whole index"}, io.Discard, errw)
+		// the automatic run's own deadline bounds it; a cut or skipped summarize is said in the summary
+		if _, _, note := runSummarize(ctx, store1, root, cfg, sumOpts{quiet: true, label: "the whole index"}, io.Discard, errw); note != "" {
+			summary += "; " + note
+			if ctx.Err() != nil && outcome == "ok" {
+				outcome = "deadline"
+			}
+		}
 	}
 	finish(outcome, summary)
 	say("%s", summary)

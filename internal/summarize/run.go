@@ -32,6 +32,10 @@ type Opts struct {
 	Limit int
 	// MaxPerDay caps model calls per UTC day across runs (0 = unlimited).
 	MaxPerDay int
+	// Budget stops the run, between two items, once this much time has passed
+	// since it started (0 = no limit). The item being summarized when the time
+	// is up finishes; Stats.BudgetReached tells the run stopped for this reason.
+	Budget time.Duration
 	// Force summarizes every item in scope again, summarized or not.
 	Force         bool
 	MaxTokens     int
@@ -49,6 +53,9 @@ type Stats struct {
 	Timeouts int            // items that timed out (left pending)
 	Skipped  int            // items whose file changed or vanished since indexing (left pending)
 	Calls    int            // requests sent to the model
+	// BudgetReached is set when the run stopped because Opts.Budget ran out
+	// while items were still pending.
+	BudgetReached bool
 }
 
 // Total is the number of summaries written.
@@ -101,6 +108,13 @@ func Run(ctx context.Context, st *store.Store, c provider.Summarizer, o Opts) (S
 	kinds := o.Kinds
 	if len(kinds) == 0 {
 		kinds = []string{KindFunction, KindChunk}
+	}
+	began := time.Now()
+	overBudget := func() bool {
+		if o.Budget > 0 && time.Since(began) >= o.Budget {
+			stats.BudgetReached = true
+		}
+		return stats.BudgetReached
 	}
 	passes := []string{predNew, predRetry}
 	if o.Force {
@@ -156,6 +170,9 @@ func Run(ctx context.Context, st *store.Store, c provider.Summarizer, o Opts) (S
 				if err := ctx.Err(); err != nil {
 					return stats, err
 				}
+				if overBudget() {
+					return stats, nil
+				}
 				left, err := budget()
 				if err != nil {
 					return stats, err
@@ -189,6 +206,9 @@ func Run(ctx context.Context, st *store.Store, c provider.Summarizer, o Opts) (S
 					}
 					if it.key == "" {
 						continue
+					}
+					if overBudget() {
+						return stats, nil
 					}
 					if err := summarizeOne(ctx, st, c, o, src, it, &stats, brk, now); err != nil {
 						return stats, err
