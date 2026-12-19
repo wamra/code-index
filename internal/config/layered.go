@@ -276,6 +276,9 @@ func autoRank(a string) int {
 
 // mergeInto applies l over c, recording sources.
 func (l layer) mergeInto(c *Config, src Sources) {
+	if l.sections["preset"] && l.cfg.Preset != "" {
+		c.Preset, src["preset"] = l.cfg.Preset, l.source
+	}
 	if l.sections["paths"] {
 		// key by key: a layer that leaves db or peers out keeps the earlier
 		// value (a repos entry that only sets peers keeps the central db, and one
@@ -504,6 +507,12 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 			out.sections["paths"], out.cfg.Paths = false, Paths{}
 		}
 	}
+	if l.sections["preset"] {
+		if l.cfg.Preset != "" {
+			drop("preset", "a repo file cannot choose the capacity preset, which sets how much work automatic and manual runs may do, unless trusted")
+		}
+		out.sections["preset"], out.cfg.Preset = false, ""
+	}
 	if l.sections["embed"] {
 		drop("embed", dest)
 		out.sections["embed"], out.cfg.Embed = false, Embed{}
@@ -627,6 +636,9 @@ func (c Config) validateRepos() error {
 		}
 		if err := validatePeers(fmt.Sprintf("repos.%q.paths.", key), e.Paths.Peers); err != nil {
 			return err
+		}
+		if !PresetValid(e.Preset) {
+			return fmt.Errorf("repos.%q.preset must be one of %s, got %q", key, strings.Join(PresetNames, ", "), e.Preset)
 		}
 		if err := e.Search.validate(fmt.Sprintf("repos.%q.", key)); err != nil {
 			return err

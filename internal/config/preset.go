@@ -1,0 +1,229 @@
+package config
+
+import (
+	"fmt"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Capacity presets. A preset supplies DEFAULTS only, for the keys that no
+// config layer sets. Precedence, highest first: a command flag, an environment
+// variable, an explicit key in any config layer, the preset's default, the
+// built-in default. Files are never rewritten.
+const (
+	PresetAuto     = "auto"     // measure this machine (the default)
+	PresetLite     = "lite"     // a small machine: no summaries unless asked for
+	PresetStandard = "standard" // a 10 minute budget for a manual summarize run
+	PresetFull     = "full"     // a 30 minute budget for a manual summarize run
+	PresetCustom   = "custom"   // no preset: only config.json and the built-in defaults
+)
+
+// PresetNames are the accepted values of the preset key, in the order they are listed to users.
+var PresetNames = []string{PresetAuto, PresetLite, PresetStandard, PresetFull, PresetCustom}
+
+// presetEnv is the environment variable that overrides the preset key, and
+// pluginPresetEnv the one Claude Code sets for hook processes from the plugin
+// option of the same name (lower precedence than the key in config.json).
+const (
+	presetEnv       = "CODE_INDEX_PRESET"
+	PluginPresetEnv = "CLAUDE_PLUGIN_OPTION_PRESET"
+)
+
+// DefaultPreset is what applies when neither the environment nor a config file
+// chooses one. Tests of other packages pin it to custom.
+var DefaultPreset = PresetAuto
+
+// Machine is what the automatic preset measures. RAMBytes is 0 when it could
+// not be read.
+type Machine struct {
+	RAMBytes uint64
+	CPUs     int
+}
+
+// ProbeMachine measures this machine without any model call. A variable so that
+// tests can replace it.
+var ProbeMachine = func() Machine {
+	return Machine{RAMBytes: totalRAM(), CPUs: runtime.NumCPU()}
+}
+
+// Starting values of the automatic choice. They are first guesses, to be tuned
+// with measurements: below LiteBelowRAM or LiteBelowCPUs the machine is lite;
+// at FullFromRAM and FullFromCPUs it is full; anything else, or an unreadable
+// RAM size, is standard.
+var autoThresholds = struct {
+	LiteBelowRAM  uint64
+	LiteBelowCPUs int
+	FullFromRAM   uint64
+	FullFromCPUs  int
+}{
+	LiteBelowRAM:  16 << 30,
+	LiteBelowCPUs: 8,
+	FullFromRAM:   32 << 30,
+	FullFromCPUs:  10,
+}
+
+// ChoosePreset is the preset the automatic choice gives for m.
+func ChoosePreset(m Machine) string {
+	switch {
+	case m.RAMBytes == 0:
+		return PresetStandard
+	case m.RAMBytes < autoThresholds.LiteBelowRAM || m.CPUs < autoThresholds.LiteBelowCPUs:
+		return PresetLite
+	case m.RAMBytes >= autoThresholds.FullFromRAM && m.CPUs >= autoThresholds.FullFromCPUs:
+		return PresetFull
+	}
+	return PresetStandard
+}
+
+// DefaultSummarizeBudget is the time one manual summarize run may take when
+// neither --budget, summarize.budget_s nor a preset says otherwise.
+const DefaultSummarizeBudget = 10 * time.Minute
+
+// presetDefaults are the values a concrete preset supplies. A nil pointer or
+// zero field leaves the built-in default.
+type presetDefaults struct {
+	summarizeEnabled *bool
+	autoSummarize    *bool
+	budget           time.Duration
+}
+
+func presetValues(name string) presetDefaults {
+	off := false
+	switch name {
+	case PresetLite:
+		return presetDefaults{summarizeEnabled: &off, autoSummarize: &off}
+	case PresetStandard:
+		return presetDefaults{budget: 10 * time.Minute}
+	case PresetFull:
+		return presetDefaults{budget: 30 * time.Minute}
+	}
+	return presetDefaults{}
+}
+
+// PresetValid reports whether name is an accepted preset ("" counts: not set).
+func PresetValid(name string) bool {
+	if name == "" {
+		return true
+	}
+	for _, n := range PresetNames {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// presetState is what the loader decided; it is read by Effective, doctor and status.
+type presetState struct {
+	chosen   string   // auto, lite, standard, full or custom
+	resolved string   // the concrete preset (chosen unless it was auto)
+	by       string   // "CODE_INDEX_PRESET", "config file", "plugin option" or "default"
+	machine  Machine  // measured, when chosen is auto
+	fromKeys []string // keys whose value came from the preset
+	err      error    // an invalid CODE_INDEX_PRESET
+}
+
+// applyPreset picks the preset (CODE_INDEX_PRESET, then the preset key, then the
+// plugin option, then DefaultPreset) and fills the keys no layer set.
+func applyPreset(c *Config, getenv func(string) string) {
+	st := presetState{}
+	switch v := strings.ToLower(strings.TrimSpace(getenv(presetEnv))); {
+	case v != "" && !PresetValid(v):
+		st.err = fmt.Errorf("%s: %q is not a preset (%s)", presetEnv, v, strings.Join(PresetNames, ", "))
+		st.chosen, st.by = PresetCustom, presetEnv
+	case v != "":
+		st.chosen, st.by = v, presetEnv
+	case c.Preset != "":
+		st.chosen, st.by = c.Preset, "config file"
+	default:
+		st.chosen, st.by = DefaultPreset, "default"
+		if v := strings.ToLower(strings.TrimSpace(getenv(PluginPresetEnv))); v != "" && PresetValid(v) {
+			st.chosen, st.by = v, "plugin option"
+		}
+	}
+	st.resolved = st.chosen
+	if st.chosen == PresetAuto {
+		st.machine = ProbeMachine()
+		st.resolved = ChoosePreset(st.machine)
+	}
+	d := presetValues(st.resolved)
+	if d.summarizeEnabled != nil && c.Summarize.Enabled == nil {
+		v := *d.summarizeEnabled
+		c.Summarize.Enabled = &v
+		st.fromKeys = append(st.fromKeys, "summarize.enabled")
+	}
+	if d.autoSummarize != nil && c.Index.AutoSummarize == nil {
+		v := *d.autoSummarize
+		c.Index.AutoSummarize = &v
+		st.fromKeys = append(st.fromKeys, "index.auto_summarize")
+	}
+	if d.budget > 0 && c.Summarize.BudgetS == nil {
+		v := int(d.budget / time.Second)
+		c.Summarize.BudgetS = &v
+		st.fromKeys = append(st.fromKeys, "summarize.budget_s")
+	}
+	c.preset = st
+}
+
+// PresetLine says which preset applies and how it was chosen, for config,
+// doctor and status: "auto -> lite (8 GiB RAM, 8 CPUs), chosen by default".
+func (c Config) PresetLine() string {
+	st := c.preset
+	if st.chosen == "" {
+		return "not evaluated"
+	}
+	s := st.chosen
+	if st.chosen == PresetAuto {
+		ram := "RAM unreadable"
+		if st.machine.RAMBytes > 0 {
+			ram = fmt.Sprintf("%s RAM", gib(st.machine.RAMBytes))
+		}
+		s += fmt.Sprintf(" -> %s (%s, %d CPUs)", st.resolved, ram, st.machine.CPUs)
+	}
+	return s + ", chosen by " + st.by
+}
+
+// PresetFromKeys lists the keys whose value is the preset's default.
+func (c Config) PresetFromKeys() []string { return c.preset.fromKeys }
+
+// PresetName is the concrete preset in force (never auto).
+func (c Config) PresetName() string { return c.preset.resolved }
+
+func gib(b uint64) string {
+	g := float64(b) / (1 << 30)
+	if g == float64(int64(g)) {
+		return strconv.FormatInt(int64(g), 10) + " GiB"
+	}
+	return strconv.FormatFloat(g, 'f', 1, 64) + " GiB"
+}
+
+// SummarizeBudget is how long one manual summarize run may take: summarize.budget_s,
+// else the preset's default, else DefaultSummarizeBudget. 0 means no limit.
+func (c Config) SummarizeBudget() time.Duration {
+	if c.Summarize.BudgetS == nil {
+		return DefaultSummarizeBudget
+	}
+	return time.Duration(*c.Summarize.BudgetS) * time.Second
+}
+
+// parseMemTotal reads MemTotal (kB) from the text of /proc/meminfo; 0 when absent.
+func parseMemTotal(b []byte) uint64 {
+	for _, line := range strings.Split(string(b), "\n") {
+		rest, ok := strings.CutPrefix(line, "MemTotal:")
+		if !ok {
+			continue
+		}
+		f := strings.Fields(rest)
+		if len(f) == 0 {
+			return 0
+		}
+		kb, err := strconv.ParseUint(f[0], 10, 64)
+		if err != nil {
+			return 0
+		}
+		return kb << 10
+	}
+	return 0
+}

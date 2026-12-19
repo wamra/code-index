@@ -233,6 +233,18 @@ func repoIgnoreNote(cfg config.Config, root string) string {
 	return fmt.Sprintf("the repo's own index.ignore (%d pattern(s)) is added to the central and default patterns instead of replacing them since 2.0.0; the effective list has %d, so the next `index` run may skip or pick up other files", len(own), len(cfg.Index.Ignore))
 }
 
+// presetDetail is the doctor and status text of the capacity preset: how it was
+// chosen and which defaults it supplied.
+func presetDetail(cfg config.Config) string {
+	s := cfg.PresetLine()
+	if keys := cfg.PresetFromKeys(); len(keys) > 0 {
+		s += "; defaults from it: " + strings.Join(keys, ", ")
+	} else {
+		s += "; no defaults from it"
+	}
+	return s
+}
+
 type check struct{ level, name, detail string }
 
 func cmdDoctor(args []string, out, errw io.Writer) int {
@@ -268,6 +280,9 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 	}
 	for _, n := range cnotes {
 		add("WARN", "config note", "%s", n)
+	}
+	if cerr == nil {
+		add("ok", "preset", "%s", presetDetail(cfg))
 	}
 	if h := oldStarterHint(); h != "" {
 		add("ok", "config hint", "%s", h)

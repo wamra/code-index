@@ -21,6 +21,7 @@ import (
 // The test binary doubles as the fake language server: a language entry runs
 // it with CODE_INDEX_FAKE_LSP_SERVE=1.
 func TestMain(m *testing.M) {
+	config.DefaultPreset = config.PresetCustom // no capacity preset: the same result on every machine
 	if os.Getenv("CODE_INDEX_FAKE_LSP_SERVE") == "1" {
 		lsptest.Main()
 		return

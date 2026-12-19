@@ -24,6 +24,11 @@ func TestMain(m *testing.M) {
 	if _, set := os.LookupEnv("CODE_INDEX_EMBED"); !set { // a re-exec'd CLI inherits the parent test's choice
 		os.Setenv("CODE_INDEX_EMBED", "off")
 	}
+	// no capacity preset unless a test sets one: the suite gives the same result on a small laptop,
+	// a workstation, a Linux container and a Windows VM (a re-exec'd CLI inherits the choice)
+	if _, set := os.LookupEnv("CODE_INDEX_PRESET"); !set {
+		os.Setenv("CODE_INDEX_PRESET", "custom")
+	}
 	provider.ProbeTimeout = 5 * time.Second
 	if os.Getenv("CODE_INDEX_FAKE_LSP_SERVE") == "1" {
 		lsptest.Main()

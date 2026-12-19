@@ -190,7 +190,7 @@ func runIndex(st *store.Store, root string, force, doEmbed, noEmbed, doSummarize
 	}
 	if doSummarize {
 		// a disabled summarizer is a note here, not a failure of the index run
-		if c, _, _ := runSummarize(ctx, st, root, cfg, sumOpts{quiet: quiet, budget: defaultSummarizeBudget, label: "the whole index"}, out, errw); c != 0 {
+		if c, _, _ := runSummarize(ctx, st, root, cfg, sumOpts{quiet: quiet, budget: cfg.SummarizeBudget(), label: "the whole index"}, out, errw); c != 0 {
 			code = c
 		}
 	}

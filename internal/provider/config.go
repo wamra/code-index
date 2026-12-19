@@ -71,8 +71,12 @@ type SummarizeConfig struct {
 	Temperature    *float64 `json:"temperature,omitempty"`
 	Enabled        *bool    `json:"enabled,omitempty"`
 	MaxItemsPerRun int      `json:"max_items_per_run,omitempty"`
-	Region         string   `json:"region,omitempty"`
-	Profile        string   `json:"profile,omitempty"`
+	// BudgetS is the most seconds one manual `summarize` run takes (0 = no
+	// limit, unset = the capacity preset's default, else 600). Automatic runs
+	// are bounded by index.auto_deadline_s instead.
+	BudgetS *int   `json:"budget_s,omitempty"`
+	Region  string `json:"region,omitempty"`
+	Profile string `json:"profile,omitempty"`
 	// MaxItemsPerDay caps summaries per UTC day (same rules as embed).
 	MaxItemsPerDay int `json:"max_items_per_day,omitempty"`
 	// MaxInputChars clips each summarizer input (default 8000: first 3/4 and

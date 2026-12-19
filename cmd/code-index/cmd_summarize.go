@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os/signal"
+	"slices"
 	"time"
 
 	"github.com/wamra/code-index/internal/config"
@@ -40,7 +42,7 @@ func cmdSummarize(args []string, out, errw io.Writer) int {
 	force := fs.Bool("force", false, "summarize every item in scope again, even when it has a current summary")
 	dryRun := fs.Bool("dry-run", false, "count what is pending and say which model would be called; call nothing")
 	quiet := fs.Bool("quiet", false, "print only the summary")
-	budget := fs.Duration("budget", defaultSummarizeBudget, "stop after this long (0 = no limit)")
+	budget := fs.Duration("budget", 0, "stop after this long (0 = no limit); default: summarize.budget_s, else the capacity preset's (10m, 30m with full)")
 	ignoreBacklog := fs.Bool("ignore-backlog", false, "summarize even while chunks wait to be embedded (by default embedding comes first)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil || len(pos) > 1 || *limit < 0 || *budget < 0 {
@@ -57,7 +59,7 @@ func cmdSummarize(args []string, out, errw io.Writer) int {
 		return fail(errw, "summarize: %v", err)
 	}
 	defer st.Close()
-	so := sumOpts{kinds: kinds, limit: *limit, force: *force, dryRun: *dryRun, quiet: *quiet, budget: *budget, ignoreBacklog: *ignoreBacklog, label: "the whole index"}
+	so := sumOpts{kinds: kinds, limit: *limit, force: *force, dryRun: *dryRun, quiet: *quiet, ignoreBacklog: *ignoreBacklog, label: "the whole index"}
 	if len(pos) == 1 {
 		t, err := resolveTarget(context.Background(), st, root, pos[0])
 		var amb *ambiguousError
@@ -76,6 +78,12 @@ func cmdSummarize(args []string, out, errw io.Writer) int {
 	if err != nil {
 		return fail(errw, "summarize: %v", err)
 	}
+	so.budget = cfg.SummarizeBudget()
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "budget" {
+			so.budget = *budget
+		}
+	})
 	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
 	code, off, _ := runSummarize(ctx, st, root, cfg, so, out, errw)
@@ -113,7 +121,11 @@ func summarizerLine(c provider.SummarizeConfig) string {
 func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.Config, so sumOpts, out, errw io.Writer) (code int, disabled bool, note string) {
 	sc := cfg.Summarize
 	if sc.Enabled != nil && !*sc.Enabled {
-		fmt.Fprintf(errw, "summarize: disabled (summarize.enabled is false in %s); no model was called\n", configPath())
+		if slices.Contains(cfg.PresetFromKeys(), "summarize.enabled") {
+			fmt.Fprintf(errw, "summarize: disabled by the %s preset (%s); set summarize.enabled to true in %s, or preset to custom; no model was called\n", cfg.PresetName(), cfg.PresetLine(), configPath())
+		} else {
+			fmt.Fprintf(errw, "summarize: disabled (summarize.enabled is false in %s); no model was called\n", configPath())
+		}
 		return 0, true, ""
 	}
 	kinds := so.kinds
@@ -147,6 +159,7 @@ func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.
 		if limit > 0 {
 			lim = fmt.Sprint(limit, " item(s)")
 		}
+		fmt.Fprintf(out, "budget:      %s\n", budgetText(so.budget))
 		fmt.Fprintf(out, "limit:       %s per run", lim)
 		if capN > 0 {
 			used, _ := store.UsageToday(ctx, st.DB(), store.UsageSummarize, time.Now())
@@ -239,9 +252,13 @@ func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.
 	return fail(errw, "summarize: %v", err), false, ""
 }
 
-// defaultSummarizeBudget is the time one manual summarize run may take unless
-// --budget says otherwise.
-const defaultSummarizeBudget = 10 * time.Minute
+// budgetText is a budget for messages.
+func budgetText(d time.Duration) string {
+	if d <= 0 {
+		return "none"
+	}
+	return d.String() + " per run"
+}
 
 // embedBacklog is the number of chunks waiting to be embedded when summarizing
 // should let embedding go first, else 0. Nothing waits when embedding is off.
