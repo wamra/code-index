@@ -75,3 +75,61 @@ func TestVectorsWithoutEmbeddings(t *testing.T) {
 		t.Error("a basis was cached for an index without vectors")
 	}
 }
+
+func TestVectorsBasisIsStable(t *testing.T) {
+	srv := embedtest.New(64, "fake")
+	defer srv.Close()
+	e := setup(t, srv.URL)
+	mustOK(t, "index", e.root, "--embed", "--quiet")
+	cache := filepath.Join(filepath.Dir(e.dbPath), "vectors-basis.json")
+	read := func() []byte {
+		b, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	var wide, narrow vectorsDoc
+	json.Unmarshal([]byte(mustOK(t, "vectors", "--json", "--limit", "200000", "--dims", "32")), &wide)
+	first := read()
+	json.Unmarshal([]byte(mustOK(t, "vectors", "--json", "--limit", "7", "--dims", "2")), &narrow)
+	if string(read()) != string(first) {
+		t.Fatal("a different --limit or --dims rewrote the basis")
+	}
+	byKey := map[string][]float64{}
+	for _, p := range wide.Points {
+		byKey[p.Key] = p.V
+	}
+	for _, p := range narrow.Points {
+		if v := byKey[p.Key]; v == nil || v[0] != p.V[0] || v[1] != p.V[1] {
+			t.Fatalf("point %s: %v vs %v", p.Key, byKey[p.Key], p.V)
+		}
+	}
+
+	// the cached count is what the 10% rule compares against: within 10% keeps the
+	// basis, a far count refits it
+	var b map[string]any
+	json.Unmarshal(first, &b)
+	total := int(b["total"].(float64))
+	setTotal := func(n int) []byte {
+		b["total"] = n
+		raw, _ := json.Marshal(b)
+		if err := os.WriteFile(cache, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if total < 9 {
+		t.Fatalf("fixture too small for a 10%% window: %d vectors", total)
+	}
+	near := setTotal(total + 1)
+	mustOK(t, "vectors", "--json")
+	if string(read()) != string(near) {
+		t.Error("a count within 10% refitted the basis")
+	}
+	setTotal(total * 2)
+	mustOK(t, "vectors", "--json")
+	if string(read()) != string(first) {
+		t.Error("a count beyond 10% did not refit the basis")
+	}
+}

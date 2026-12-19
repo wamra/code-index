@@ -23,7 +23,7 @@ func data(n int) [][]float32 {
 }
 
 func TestFitFindsTheDominantAxes(t *testing.T) {
-	b, err := Fit(data(400), 2, "fp", 400, 400)
+	b, err := Fit(data(400), 2, "fp", 400)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +42,8 @@ func TestFitFindsTheDominantAxes(t *testing.T) {
 }
 
 func TestFitIsDeterministic(t *testing.T) {
-	a, _ := Fit(data(200), 3, "fp", 200, 200)
-	b, _ := Fit(data(200), 3, "fp", 200, 200)
+	a, _ := Fit(data(200), 3, "fp", 200)
+	b, _ := Fit(data(200), 3, "fp", 200)
 	for j := range a.Components {
 		for i := range a.Components[j] {
 			if a.Components[j][i] != b.Components[j][i] {
@@ -55,7 +55,7 @@ func TestFitIsDeterministic(t *testing.T) {
 
 func TestProjectAndCache(t *testing.T) {
 	rows := data(100)
-	b, err := Fit(rows, 2, "fp|1", 100, 50)
+	b, err := Fit(rows, 2, "fp|1", 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestProjectAndCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, ok := Load(dir, "fp|1")
-	if !ok || !got.Matches("fp|1", 100, 50, 2) || got.Matches("fp|1", 101, 50, 2) || got.Matches("fp|1", 100, 50, 3) {
+	if !ok || !got.Fresh("fp|1", 100) || !got.Fresh("fp|1", 110) || !got.Fresh("fp|1", 90) || got.Fresh("fp|1", 111) || got.Fresh("fp|1", 89) || got.Fresh("other", 100) {
 		t.Fatalf("load: %v %+v", ok, got)
 	}
 	if _, ok := Load(dir, "other"); ok {

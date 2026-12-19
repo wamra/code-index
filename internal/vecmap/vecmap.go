@@ -1,9 +1,11 @@
 // Package vecmap reduces stored embedding vectors to a few dimensions with a
 // principal component analysis (power iteration, pure Go), for the map that
 // `code-index vectors` exports and the positions `search --explain` reports.
-// The basis (mean and components) is cached in a file beside the index
-// database, so a query and its hits are projected into the same space as the
-// exported points.
+// The basis (mean and up to MaxDims components) is fitted once on a fixed-size
+// sample, whatever --limit and --dims are, and cached in a file beside the
+// index database, so a query and its hits are projected into the same space as
+// the exported points. It is kept while the vector count stays within
+// Tolerance of the count it was fitted at.
 package vecmap
 
 import (
@@ -19,7 +21,7 @@ import (
 const BasisFile = "vectors-basis.json"
 
 // BasisSchema is the schema string of the cache file.
-const BasisSchema = "vectors-basis/1"
+const BasisSchema = "vectors-basis/2"
 
 // MaxDims is the most output dimensions a basis holds.
 const MaxDims = 32
@@ -30,18 +32,21 @@ type Basis struct {
 	Fingerprint string      `json:"fingerprint"` // embedder fingerprint of the vectors it was fitted on
 	Dims        int         `json:"dims"`        // input size
 	Total       int         `json:"total"`       // vectors in the index when fitted
-	Limit       int         `json:"limit"`       // points of the export it was made for
-	OutDims     int         `json:"out_dims"`
+	OutDims     int         `json:"out_dims"`    // number of components
 	Mean        []float32   `json:"mean"`
 	Components  [][]float32 `json:"components"`
 	// Variance is the explained variance ratio of each component.
 	Variance []float64 `json:"variance"`
 }
 
-// Matches reports whether b is the basis of this embedder, vector count and
-// limit, with at least outDims components, so `vectors` can reuse it.
-func (b *Basis) Matches(fingerprint string, total, limit, outDims int) bool {
-	return b != nil && b.Fingerprint == fingerprint && b.Total == total && b.Limit == limit && b.OutDims >= outDims
+// Tolerance is how far the vector count may drift from the count a basis was
+// fitted at (as a fraction of it) before the basis is fitted again.
+const Tolerance = 0.10
+
+// Fresh reports whether b is a basis of this embedder that still serves total
+// vectors: fitted at a count within Tolerance of total. `vectors` reuses it.
+func (b *Basis) Fresh(fingerprint string, total int) bool {
+	return b != nil && b.Fingerprint == fingerprint && b.Total > 0 && math.Abs(float64(total-b.Total)) <= Tolerance*float64(b.Total)
 }
 
 // Project returns the first n coordinates of v in the basis (n is capped at
@@ -73,8 +78,8 @@ func Round4(x float64) float64 { return math.Round(x*1e4) / 1e4 }
 // Fit computes a basis of outDims components from the sample rows (all of the
 // same size), by power iteration with deflation. It is deterministic: the start
 // vectors come from a fixed generator and each component's sign is fixed.
-// fingerprint, total and limit are only recorded.
-func Fit(rows [][]float32, outDims int, fingerprint string, total, limit int) (*Basis, error) {
+// fingerprint and total (the vector count of the index) are only recorded.
+func Fit(rows [][]float32, outDims int, fingerprint string, total int) (*Basis, error) {
 	n := len(rows)
 	if n < 2 {
 		return nil, errors.New("need at least 2 vectors for a projection")
@@ -104,7 +109,7 @@ func Fit(rows [][]float32, outDims int, fingerprint string, total, limit int) (*
 		}
 	}
 	totalVar /= float64(n)
-	b := &Basis{Schema: BasisSchema, Fingerprint: fingerprint, Dims: d, Total: total, Limit: limit, OutDims: outDims, Mean: make([]float32, d)}
+	b := &Basis{Schema: BasisSchema, Fingerprint: fingerprint, Dims: d, Total: total, OutDims: outDims, Mean: make([]float32, d)}
 	for i, m := range mean {
 		b.Mean[i] = float32(m)
 	}

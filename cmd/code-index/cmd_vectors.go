@@ -90,7 +90,8 @@ func cmdVectors(args []string, out, errw io.Writer) int {
 
 // buildVectors scans chunk_vec in id order, twice at most: once to take the
 // vectors the basis is fitted on (skipped when the cached basis fits this
-// embedder, vector count and limit) and once to project the evenly spread
+// embedder and a vector count within 10% of the current one; it does not depend
+// on limit or dims) and once to project the evenly spread
 // sample. Only the fit rows and the projected points are kept in memory.
 func buildVectors(ctx context.Context, st *store.Store, limit, dims int, errw io.Writer) (*vectorsDoc, error) {
 	doc := &vectorsDoc{Schema: vectorsSchema, Method: "pca", Groups: []string{}, Kinds: []string{}, Points: []vectorPoint{}, Var: []float64{}}
@@ -114,7 +115,7 @@ func buildVectors(ctx context.Context, st *store.Store, limit, dims int, errw io
 	count := min(limit, total)
 	dir := filepath.Dir(st.Path())
 	basis, ok := vecmap.Load(dir, fp)
-	if !ok || !basis.Matches(fp, total, count, dims) || basis.Dims != vd {
+	if !ok || !basis.Fresh(fp, total) || basis.Dims != vd {
 		var rows [][]float32
 		fitN := min(vectorsFitRows, total)
 		i := 0
@@ -128,7 +129,7 @@ func buildVectors(ctx context.Context, st *store.Store, limit, dims int, errw io
 		if err != nil {
 			return nil, err
 		}
-		if basis, err = vecmap.Fit(rows, dims, fp, total, count); err != nil {
+		if basis, err = vecmap.Fit(rows, vecmap.MaxDims, fp, total); err != nil {
 			return nil, fmt.Errorf("projection: %w", err)
 		}
 		if err := basis.Save(dir); err != nil {
