@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wamra/code-index/internal/filelock"
+	"github.com/wamra/code-index/internal/metrics"
 	"github.com/wamra/code-index/internal/provider"
 	"github.com/wamra/code-index/internal/store"
 )
@@ -75,6 +76,7 @@ func (s Stats) Total() int {
 // ends. What was written before stays.
 func Run(ctx context.Context, st *store.Store, c provider.Summarizer, o Opts) (Stats, error) {
 	stats := Stats{Done: map[string]int{}}
+	defer metrics.From(ctx).Flush() // what summarizeOne counted, when ctx carries a metrics log
 	l, err := filelock.Try(filepath.Join(filepath.Dir(st.Path()), "summarize.lock"))
 	if errors.Is(err, filelock.ErrLocked) {
 		return stats, ErrLocked
@@ -227,13 +229,22 @@ func summarizeOne(ctx context.Context, st *store.Store, c provider.Summarizer, o
 		return err
 	}
 	stats.Calls++
-	text, err := c.Summarize(ctx, system, input, o.MaxTokens)
+	var usage provider.Usage
+	start := time.Now()
+	text, err := c.Summarize(provider.WithUsage(ctx, &usage), system, input, o.MaxTokens)
+	charsOut := len(text)
 	if err == nil {
 		text = normalize(text)
 		if text == "" {
 			err = &provider.ItemError{Reason: "empty"}
 		}
 	}
+	call := metrics.Call{Stage: metrics.StageSummarize, Model: o.Fingerprint, Items: 1, CharsIn: len(system) + len(input), CharsOut: charsOut,
+		TokIn: usage.In.Load(), TokOut: usage.Out.Load(), Start: start, Dur: time.Since(start)}
+	if err != nil {
+		call.Failed = 1
+	}
+	metrics.From(ctx).Model(call)
 	var ie *provider.ItemError
 	switch {
 	case err == nil:

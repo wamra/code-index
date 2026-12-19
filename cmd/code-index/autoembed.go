@@ -9,6 +9,7 @@ import (
 
 	"github.com/wamra/code-index/internal/config"
 	"github.com/wamra/code-index/internal/embed"
+	"github.com/wamra/code-index/internal/metrics"
 	"github.com/wamra/code-index/internal/provider"
 	"github.com/wamra/code-index/internal/store"
 )
@@ -69,7 +70,7 @@ func autoEmbed(ctx context.Context, st *store.Store, cfg config.Config, event st
 		return fmt.Sprintf("kept the vectors made with %s; `code-index index --embed` re-embeds with %s", stored, emb.Fingerprint()), false
 	}
 	capN, _ := cfg.Embed.DailyCap()
-	res, err := embed.DrainAll(ctx, st, emb, embed.Opts{MaxPerDay: capN, Summaries: cfg.EmbedSummaries()})
+	res, err := embed.DrainAll(metrics.With(ctx, metricsFor(st, errw)), st, emb, embed.Opts{MaxPerDay: capN, Summaries: cfg.EmbedSummaries()})
 	if res.Chunks > 0 {
 		clause = fmt.Sprintf("embedded %d chunk(s)", res.Chunks)
 		if res.Summaries > 0 {

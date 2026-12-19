@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wamra/code-index/internal/config"
+	"github.com/wamra/code-index/internal/metrics"
 	"github.com/wamra/code-index/internal/provider"
 	"github.com/wamra/code-index/internal/store"
 	"github.com/wamra/code-index/internal/summarize"
@@ -172,7 +173,7 @@ func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.
 	if so.quiet {
 		logw = nil
 	}
-	stats, err := summarize.Run(ctx, st, s, summarize.Opts{
+	stats, err := summarize.Run(metrics.With(ctx, metricsFor(st, errw)), st, s, summarize.Opts{
 		Root: root, Fingerprint: fp, Kinds: kinds, Scope: so.scope,
 		Limit: limit, MaxPerDay: capN, Force: so.force,
 		MaxTokens: sc.MaxTokens, MaxInputChars: sc.MaxInputChars, Log: logw,

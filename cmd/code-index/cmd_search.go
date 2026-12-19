@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/wamra/code-index/internal/config"
 	"github.com/wamra/code-index/internal/provider"
@@ -67,6 +68,8 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 		Embedder: emb, Root: root, NoSummaryVectors: !cfg.EmbedSummaries(), NoBody: !cfg.Index.BodySearchOn(),
 		Warn: func(m string) { fmt.Fprintf(errw, "search: warning: %s\n", m) },
 	}
+	asked, started, timing := *mode, time.Now(), search.Timing{}
+	opts.Timing = &timing
 	withConfigured := cfg.Search.IncludePeersOn()
 	if peersSet {
 		withConfigured = *peers
@@ -77,13 +80,14 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 			return fail(errw, "search: %v", err)
 		}
 		if len(roots) > 0 {
-			return searchMany(st, root, roots, query, opts, emb, cfg, *asJSON, out, errw)
+			return searchMany(st, root, roots, query, opts, emb, cfg, *asJSON, asked, started, &timing, out, errw)
 		}
 	}
 	hits, route, err := search.Run(context.Background(), st, query, opts)
 	if err != nil {
 		return searchFailure(errw, err, cfg)
 	}
+	logSearch(metricsFor(st, errw), asked, route, limit, time.Since(started), timing, hits)
 	return printHits(hits, route, *asJSON, out, errw)
 }
 
@@ -150,11 +154,13 @@ func oneLine(s string, n int) string {
 
 // searchMany is search over the current repo and its peers (see searchPeers).
 // When no peer could be searched the output is the one of a single repo.
-func searchMany(st *store.Store, root string, roots []string, query string, opts search.Opts, emb provider.Embedder, cfg config.Config, asJSON bool, out, errw io.Writer) int {
+func searchMany(st *store.Store, root string, roots []string, query string, opts search.Opts, emb provider.Embedder, cfg config.Config, asJSON bool, asked string, started time.Time, timing *search.Timing, out, errw io.Writer) int {
 	results, merged, err := searchPeers(context.Background(), st, root, roots, query, opts, emb, errw)
 	if err != nil {
 		return searchFailure(errw, err, cfg)
 	}
+	// only the own index is measured: its own answer, not the peers' hits
+	logSearch(metricsFor(st, errw), asked, results[0].Route, opts.K, time.Since(started), *timing, results[0].Hits)
 	if len(results) == 1 {
 		return printHits(results[0].Hits, results[0].Route, asJSON, out, errw)
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/wamra/code-index/internal/config"
 	"github.com/wamra/code-index/internal/embed"
 	"github.com/wamra/code-index/internal/indexer"
+	"github.com/wamra/code-index/internal/metrics"
 	"github.com/wamra/code-index/internal/provider"
 	"github.com/wamra/code-index/internal/store"
 	"github.com/wamra/code-index/internal/workspace"
@@ -208,7 +209,7 @@ func runEmbed(ctx context.Context, st *store.Store, cfg config.Config, out, errw
 		return fail(errw, "embed: no embedder configured (set embed.enabled or embed.provider/model in %s); full-text search works without it", configPath())
 	}
 	cap, _ := cfg.Embed.DailyCap()
-	res, err := embed.DrainAll(ctx, st, emb, embed.Opts{MaxPerDay: cap, Summaries: cfg.EmbedSummaries()})
+	res, err := embed.DrainAll(metrics.With(ctx, metricsFor(st, errw)), st, emb, embed.Opts{MaxPerDay: cap, Summaries: cfg.EmbedSummaries()})
 	fmt.Fprintf(out, "embedded %d chunk(s) with %s\n", res.Chunks, emb.Fingerprint())
 	if res.Summaries > 0 {
 		fmt.Fprintf(out, "embedded %d summary(ies)\n", res.Summaries)

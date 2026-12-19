@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/wamra/code-index/internal/search"
 )
 
 const (
@@ -60,9 +62,12 @@ func cmdChunks(args []string, out, errw io.Writer) int {
 		return fail(errw, "chunks: %q is a directory; name a file, a symbol or path:line", pos[0])
 	}
 	where, arg := `c.file_id = ?`, t.fileID
+	opened := search.ItemID(t.path, "")
 	if t.kind == "symbol" {
 		where, arg = `c.target_kind = 'symbol' AND c.target_id = ?`, t.sym.ID
+		opened = search.ItemID(t.sym.Path, t.sym.Qualified)
 	}
+	metricsFor(st, errw).Opened(opened) // a search result that gets opened was a useful one
 	var total int
 	if err := st.DB().QueryRowContext(ctx, `SELECT count(*) FROM chunks c WHERE `+where, arg).Scan(&total); err != nil {
 		return fail(errw, "chunks: %v", err)

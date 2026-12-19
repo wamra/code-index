@@ -291,6 +291,7 @@ func searchPeers(ctx context.Context, cur *store.Store, curRoot string, roots []
 		}
 		po := o
 		po.Root = root
+		po.Timing = nil // the query embedding is measured once, with the own search
 		po.Warn = func(m string) { fmt.Fprintf(errw, "search: warning: peer %s: %s\n", label, m) }
 		if shared != nil {
 			// the query is embedded with the current repo's embedder; a peer

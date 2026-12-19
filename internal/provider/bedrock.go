@@ -247,10 +247,12 @@ func (e *BedrockEmbedder) Embed(ctx context.Context, texts []string, prefix stri
 			}
 			var out struct {
 				Embedding []float32 `json:"embedding"`
+				Tokens    int64     `json:"inputTextTokenCount"`
 			}
 			if err := json.Unmarshal(raw, &out); err != nil {
 				return nil, fmt.Errorf("%w: decode: %v", ErrMalformed, err)
 			}
+			addUsage(ctx, out.Tokens, 0)
 			vecs = append(vecs, out.Embedding)
 		}
 	case familyCohere:
@@ -365,6 +367,9 @@ func (s *BedrockSummarizer) Summarize(ctx context.Context, system, user string, 
 	msg, ok := out.Output.(*types.ConverseOutputMemberMessage)
 	if !ok {
 		return "", &ItemError{"bad response"}
+	}
+	if u := out.Usage; u != nil {
+		addUsage(ctx, int64(aws.ToInt32(u.InputTokens)), int64(aws.ToInt32(u.OutputTokens)))
 	}
 	var sb strings.Builder
 	for _, b := range msg.Value.Content {

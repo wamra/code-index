@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/wamra/code-index/internal/metrics"
 	"github.com/wamra/code-index/internal/search"
 	"github.com/wamra/code-index/internal/summarize"
 )
@@ -64,7 +65,10 @@ type statusIndex struct {
 	Counts    map[string]int64  `json:"counts"`
 	Checks    []statusCheck     `json:"checks"`
 	Attention []statusAttention `json:"attention"`
-	Detail    map[string]any    `json:"detail,omitempty"`
+	// Models and Search say how the index's models and its search perform (see status_models.go).
+	Models []statusModel        `json:"models,omitempty"`
+	Search *metrics.SearchStats `json:"search,omitempty"`
+	Detail map[string]any       `json:"detail,omitempty"`
 }
 
 type statusDoc struct {
@@ -235,6 +239,7 @@ func repoStatus(ctx context.Context, errw io.Writer, detail bool) (statusIndex, 
 	if sPending > 0 && cerr == nil && cfg.Summarize.Enabled != nil && *cfg.Summarize.Enabled {
 		ix.Attention = append(ix.Attention, statusAttention{"low", fmt.Sprintf("%d symbols and chunks have no summary yet.", sPending), "code-index summarize"})
 	}
+	statusModels(ctx, st, cfg, cerr == nil, &ix)
 	switch {
 	case files == 0:
 		ix.State = "empty"

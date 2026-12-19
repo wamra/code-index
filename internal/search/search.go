@@ -53,6 +53,14 @@ type Opts struct {
 	// K, when positive, wins over Tuning.DefaultK.
 	Tuning config.SearchConfig
 	Warn   func(string)
+	// Timing, when non-nil, receives how long the query embedding took.
+	Timing *Timing
+}
+
+// Timing is what a Run measured about itself.
+type Timing struct {
+	Embedded bool          // a query embedding was asked for
+	Embed    time.Duration // how long that took, failed or not
 }
 
 // Hit is one search result: a symbol or a file.
@@ -73,12 +81,60 @@ type Hit struct {
 	Summary    string  `json:"summary,omitempty"`
 	Score      float64 `json:"score"`
 	Stale      string  `json:"stale,omitempty"` // "", "modified" or "deleted"
+	// Legs names the legs that found the hit when the search ran more than one
+	// ("name", "fts", "body", "vector", "summary_vector"). Empty when one leg
+	// answered alone, which the route already says. Not part of the output.
+	Legs []string `json:"-"`
+}
+
+// ID is the stable name of what the hit is, the one `show` and `chunks` give
+// the item they open (see ItemID).
+func (h Hit) ID() string { return ItemID(h.Path, h.Qualified) }
+
+// ItemID names a symbol, file or text window by its file and qualified name.
+// A file, and a text window (whose name is its file and lines), is its path.
+func ItemID(path, qualified string) string {
+	if qualified == "" || qualified == path || strings.HasPrefix(qualified, path+":") {
+		return path
+	}
+	return path + "::" + qualified
+}
+
+// The legs a candidate was found by, as a bit set.
+const (
+	legName uint8 = 1 << iota
+	legFTS
+	legBody
+	legVector
+	legSummaryVector
+)
+
+var legNames = []string{"name", "fts", "body", "vector", "summary_vector"}
+
+// legList names the legs in a bit set.
+func legList(m uint8) []string {
+	var out []string
+	for i, n := range legNames {
+		if m&(1<<i) != 0 {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// tag marks every candidate of a leg as found by it.
+func tag(cs []cand, leg uint8) []cand {
+	for i := range cs {
+		cs[i].legs |= leg
+	}
+	return cs
 }
 
 type cand struct {
 	kind  string // symbol | file
 	id    int64
 	score float64
+	legs  uint8 // which legs found it (see tag); merged when legs are fused
 }
 
 func (c cand) key() string { return fmt.Sprintf("%s:%d", c.kind, c.id) }
@@ -298,9 +354,11 @@ func vectorReady(ctx context.Context, st *store.Store, e provider.Embedder) (boo
 func rrf(rrfK int, legs ...[]cand) []cand {
 	score := map[string]float64{}
 	first := map[string]cand{}
+	found := map[string]uint8{}
 	for _, leg := range legs {
 		for i, c := range leg {
 			score[c.key()] += 1.0 / float64(rrfK+i+1)
+			found[c.key()] |= c.legs
 			if _, ok := first[c.key()]; !ok {
 				first[c.key()] = c
 			}
@@ -310,6 +368,7 @@ func rrf(rrfK int, legs ...[]cand) []cand {
 	for key, s := range score {
 		c := first[key]
 		c.score = s
+		c.legs = found[key]
 		out = append(out, c)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -402,7 +461,7 @@ LIMIT ?`+fmt.Sprint(len(args)), args...)
 		return nil, fmt.Errorf("name search: %w", err)
 	}
 	out, err := scanCands(rows, "symbol", o)
-	return capTo(out, n), err
+	return tag(capTo(out, n), legName), err
 }
 
 // scanCands reads (id, score, path) rows and keeps those whose path passes the
@@ -487,7 +546,7 @@ ORDER BY bm25(chunk_fts), c.id LIMIT ?`, args...)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	chunks = capTo(chunks, n)
+	chunks = tag(capTo(chunks, n), legFTS)
 	// Summary text is searched too. With no summary matching, the chunk ranking
 	// is returned untouched.
 	sums, err := summaryFTSLeg(ctx, db, strings.Join(toks, " OR "), n, o)
@@ -495,7 +554,7 @@ ORDER BY bm25(chunk_fts), c.id LIMIT ?`, args...)
 		return nil, err
 	}
 	if len(sums) > 0 {
-		chunks = rrf(o.Tuning.RRFK, chunks, sums)
+		chunks = rrf(o.Tuning.RRFK, chunks, tag(sums, legFTS)) // summary text is part of the full-text leg
 	}
 	return chunksToTargets(ctx, db, chunks)
 }
@@ -522,7 +581,7 @@ ORDER BY bm25(summary_fts), c.id LIMIT ?`, args...)
 // chunksToTargets maps chunk ids to (symbol|file, id) candidates keeping order.
 func chunksToTargets(ctx context.Context, db *sql.DB, chunks []cand) ([]cand, error) {
 	out := make([]cand, 0, len(chunks))
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	for _, c := range chunks {
 		var tk string
 		var tid int64
@@ -532,14 +591,15 @@ func chunksToTargets(ctx context.Context, db *sql.DB, chunks []cand) ([]cand, er
 			}
 			return nil, err
 		}
-		t := cand{kind: tk, id: tid, score: c.score}
+		t := cand{kind: tk, id: tid, score: c.score, legs: c.legs}
 		if tk != "symbol" && tk != "file" {
 			continue // module-level summaries are not produced yet
 		}
-		if seen[t.key()] {
+		if i, ok := seen[t.key()]; ok {
+			out[i].legs |= t.legs // another chunk of the same target: the legs add up
 			continue
 		}
-		seen[t.key()] = true
+		seen[t.key()] = len(out)
 		out = append(out, t)
 	}
 	return out, nil
@@ -570,7 +630,11 @@ func vectorRoute(legs [][]cand) string {
 func vectorLegs(ctx context.Context, db *sql.DB, e provider.Embedder, q string, n int, o Opts) ([][]cand, error) {
 	wait := time.Duration(o.Tuning.EmbedTimeoutMS) * time.Millisecond
 	ectx, cancel := context.WithTimeout(ctx, wait)
+	start := time.Now()
 	v, err := embed.Query(ectx, e, q)
+	if o.Timing != nil {
+		o.Timing.Embedded, o.Timing.Embed = true, time.Since(start)
+	}
 	timedOut := ectx.Err() != nil && ctx.Err() == nil
 	cancel()
 	if err != nil {
@@ -610,7 +674,7 @@ func chunkVecLeg(ctx context.Context, db *sql.DB, v []float32, n int, o Opts) ([
 	}
 	chunks := make([]cand, len(near))
 	for i, n := range near {
-		chunks[i] = cand{id: n.ID, score: 1 - n.Distance}
+		chunks[i] = cand{id: n.ID, score: 1 - n.Distance, legs: legVector}
 	}
 	if o.goPath != nil {
 		// the KNN knows no paths: filter its candidates here and cut back to n
@@ -681,7 +745,7 @@ ORDER BY knn.distance, c.id LIMIT ?`, args...)
 	if rows.Err() != nil {
 		return nil
 	}
-	chunks = capTo(chunks, n)
+	chunks = tag(capTo(chunks, n), legSummaryVector)
 	out, err := chunksToTargets(ctx, db, chunks)
 	if err != nil {
 		return nil
@@ -693,6 +757,12 @@ ORDER BY knn.distance, c.id LIMIT ?`, args...)
 // path filter is applied here, and stale markers are computed.
 func hydrate(ctx context.Context, db *sql.DB, ranked []cand, q string, o Opts, k int) ([]Hit, error) {
 	var hits []Hit
+	// more than one leg found candidates: each hit says which legs found it
+	var union uint8
+	for _, c := range ranked {
+		union |= c.legs
+	}
+	multi := union&(union-1) != 0
 	textShown := map[int64][][2]int{} // file id -> line ranges of the text hits already listed
 	for _, c := range ranked {
 		if len(hits) >= k {
@@ -761,6 +831,9 @@ func hydrate(ctx context.Context, db *sql.DB, ranked []cand, q string, o Opts, k
 		}
 		h.Signature = sig.String
 		h.Score = c.score
+		if multi {
+			h.Legs = legList(c.legs)
+		}
 		if c.kind == "symbol" {
 			h.Summary = firstLine(store.SymbolSummary(ctx, db, c.id))
 		} else if c.kind == "text" {

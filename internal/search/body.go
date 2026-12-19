@@ -110,6 +110,7 @@ ORDER BY bm25(body_fts), b.id LIMIT ?`, args...)
 	out := make([]cand, len(got))
 	for i, s := range got {
 		out[i] = s.c
+		out[i].legs = legBody
 	}
 	return out, nil
 }

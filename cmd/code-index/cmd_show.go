@@ -135,6 +135,7 @@ func cmdShow(args []string, out, errw io.Writer) int {
 		return 1
 	}
 	r := got[0]
+	metricsFor(st, errw).Opened(search.ItemID(r.Path, r.Qualified)) // a search result that gets opened was a useful one
 	rows, err := st.DB().QueryContext(ctx, `SELECT kind || ' ' || qualified_name FROM symbols WHERE parent_id = ? ORDER BY start_line, id`, r.ID)
 	if err == nil {
 		for rows.Next() {

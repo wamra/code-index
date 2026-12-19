@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wamra/code-index/internal/filelock"
+	"github.com/wamra/code-index/internal/metrics"
 	"github.com/wamra/code-index/internal/provider"
 	"github.com/wamra/code-index/internal/store"
 )
@@ -132,6 +133,7 @@ func DrainAll(ctx context.Context, st *store.Store, c provider.Embedder, o Opts)
 	}
 
 	res.Chunks, err = drainItems(ctx, st, c, o, now, batch, items{
+		stage:   metrics.StageEmbed,
 		pending: func(ctx context.Context) (int, error) { return Pending(ctx, st) },
 		load:    func(ctx context.Context, limit int) ([]pending, error) { return loadPending(ctx, st.DB(), limit) },
 		commit: func(ctx context.Context, good []pending, vecs [][]float32, bad []pending) error {
@@ -142,6 +144,7 @@ func DrainAll(ctx context.Context, st *store.Store, c provider.Embedder, o Opts)
 		return res, err
 	}
 	res.Summaries, err = drainItems(ctx, st, c, o, now, batch, items{
+		stage:   metrics.StageEmbedSummaries,
 		pending: func(ctx context.Context) (int, error) { return PendingSummaries(ctx, st, fp) },
 		load: func(ctx context.Context, limit int) ([]pending, error) {
 			return loadPendingSummaries(ctx, st.DB(), fp, limit)
@@ -156,6 +159,7 @@ func DrainAll(ctx context.Context, st *store.Store, c provider.Embedder, o Opts)
 // items is one kind of thing Drain embeds: how many are pending, the next
 // batch, and how a finished batch is stored.
 type items struct {
+	stage   string // metrics stage of the model calls
 	pending func(ctx context.Context) (int, error)
 	load    func(ctx context.Context, limit int) ([]pending, error)
 	commit  func(ctx context.Context, good []pending, vecs [][]float32, bad []pending) error
@@ -164,6 +168,9 @@ type items struct {
 // drainItems embeds the pending items of one kind until none is left, the day's
 // cap is reached or ctx ends, and returns how many were embedded.
 func drainItems(ctx context.Context, st *store.Store, c provider.Embedder, o Opts, now func() time.Time, batch int, it items) (int, error) {
+	// How the embedding model performs goes to the metrics log, when ctx carries one.
+	rec := metrics.From(ctx)
+	defer rec.Flush()
 	total := 0
 	for ctx.Err() == nil {
 		limit := batch
@@ -193,7 +200,18 @@ func drainItems(ctx context.Context, st *store.Store, c provider.Embedder, o Opt
 		if err := store.AddUsage(context.WithoutCancel(ctx), st.DB(), store.UsageEmbed, len(rows), now()); err != nil {
 			return total, err
 		}
-		good, vecs, bad, err := embedBisect(ctx, c, rows)
+		var usage provider.Usage
+		start, chars := time.Now(), 0
+		for _, r := range rows {
+			chars += len(r.text)
+		}
+		good, vecs, bad, err := embedBisect(provider.WithUsage(ctx, &usage), c, rows)
+		call := metrics.Call{Stage: it.stage, Model: c.Fingerprint(), Items: len(rows), Failed: len(bad), CharsIn: chars,
+			TokIn: usage.In.Load(), Start: start, Dur: time.Since(start)}
+		if err != nil {
+			call.Failed = len(rows)
+		}
+		rec.Model(call)
 		if err != nil {
 			return total, err
 		}

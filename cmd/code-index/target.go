@@ -15,6 +15,7 @@ import (
 // one symbol.
 type target struct {
 	kind   string // "file", "dir" or "symbol"
+	path   string // file: its index path
 	fileID int64
 	prefix string // dir: path prefix without a trailing slash
 	sym    symRow // symbol
@@ -77,7 +78,7 @@ func resolveTarget(ctx context.Context, st *store.Store, root, arg string) (targ
 	}
 	switch {
 	case len(ids) == 1:
-		return target{kind: "file", fileID: ids[0], label: "file " + paths[0]}, nil
+		return target{kind: "file", fileID: ids[0], path: paths[0], label: "file " + paths[0]}, nil
 	case len(ids) > 1:
 		return target{}, &ambiguousError{arg: arg, what: "files", lines: paths}
 	}
