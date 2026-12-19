@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wamra/code-index/internal/metrics"
 	"github.com/wamra/code-index/internal/store"
 )
 
@@ -32,7 +33,7 @@ var readCommands = [][]string{
 }
 
 // treeState lists every file under dir with its hash, ignoring SQLite's side
-// files (-wal, -shm), which a read-only open may create, and metrics.jsonl,
+// files (-wal, -shm), which a read-only open may create, and code-metrics.jsonl,
 // the statistics log that search, show and chunks append one line to.
 func treeState(t *testing.T, dir string) string {
 	t.Helper()
@@ -42,7 +43,7 @@ func treeState(t *testing.T, dir string) string {
 			return nil
 		}
 		rel, _ := filepath.Rel(dir, p)
-		if strings.HasSuffix(p, "-wal") || strings.HasSuffix(p, "-shm") || filepath.Base(p) == "metrics.jsonl" {
+		if strings.HasSuffix(p, "-wal") || strings.HasSuffix(p, "-shm") || filepath.Base(p) == metrics.FileName {
 			return nil
 		}
 		if d.IsDir() {

@@ -11,7 +11,11 @@ import (
 	"github.com/wamra/code-index/internal/store"
 )
 
-// metricsFor returns the recorder of st's metrics log (metrics.jsonl in the
+// The index folder is shared with other indexes of the repo, so the log has
+// this tool's own name.
+func init() { metrics.FileName = "code-metrics.jsonl" }
+
+// metricsFor returns the recorder of st's metrics log (code-metrics.jsonl in the
 // folder that holds the database): how the models and search perform, for
 // `status` to report. Only the repo's own index is ever measured, never a
 // peer's. It is nil, recording nothing, with CODE_INDEX_METRICS=off.
