@@ -45,7 +45,7 @@ func init() {
 		"sweep":     {cmdSweep, "sweep [--embed | --no-embed] [--summarize] [--force] [--no-edges] [--quiet]"},
 		"summarize": {cmdSummarize, "summarize [TARGET] [--kind function|chunk|all] [--limit N] [--force] [--dry-run] [--quiet]   (TARGET: a file, a directory or a SYMBOL; calls the configured model)"},
 		"chunks":    {cmdChunks, "chunks TARGET [--limit 20] [--json]   (TARGET: SYMBOL, a file path or path:line; the indexed chunks and their summaries)"},
-		"search":    {cmdSearch, "search QUERY [--mode auto|vector|fts|hybrid] [--kind KIND] [--lang LANG] [--path TEXT|GLOB|re:REGEX] [--k 10] [--json]"},
+		"search":    {cmdSearch, "search QUERY [--mode auto|vector|fts|hybrid] [--kind KIND] [--lang LANG] [--path TEXT|GLOB|re:REGEX] [--k 10] [--json [--explain [--explain-terms]]]"},
 		"show":      {cmdShow, "show SYMBOL [--source] [--json]   (SYMBOL: qualified name, name or path:line)"},
 		"callers":   {cmdCallers, "callers SYMBOL [--exact] [--json]   (who calls SYMBOL)"},
 		"callees":   {cmdCallees, "callees SYMBOL [--exact] [--json]   (what SYMBOL calls)"},
@@ -55,8 +55,9 @@ func init() {
 		"vacuum":    {cmdVacuum, "vacuum   (checkpoint and VACUUM the index database under the run locks)"},
 		"stats":     {cmdStats, "stats [--brief]"},
 		"status":    {cmdStatus, "status [--json] [--detail]"},
+		"vectors":   {cmdVectors, "vectors [--json] [--limit 20000] [--dims 2]   (a sample of the stored chunk vectors reduced by PCA, for a map; caches the projection basis beside the index)"},
 		"doctor":    {cmdDoctor, "doctor"},
-		"config":    {cmdConfig, "config [init [--force] | upgrade [--write]]   (upgrade: a config file written by an older `config init` pins embeddings off; shows the fix as a diff, --write applies it and keeps a .bak)"},
+		"config":    {cmdConfig, "config [--json]   |   config init [--force]   |   config upgrade [--write]   |   config set [--global] [--json] KEY=VALUE...   (--json: the effective config and the settable keys; upgrade: a config file written by an older `config init` pins embeddings off, shows the fix as a diff, --write applies it and keeps a .bak; set: changes whitelisted keys in the central file for this repo, or every repo with --global, validates first, keeps a .bak, an empty VALUE removes the key)"},
 		"version":   {cmdVersion, "version"},
 	}
 }
