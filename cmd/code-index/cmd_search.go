@@ -24,6 +24,8 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 	lang := fs.String("lang", "", "language name from the config")
 	pathSub := fs.String("path", "", "only files whose path matches: plain text is a substring; text with * ? or [ is a glob on the path (no slash: the base name at any depth, with a slash: from the repo root, ** crosses directories, e.g. '*_test.go', 'internal/**/*.go'); re:REGEX is a Go regular expression tested unanchored on the path (e.g. 're:^cmd/.*\\.go$'); wider candidate lists (search.path_filter_multiplier, search.path_filter_max) make up for the filtering")
 	asJSON := fs.Bool("json", false, "print JSON")
+	explain := fs.Bool("explain", false, "with --json: add an explain object (search-explain/1): the route and why, per-stage timing, each leg's rank and own score for the hits and for up to 200 candidates, cosines of the hits to the query, and their position in the `vectors` map when one was made; the run is not written to the statistics log")
+	explainTerms := fs.Bool("explain-terms", false, "with --explain: also embed each query term on its own and give its cosine to the hits")
 	peers := fs.Bool("peers", false, "also search paths.peers (read-only); --peers=false switches search.include_peers off for this call")
 	var peerDirs stringList
 	fs.Var(&peerDirs, "peer", "also search the repo at DIR, read-only (repeatable)")
@@ -38,6 +40,14 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 	})
 	if len(pos) == 0 {
 		fmt.Fprintln(errw, "search: QUERY is required")
+		return 2
+	}
+	if *explain && !*asJSON {
+		fmt.Fprintln(errw, "search: --explain needs --json")
+		return 2
+	}
+	if *explainTerms && !*explain {
+		fmt.Fprintln(errw, "search: --explain-terms needs --explain")
 		return 2
 	}
 	st, root, err := openExistingReadOnly(errw)
@@ -70,6 +80,11 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 	}
 	asked, started, timing := *mode, time.Now(), search.Timing{}
 	opts.Timing = &timing
+	var ex *explainReq
+	if *explain {
+		ex = &explainReq{rec: &search.Explain{}, terms: *explainTerms, emb: emb, query: query, mode: asked, st: st}
+		opts.Explain = ex.rec
+	}
 	withConfigured := cfg.Search.IncludePeersOn()
 	if peersSet {
 		withConfigured = *peers
@@ -80,15 +95,45 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 			return fail(errw, "search: %v", err)
 		}
 		if len(roots) > 0 {
-			return searchMany(st, root, roots, query, opts, emb, cfg, *asJSON, asked, started, &timing, out, errw)
+			return searchMany(st, root, roots, query, opts, emb, cfg, *asJSON, asked, started, &timing, ex, out, errw)
 		}
 	}
 	hits, route, err := search.Run(context.Background(), st, query, opts)
 	if err != nil {
 		return searchFailure(errw, err, cfg)
 	}
-	logSearch(metricsFor(st, errw), asked, route, limit, time.Since(started), timing, hits)
-	return printHits(hits, route, *asJSON, out, errw)
+	if ex == nil { // an explained search is a test query: it stays out of the statistics
+		logSearch(metricsFor(st, errw), asked, route, limit, time.Since(started), timing, hits)
+	}
+	return printHits(hits, route, *asJSON, ex.doc(hits, route, time.Since(started), ""), out, errw)
+}
+
+// explainReq is what `search --explain` carries: the recorder the search fills
+// and what the explain object needs afterwards.
+type explainReq struct {
+	rec   *search.Explain
+	terms bool
+	emb   provider.Embedder
+	query string
+	mode  string
+	st    *store.Store
+}
+
+// doc builds the explain object of the finished search (nil when --explain is
+// off); note is appended to the reason.
+func (x *explainReq) doc(hits []search.Hit, route string, took time.Duration, note string) *search.ExplainDoc {
+	if x == nil {
+		return nil
+	}
+	ctx := context.Background()
+	d := x.rec.Build(ctx, x.st, x.mode, route, hits, took)
+	if note != "" {
+		d.Reason += "; " + note
+	}
+	if x.terms {
+		d.AddTerms(ctx, x.emb, x.query)
+	}
+	return d
 }
 
 // searchFailure reports an error of the current repo's search.
@@ -110,12 +155,16 @@ func searchFailure(errw io.Writer, err error, cfg config.Config) int {
 }
 
 // printHits prints the hits of one repo.
-func printHits(hits []search.Hit, route string, asJSON bool, out, errw io.Writer) int {
+func printHits(hits []search.Hit, route string, asJSON bool, explain *search.ExplainDoc, out, errw io.Writer) int {
 	if asJSON {
 		if hits == nil {
 			hits = []search.Hit{}
 		}
-		b, err := json.MarshalIndent(map[string]any{"hits": hits, "route": route}, "", "  ")
+		doc := map[string]any{"hits": hits, "route": route}
+		if explain != nil {
+			doc["explain"] = explain
+		}
+		b, err := json.MarshalIndent(doc, "", "  ")
 		if err != nil {
 			return fail(errw, "search: %v", err)
 		}
@@ -154,15 +203,17 @@ func oneLine(s string, n int) string {
 
 // searchMany is search over the current repo and its peers (see searchPeers).
 // When no peer could be searched the output is the one of a single repo.
-func searchMany(st *store.Store, root string, roots []string, query string, opts search.Opts, emb provider.Embedder, cfg config.Config, asJSON bool, asked string, started time.Time, timing *search.Timing, out, errw io.Writer) int {
+func searchMany(st *store.Store, root string, roots []string, query string, opts search.Opts, emb provider.Embedder, cfg config.Config, asJSON bool, asked string, started time.Time, timing *search.Timing, ex *explainReq, out, errw io.Writer) int {
 	results, merged, err := searchPeers(context.Background(), st, root, roots, query, opts, emb, errw)
 	if err != nil {
 		return searchFailure(errw, err, cfg)
 	}
 	// only the own index is measured: its own answer, not the peers' hits
-	logSearch(metricsFor(st, errw), asked, results[0].Route, opts.K, time.Since(started), *timing, results[0].Hits)
+	if ex == nil {
+		logSearch(metricsFor(st, errw), asked, results[0].Route, opts.K, time.Since(started), *timing, results[0].Hits)
+	}
 	if len(results) == 1 {
-		return printHits(results[0].Hits, results[0].Route, asJSON, out, errw)
+		return printHits(results[0].Hits, results[0].Route, asJSON, ex.doc(results[0].Hits, results[0].Route, time.Since(started), "no peer could be searched"), out, errw)
 	}
 	type repoInfo struct {
 		Repo  string `json:"repo"`
@@ -181,7 +232,11 @@ func searchMany(st *store.Store, root string, roots []string, query string, opts
 		if merged == nil {
 			merged = []repoHit{}
 		}
-		b, err := json.MarshalIndent(map[string]any{"hits": merged, "route": route, "repos": repos}, "", "  ")
+		doc := map[string]any{"hits": merged, "route": route, "repos": repos}
+		if d := ex.doc(results[0].Hits, results[0].Route, time.Since(started), fmt.Sprintf("explains the current repo only (its own %d hits, own route %q); the %d peer repos are not explained", len(results[0].Hits), results[0].Route, len(results)-1)); d != nil {
+			doc["explain"] = d
+		}
+		b, err := json.MarshalIndent(doc, "", "  ")
 		if err != nil {
 			return fail(errw, "search: %v", err)
 		}

@@ -55,6 +55,9 @@ type Opts struct {
 	Warn   func(string)
 	// Timing, when non-nil, receives how long the query embedding took.
 	Timing *Timing
+	// Explain, when non-nil, records how the search ran (see explain.go). It does
+	// not change the ranking or the hits, except that each hit carries its Key.
+	Explain *Explain
 }
 
 // Timing is what a Run measured about itself.
@@ -81,6 +84,8 @@ type Hit struct {
 	Summary    string  `json:"summary,omitempty"`
 	Score      float64 `json:"score"`
 	Stale      string  `json:"stale,omitempty"` // "", "modified" or "deleted"
+	// Key is ExplainKey, set only when the search ran with Opts.Explain.
+	Key string `json:"key,omitempty"`
 	// Legs names the legs that found the hit when the search ran more than one
 	// ("name", "fts", "body", "vector", "summary_vector"). Empty when one leg
 	// answered alone, which the route already says. Not part of the output.
@@ -184,6 +189,7 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 		mode = ModeAuto
 	}
 	db := st.DB()
+	routeStart := o.Explain.begin()
 
 	if strings.EqualFold(o.Kind, KindText) {
 		// body text only: no embedder, no other leg
@@ -193,36 +199,45 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 		if !hasBody(ctx, db) {
 			warn(o, "no body text is indexed yet (run `code-index index`)")
 		}
-		ranked, err := bodyLeg(ctx, db, q, n, o)
+		o.Explain.routed(routeStart)
+		o.Explain.setReason("--kind text: body text only")
+		ranked, err := o.timed("body", "body_chunks", "phrase and word count first, then bm25", func() ([]cand, error) { return bodyLeg(ctx, db, q, n, o) })
 		if err != nil {
 			return nil, "body", err
 		}
+		o.Explain.setRanked(ranked, o.Tuning.RRFK)
 		hits, err := hydrate(ctx, db, ranked, q, o, k)
 		return hits, "body", err
 	}
 
 	vecOK, vecWhy := vectorReady(ctx, st, o.Embedder)
+	o.Explain.routed(routeStart)
 
 	var ranked []cand
 	route := ""
 	switch mode {
 	case ModeFTS:
 		var body bool
+		o.Explain.setReason("--mode fts: names and text only")
 		ranked, body, err = lexical(ctx, db, q, n, o)
 		route = "fts" + bodyLabel(body)
 	case ModeVector:
 		if !vecOK {
 			return nil, "", fmt.Errorf("%w: %s", ErrNoVectors, vecWhy)
 		}
+		o.Explain.setReason("--mode vector: meaning only")
 		var legs [][]cand
 		legs, err = vectorLegs(ctx, db, o.Embedder, q, n, o)
 		if err == nil {
+			fs := o.Explain.begin()
 			ranked, route = fuse(o.Tuning.RRFK, legs), vectorRoute(legs)
+			o.Explain.fused(fs)
 		}
 	case ModeHybrid:
 		var legs [][]cand
 		var l []cand
 		var body bool
+		o.Explain.setReason("--mode hybrid: names, text and meaning")
 		if l, body, err = lexical(ctx, db, q, n, o); err != nil {
 			return nil, "", err
 		}
@@ -247,10 +262,16 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 			warn(o, "skipping the vector leg: %s", vecWhy)
 		}
 		route += ")"
+		fs := o.Explain.begin()
 		ranked = rrf(o.Tuning.RRFK, legs...)
+		o.Explain.fused(fs)
 	case ModeAuto:
+		words := len(strings.Fields(q))
+		shape := fmt.Sprintf("%d words, not identifier-shaped", words)
 		if LooksLikeIdentifier(q) {
-			ranked, err = nameLeg(ctx, db, q, n, o)
+			shape = fmt.Sprintf("%d word(s), identifier-shaped", words)
+			o.Explain.setReason("%s: trigram name search", shape)
+			ranked, err = o.timed("name", "symbols", "exact name first, then bm25", func() ([]cand, error) { return nameLeg(ctx, db, q, n, o) })
 			if err != nil {
 				return nil, "", err
 			}
@@ -258,19 +279,32 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 			if len(ranked) > 0 {
 				break
 			}
+			shape += ", no name matched"
+		}
+		switch {
+		case vecOK:
+			o.Explain.setReason("%s: meaning plus body text", shape)
+		case o.Embedder != nil:
+			o.Explain.setReason("%s: full text (%s)", shape, vecWhy)
+		default:
+			o.Explain.setReason("%s: full text (no embedder)", shape)
 		}
 		if vecOK {
 			var legs [][]cand
 			legs, err = vectorLegs(ctx, db, o.Embedder, q, n, o)
 			if err == nil {
+				fs := o.Explain.begin()
 				ranked, route = fuse(o.Tuning.RRFK, legs), vectorRoute(legs)
+				o.Explain.fused(fs)
 				// body text is matched literally, which the vectors of names and docs cannot do: it joins the fusion
 				var b []cand
-				if b, err = bodyLeg(ctx, db, q, n, o); err != nil {
+				if b, err = o.timed("body", "body_chunks", "phrase and word count first, then bm25", func() ([]cand, error) { return bodyLeg(ctx, db, q, n, o) }); err != nil {
 					return nil, "", err
 				}
 				if len(b) > 0 {
+					fs = o.Explain.begin()
 					ranked, route = rrf(o.Tuning.RRFK, append(append([][]cand{}, legs...), b)...), route+"+body"
+					o.Explain.fused(fs)
 				}
 				break
 			}
@@ -281,12 +315,14 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 		} else if o.Embedder != nil {
 			warn(o, "using full-text search: %s", vecWhy)
 		}
-		ranked, err = chunkFTSLeg(ctx, db, q, n, o)
+		ranked, err = o.timed("fts", "chunks", "bm25", func() ([]cand, error) { return chunkFTSLeg(ctx, db, q, n, o) })
 		route = "fts"
 		if err == nil {
 			var b []cand
-			if b, err = bodyLeg(ctx, db, q, n, o); err == nil && len(b) > 0 {
+			if b, err = o.timed("body", "body_chunks", "phrase and word count first, then bm25", func() ([]cand, error) { return bodyLeg(ctx, db, q, n, o) }); err == nil && len(b) > 0 {
+				fs := o.Explain.begin()
 				ranked, route = rrf(o.Tuning.RRFK, ranked, b), route+"+body"
+				o.Explain.fused(fs)
 			}
 		}
 	default:
@@ -295,6 +331,7 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 	if err != nil {
 		return nil, route, err
 	}
+	o.Explain.setRanked(ranked, o.Tuning.RRFK)
 	hits, err := hydrate(ctx, db, ranked, q, o, k)
 	return hits, route, err
 }
@@ -383,19 +420,22 @@ func rrf(rrfK int, legs ...[]cand) []cand {
 // lexical fuses the name leg, the chunk full-text leg and the body text leg; the
 // bool says whether the body leg found anything.
 func lexical(ctx context.Context, db *sql.DB, q string, n int, o Opts) ([]cand, bool, error) {
-	a, err := nameLeg(ctx, db, q, n, o)
+	a, err := o.timed("name", "symbols", "exact name first, then bm25", func() ([]cand, error) { return nameLeg(ctx, db, q, n, o) })
 	if err != nil {
 		return nil, false, err
 	}
-	b, err := chunkFTSLeg(ctx, db, q, n, o)
+	b, err := o.timed("fts", "chunks", "bm25", func() ([]cand, error) { return chunkFTSLeg(ctx, db, q, n, o) })
 	if err != nil {
 		return nil, false, err
 	}
-	c, err := bodyLeg(ctx, db, q, n, o)
+	c, err := o.timed("body", "body_chunks", "phrase and word count first, then bm25", func() ([]cand, error) { return bodyLeg(ctx, db, q, n, o) })
 	if err != nil {
 		return nil, false, err
 	}
-	return rrf(o.Tuning.RRFK, a, b, c), len(c) > 0, nil
+	fs := o.Explain.begin()
+	out := rrf(o.Tuning.RRFK, a, b, c)
+	o.Explain.fused(fs)
+	return out, len(c) > 0, nil
 }
 
 // bodyLabel is the part of a route that says the body text leg took part.
@@ -555,6 +595,7 @@ ORDER BY bm25(chunk_fts), c.id LIMIT ?`, args...)
 	}
 	if len(sums) > 0 {
 		chunks = rrf(o.Tuning.RRFK, chunks, tag(sums, legFTS)) // summary text is part of the full-text leg
+		o.Explain.summaryText()
 	}
 	return chunksToTargets(ctx, db, chunks)
 }
@@ -635,6 +676,7 @@ func vectorLegs(ctx context.Context, db *sql.DB, e provider.Embedder, q string, 
 	if o.Timing != nil {
 		o.Timing.Embedded, o.Timing.Embed = true, time.Since(start)
 	}
+	o.Explain.embedDone(e, time.Since(start), v, err)
 	timedOut := ectx.Err() != nil && ctx.Err() == nil
 	cancel()
 	if err != nil {
@@ -643,13 +685,15 @@ func vectorLegs(ctx context.Context, db *sql.DB, e provider.Embedder, q string, 
 		}
 		return nil, err
 	}
-	chunks, err := chunkVecLeg(ctx, db, v, n, o)
+	chunks, err := o.timed("vector", store.ChunkVecTable, "exact L2", func() ([]cand, error) { return chunkVecLeg(ctx, db, v, n, o) })
 	if err != nil {
 		return nil, err
 	}
 	legs := [][]cand{chunks}
+	sumStart := o.Explain.begin()
 	if sums := summaryVecLeg(ctx, db, v, e.Fingerprint(), n, o); len(sums) > 0 {
 		legs = append(legs, sums)
+		o.Explain.leg("summary_vector", sumStart, sums, store.SummaryVecTable, "exact L2")
 	}
 	return legs, nil
 }
@@ -756,6 +800,7 @@ ORDER BY knn.distance, c.id LIMIT ?`, args...)
 // chunkFTSLeg and nameLeg already apply every filter in SQL; the vector leg's
 // path filter is applied here, and stale markers are computed.
 func hydrate(ctx context.Context, db *sql.DB, ranked []cand, q string, o Opts, k int) ([]Hit, error) {
+	defer o.Explain.hydrated(o.Explain.begin())
 	var hits []Hit
 	// more than one leg found candidates: each hit says which legs found it
 	var union uint8
@@ -843,6 +888,10 @@ func hydrate(ctx context.Context, db *sql.DB, ranked []cand, q string, o Opts, k
 		}
 		if o.Root != "" {
 			h.Stale = Staleness(o.Root, h.Path, mtime, size, sha)
+		}
+		if o.Explain != nil {
+			h.Key = h.ExplainKey()
+			o.Explain.hit(c)
 		}
 		hits = append(hits, h)
 	}
