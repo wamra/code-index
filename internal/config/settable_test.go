@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -52,6 +53,7 @@ func TestParsePairs(t *testing.T) {
 // Every settable key is a real field of the config file: setting a sample value
 // loads (the file reader rejects unknown fields) and reads back through Current.
 func TestEverySettableKeyExistsAndReadsBack(t *testing.T) {
+	peer, _ := filepath.Abs(filepath.Join(string(filepath.Separator), "tmp", "peer-one"))
 	samples := map[string]struct {
 		text string
 		want any
@@ -71,7 +73,7 @@ func TestEverySettableKeyExistsAndReadsBack(t *testing.T) {
 		"index.auto_deadline_s":  {"30", 30},
 		"index.ignore":           {"gen, re:^third_party/", []string{"gen", "re:^third_party/"}},
 		"index.include":          {"src/**", []string{"src/**"}},
-		"paths.peers":            {"/tmp/peer-one", []string{"/tmp/peer-one"}},
+		"paths.peers":            {peer, []string{peer}},
 	}
 	for _, s := range Settable {
 		smp, ok := samples[s.Key]
@@ -133,7 +135,7 @@ func TestApplyPairsWritesRepoEntryAndKeepsBackup(t *testing.T) {
 	if err != nil || c.Resolved().Index.Auto != "off" || c.Resolved().Search.RRFK != 30 || c.Resolved().Search.DefaultK != 5 {
 		t.Fatalf("effective: %+v %v", c.Resolved().Search, err)
 	}
-	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o640 {
+	if fi, _ := os.Stat(p); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o640 {
 		t.Errorf("mode %v", fi.Mode().Perm())
 	}
 
