@@ -109,7 +109,9 @@ func Run(ctx context.Context, st *store.Store, c provider.Summarizer, o Opts) (S
 	if len(kinds) == 0 {
 		kinds = []string{KindFunction, KindChunk}
 	}
-	began := time.Now()
+	// one tick back: a coarse clock (Windows) can report no time passed, and a
+	// budget shorter than its tick must still end the run
+	began := time.Now().Add(-time.Nanosecond)
 	overBudget := func() bool {
 		if o.Budget > 0 && time.Since(began) >= o.Budget {
 			stats.BudgetReached = true
