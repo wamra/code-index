@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -39,12 +40,31 @@ func (e *lspExtractor) Argv() []string { return append([]string(nil), e.ec.Argv.
 // Version is the configured version; it never starts the server.
 func (e *lspExtractor) Version(ctx context.Context) string { return ConfiguredVersion(ctx, e.ec) }
 
-// languageID is the languageId sent in didOpen.
-func (e *lspExtractor) languageID() string {
-	if e.ec.LanguageID != "" {
-		return e.ec.LanguageID
+// languageID is the languageId sent in didOpen for file: the configured one (the
+// language name by default), except that "typescript" and "objective-c" cover
+// several LSP languages, told apart by the file's extension.
+func (e *lspExtractor) languageID(file string) string {
+	id := e.ec.LanguageID
+	if id == "" {
+		id = e.lang
 	}
-	return e.lang
+	ext := strings.ToLower(filepath.Ext(file))
+	switch id {
+	case "typescript":
+		switch ext {
+		case ".js", ".mjs", ".cjs":
+			return "javascript"
+		case ".jsx":
+			return "javascriptreact"
+		case ".tsx":
+			return "typescriptreact"
+		}
+	case "objective-c":
+		if ext == ".mm" {
+			return "objective-cpp"
+		}
+	}
+	return id
 }
 
 // Start launches the server, runs the initialize handshake and returns the

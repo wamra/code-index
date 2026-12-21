@@ -92,7 +92,7 @@ func (s *lspSession) fileSymbols(ctx context.Context, file string, rs *retryStat
 	text := normalizeText(data)
 	lines := splitSourceLines(text)
 	uri := lsp.PathToURI(file)
-	if err := s.cl.DidOpen(uri, s.ex.languageID(), 1, text); err != nil {
+	if err := s.cl.DidOpen(uri, s.ex.languageID(file), 1, text); err != nil {
 		return nil, fmt.Errorf("didOpen %s: %w", file, err)
 	}
 	defer s.cl.DidClose(uri)

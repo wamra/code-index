@@ -132,7 +132,7 @@ func (e *edgeRun) collect(ctx context.Context, known []Record) error {
 		}
 		text := normalizeText(data)
 		uri := lsp.PathToURI(file)
-		if err := e.s.cl.DidOpen(uri, e.s.ex.languageID(), 1, text); err != nil {
+		if err := e.s.cl.DidOpen(uri, e.s.ex.languageID(file), 1, text); err != nil {
 			return fmt.Errorf("didOpen %s: %w", file, err)
 		}
 		for _, t := range byFile[file] {
