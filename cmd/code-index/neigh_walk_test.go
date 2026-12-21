@@ -237,3 +237,14 @@ func TestBudgetNeverEmitsAPartialLine(t *testing.T) {
 	}
 	_ = sort.Strings
 }
+
+func TestWalkPreferKeepsTheAcceptedNodesWhenTheCapCuts(t *testing.T) {
+	g := newFakeGraph()
+	g.call("A", "T", 1) // T is the only one a --tests walk wants; its file is p/t.go
+	g.call("B", "T", 5)
+	g.call("C", "T", 5)
+	res, _ := walkGraph(g, g.node("T"), "in", 1, 2, func(n gNode) bool { return n.Name == "A" })
+	if got := names(res); got != "n1=T n2=A n3=B" {
+		t.Errorf("nodes = %s; want the preferred A first, then the most called", got)
+	}
+}

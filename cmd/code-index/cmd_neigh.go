@@ -122,8 +122,10 @@ type walkResult struct {
 
 // walkGraph walks breadth-first from root up to depth hops. A node is expanded
 // once; per node and direction at most capN neighbours are kept (most call sites
-// first, then name, then path) and the rest are counted and not expanded.
-func walkGraph(src gSource, root gNode, dir string, depth, capN int) (*walkResult, error) {
+// first, then name, then path) and the rest are counted and not expanded. A
+// prefer function puts the nodes it accepts ahead of the others when the cap cuts
+// (--tests keeps the test files).
+func walkGraph(src gSource, root gNode, dir string, depth, capN int, prefer ...func(gNode) bool) (*walkResult, error) {
 	res := &walkResult{}
 	idx := map[string]int{}
 	add := func(n gNode, d int) int {
@@ -160,6 +162,8 @@ func walkGraph(src gSource, root gNode, dir string, depth, capN int) (*walkResul
 				sort.SliceStable(nbrs, func(i, j int) bool {
 					a, b := nbrs[i], nbrs[j]
 					switch {
+					case len(prefer) > 0 && prefer[0](a.Node) != prefer[0](b.Node):
+						return prefer[0](a.Node)
 					case a.Edge.Sites != b.Edge.Sites:
 						return a.Edge.Sites > b.Edge.Sites
 					case a.Node.Name != b.Node.Name:
@@ -886,7 +890,11 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 		}
 		src = rg
 	}
-	res, err := walkGraph(src, target, *dir, d, *capN)
+	var prefer []func(gNode) bool
+	if *tests {
+		prefer = append(prefer, func(n gNode) bool { return isTestPath(n.Path) })
+	}
+	res, err := walkGraph(src, target, *dir, d, *capN, prefer...)
 	if err != nil {
 		return fail(errw, "graph: %v", err)
 	}
