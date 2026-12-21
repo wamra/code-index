@@ -10,7 +10,8 @@ import (
 )
 
 func TestDoctorAndStatusReportUncoveredFiles(t *testing.T) {
-	e := setup(t, "")
+	e := setupOpts(t, "", "refs")
+	graphTree(t, e) // a three-file tree: the stock fixture takes ~3.5 s to index
 	for name, body := range map[string]string{"a.mjs": "x", "b.mjs": "x", "c.swift": "x", "notes.txt": "x",
 		".gitignore": "gen/\n", "gen/d.py": "x"} {
 		p := filepath.Join(e.root, name)

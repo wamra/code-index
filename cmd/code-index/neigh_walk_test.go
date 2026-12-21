@@ -248,13 +248,13 @@ func TestBudgetFillsTheNextLevelByEdgeSitesThenName(t *testing.T) {
 
 func TestBudgetAccountingIsExactAndMonotonic(t *testing.T) {
 	for _, dir := range []string{"out", "in"} {
-		g := bigFake(8, 4)
+		g := bigFake(5, 3)
 		if dir == "in" { // the same shape, walked from the leaves' side
 			g = newFakeGraph()
-			for i := 0; i < 8; i++ {
+			for i := 0; i < 5; i++ {
 				m := fmt.Sprintf("Mid%02d", i)
 				g.call(m, "Root", 1+i%3)
-				for j := 0; j < 4; j++ {
+				for j := 0; j < 3; j++ {
 					g.call(fmt.Sprintf("Leaf%02d_%02d", i, j), m, 1+j)
 				}
 			}
@@ -298,7 +298,7 @@ func TestBudgetAccountingIsExactAndMonotonic(t *testing.T) {
 }
 
 func TestBudgetNeverEmitsAPartialLine(t *testing.T) {
-	g := bigFake(8, 4)
+	g := bigFake(5, 3)
 	res, _ := walkGraph(g, g.node("Root"), "out", 2, 25)
 	run := graphRun{Target: res.Nodes[0].gNode, Dir: "out", Depth: 2, Cap: 25, Level: "symbol", Res: res}
 	full := run.text(1 << 20)

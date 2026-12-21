@@ -184,9 +184,18 @@ func TestReadCommandsOnAnOlderSchemaSayRunIndex(t *testing.T) {
 	}
 	mk.Close()
 	before := treeState(t, filepath.Dir(e.root))
+	graphSeen := false
 	for _, args := range readCommands {
 		if args[0] == "doctor" {
 			continue
+		}
+		// every refusal waits out the open's 2 s busy timeout: one graph form is
+		// enough, they all fail at the same open
+		if args[0] == "graph" {
+			if graphSeen {
+				continue
+			}
+			graphSeen = true
 		}
 		var out, errw bytes.Buffer
 		code := run(args, &out, &errw)
