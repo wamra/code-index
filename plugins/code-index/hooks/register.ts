@@ -442,7 +442,7 @@ const REINDEX_TIMEOUT_MS = 300_000
 
 // The capacity preset option reaches every binary run as CLAUDE_PLUGIN_OPTION_PRESET, the name Claude Code gives a plugin option
 // in the environment of its hook processes. The binary ranks it below CODE_INDEX_PRESET and the preset key of config.json.
-// "auto" is the binary's own default, so it is not passed.
+// "auto" is the binary's own default, so it is not passed. Every run also carries CODE_INDEX_CALLER=agent.
 const PRESETS = ['lite', 'standard', 'full', 'custom']
 let binaryEnv: Record<string, string> | undefined
 
@@ -663,7 +663,8 @@ export const register: Register = (on, options) => {
   const capOpt = Number((options as { nudge_cap?: number } | undefined)?.nudge_cap)
   const nudgeCap = Number.isFinite(capOpt) && capOpt >= 0 ? Math.floor(capOpt) : NUDGE_CAP_DEFAULT
   const presetOpt = String((options as { preset?: string } | undefined)?.preset ?? '').trim().toLowerCase()
-  binaryEnv = PRESETS.includes(presetOpt) ? { CLAUDE_PLUGIN_OPTION_PRESET: presetOpt } : undefined
+  // CODE_INDEX_CALLER=agent tells the binary's savings statistics that an agent made the call.
+  binaryEnv = { CODE_INDEX_CALLER: 'agent', ...(PRESETS.includes(presetOpt) ? { CLAUDE_PLUGIN_OPTION_PRESET: presetOpt } : {}) }
   let auto: ReturnType<typeof autoRunner> | undefined
   // Asked once per session, by the first system prompt composed or the first nudge candidate, and answered from the cache afterwards.
   const sess: Session = { probe: undefined, cwd: undefined, nudged: 0 }

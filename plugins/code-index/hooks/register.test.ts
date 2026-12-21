@@ -540,11 +540,11 @@ test('the preset option reaches the binary as CLAUDE_PLUGIN_OPTION_PRESET, on ru
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
   await settle()
   await $.tool.call({ tool: 'mcp__code-index__search', query: 'widget' })
-  expect(runEnv).toEqual({ CLAUDE_PLUGIN_OPTION_PRESET: 'lite' })
-  expect(spawnEnv).toEqual({ CLAUDE_PLUGIN_OPTION_PRESET: 'lite' })
+  expect(runEnv).toEqual({ CODE_INDEX_CALLER: 'agent', CLAUDE_PLUGIN_OPTION_PRESET: 'lite' })
+  expect(spawnEnv).toEqual({ CODE_INDEX_CALLER: 'agent', CLAUDE_PLUGIN_OPTION_PRESET: 'lite' })
 })
 
-test('the auto preset option, or none, passes no environment', { options: { preset: 'auto' } } as never, async ($, on) => {
+test('the auto preset option, or none, passes only the caller tag',{ options: { preset: 'auto' } } as never, async ($, on) => {
   let runEnv: Record<string, string> | undefined = { x: 'unset' }
   on('process.run', (_, e) => {
     runEnv = e.init?.env
@@ -555,7 +555,7 @@ test('the auto preset option, or none, passes no environment', { options: { pres
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call({ tool: 'mcp__code-index__search', query: 'widget' })
-  expect(runEnv).toBeUndefined()
+  expect(runEnv).toEqual({ CODE_INDEX_CALLER: 'agent' })
 })
 
 test('the path tool runs path FROM TO with both symbols after -- and says when there is no path', async ($, on) => {
