@@ -9,7 +9,7 @@ description: Navigate a codebase through its code index instead of grepping. Use
 
 `code-index` keeps one SQLite index per repo (where it lives is configurable: `code-index config` shows it as `_db`): every symbol with kind, qualified name, `path:line`, signature and doc comment, plus the call graph. It refreshes itself and a git repo with source files gets its first index automatically; nothing has to be set up.
 
-Tools: with the plugin installed the model has `mcp__code-index__search`, `show`, `chunks`, `summarize`, `callers`, `callees`, `impact`, `map`, `path`, `status` and `reindex` (same suffixes). Without it, run the same commands with Bash: `code-index search "..."`, `code-index show SYMBOL`, and so on. The recipes use the short names.
+Tools: with the plugin installed the model has `mcp__code-index__search`, `show`, `chunks`, `summarize`, `callers`, `callees`, `graph`, `impact`, `map`, `path`, `status` and `reindex` (same suffixes). Without it, run the same commands with Bash: `code-index search "..."`, `code-index show SYMBOL`, and so on. The recipes use the short names.
 
 A query or symbol that starts with a dash goes after `--` on the command line, for example `code-index search -- "-Name widget"`.
 
@@ -44,12 +44,15 @@ A query or symbol that starts with a dash goes after `--` on the command line, f
 **How does A reach B**
 - `path FROM TO` prints the shortest call chain, one hop per line, or says there is none. A dynamic call can hide a real path, so a "no path" answer is a lead, not proof.
 
+**The neighbourhood of X in one call**
+- `graph SYMBOL` walks the call graph both ways (`direction` in, out or both; `depth` 1 to 10, default 2) and prints numbered nodes and one deduplicated edge per caller/callee pair, so one call replaces a chain of `callers` and `callees`. `level: "file"` or `"package"` gives the dependencies between files or directories (call edges only, imports are not included); `tests: true` lists the test symbols that reach SYMBOL. A `path:line` on a parameter or variable climbs to the enclosing function and says so in a note.
+
 **Orient in an unfamiliar repo**
 - `map` first: the subsystems of the repo (communities of symbols from the call graph, with their main directory, files and links) and its most-connected symbols (hubs). `limit`, `resolution` (larger gives more, smaller communities) and `exact` tune it. Then `status` for the size of the index, `search` with `kind: file` and a topic word, `chunks` on a file to see its symbols, `callees` on its entry point. For a wide question (blast radius, tracing a flow) hand it to the code-navigator agent, which keeps the tool output out of the main conversation.
 
 **Chunks and summaries**
 - `chunks TARGET` shows the text that is embedded and searched for a symbol or file (a file's own chunk first), with its summary when one exists.
-- `summarize TARGET` CALLS THE CONFIGURED MODEL (a hosted provider sends the code off the machine). Use it only when a summary is wanted, on one symbol or file at a time. `search`, `show`, `chunks`, `callers`, `callees`, `impact`, `map`, `path` and `status` never call a model.
+- `summarize TARGET` CALLS THE CONFIGURED MODEL (a hosted provider sends the code off the machine). Use it only when a summary is wanted, on one symbol or file at a time. `search`, `show`, `chunks`, `callers`, `callees`, `graph`, `impact`, `map`, `path` and `status` never call a model.
 
 ## Fresh or stale
 
