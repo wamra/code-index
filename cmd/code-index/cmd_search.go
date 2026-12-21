@@ -11,12 +11,15 @@ import (
 	"time"
 
 	"github.com/wamra/code-index/internal/config"
+	"github.com/wamra/code-index/internal/metrics"
 	"github.com/wamra/code-index/internal/provider"
 	"github.com/wamra/code-index/internal/search"
 	"github.com/wamra/code-index/internal/store"
 )
 
 func cmdSearch(args []string, out, errw io.Writer) int {
+	cw := metrics.NewCountingWriter(out) // every output form is counted for the savings statistics
+	out = cw
 	fs := newFlags("search", errw)
 	mode := fs.String("mode", "auto", "auto|vector|fts|hybrid")
 	k := fs.Int("k", config.DefaultSearchK, "max hits (default: search.default_k, 10)")
@@ -95,17 +98,21 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 			return fail(errw, "search: %v", err)
 		}
 		if len(roots) > 0 {
-			return searchMany(st, root, roots, query, opts, emb, cfg, *asJSON, asked, started, &timing, ex, out, errw)
+			return searchMany(cw, st, root, roots, query, opts, emb, cfg, *asJSON, asked, started, &timing, ex, out, errw)
 		}
 	}
 	hits, route, err := search.Run(context.Background(), st, query, opts)
 	if err != nil {
 		return searchFailure(errw, err, cfg)
 	}
-	if ex == nil { // an explained search is a test query: it stays out of the statistics
-		logSearch(metricsFor(st, errw), asked, route, limit, time.Since(started), timing, hits)
+	took := time.Since(started)
+	rc := printHits(hits, route, *asJSON, ex.doc(hits, route, took, ""), out, errw)
+	if ex == nil && rc == 0 { // an explained search is a test query: it stays out of the statistics
+		if rec := metricsFor(st, errw); rec != nil {
+			logSearch(rec, asked, route, limit, took, timing, hits, searchSaving(cw, root, hits))
+		}
 	}
-	return printHits(hits, route, *asJSON, ex.doc(hits, route, time.Since(started), ""), out, errw)
+	return rc
 }
 
 // explainReq is what `search --explain` carries: the recorder the search fills
@@ -203,18 +210,28 @@ func oneLine(s string, n int) string {
 
 // searchMany is search over the current repo and its peers (see searchPeers).
 // When no peer could be searched the output is the one of a single repo.
-func searchMany(st *store.Store, root string, roots []string, query string, opts search.Opts, emb provider.Embedder, cfg config.Config, asJSON bool, asked string, started time.Time, timing *search.Timing, ex *explainReq, out, errw io.Writer) int {
+func searchMany(cw *metrics.CountingWriter, st *store.Store, root string, roots []string, query string, opts search.Opts, emb provider.Embedder, cfg config.Config, asJSON bool, asked string, started time.Time, timing *search.Timing, ex *explainReq, out, errw io.Writer) int {
 	results, merged, err := searchPeers(context.Background(), st, root, roots, query, opts, emb, errw)
 	if err != nil {
 		return searchFailure(errw, err, cfg)
 	}
 	// only the own index is measured: its own answer, not the peers' hits
-	if ex == nil {
-		logSearch(metricsFor(st, errw), asked, results[0].Route, opts.K, time.Since(started), *timing, results[0].Hits)
+	took := time.Since(started)
+	logOwn := func() {
+		if ex == nil {
+			if rec := metricsFor(st, errw); rec != nil {
+				logSearch(rec, asked, results[0].Route, opts.K, took, *timing, results[0].Hits, searchSaving(cw, root, results[0].Hits))
+			}
+		}
 	}
 	if len(results) == 1 {
-		return printHits(results[0].Hits, results[0].Route, asJSON, ex.doc(results[0].Hits, results[0].Route, time.Since(started), "no peer could be searched"), out, errw)
+		rc := printHits(results[0].Hits, results[0].Route, asJSON, ex.doc(results[0].Hits, results[0].Route, took, "no peer could be searched"), out, errw)
+		if rc == 0 {
+			logOwn()
+		}
+		return rc
 	}
+	defer logOwn()
 	type repoInfo struct {
 		Repo  string `json:"repo"`
 		Root  string `json:"root"`

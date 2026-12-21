@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wamra/code-index/internal/metrics"
 	"github.com/wamra/code-index/internal/search"
 	"github.com/wamra/code-index/internal/store"
 )
@@ -106,6 +107,8 @@ func resolveSymbol(ctx context.Context, st *store.Store, root, arg string) ([]sy
 }
 
 func cmdShow(args []string, out, errw io.Writer) int {
+	cw := metrics.NewCountingWriter(out) // every output form is counted for the savings statistics
+	out = cw
 	fs := newFlags("show", errw)
 	source := fs.Bool("source", false, "also print the symbol's source lines from disk")
 	asJSON := fs.Bool("json", false, "print JSON")
@@ -135,7 +138,8 @@ func cmdShow(args []string, out, errw io.Writer) int {
 		return 1
 	}
 	r := got[0]
-	metricsFor(st, errw).Opened(search.ItemID(r.Path, r.Qualified)) // a search result that gets opened was a useful one
+	// a search result that gets opened was a useful one; logged when the output is written
+	defer logOpened(metricsFor(st, errw), cw, search.ItemID(r.Path, r.Qualified))()
 	rows, err := st.DB().QueryContext(ctx, `SELECT kind || ' ' || qualified_name FROM symbols WHERE parent_id = ? ORDER BY start_line, id`, r.ID)
 	if err == nil {
 		for rows.Next() {

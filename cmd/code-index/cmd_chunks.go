@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/wamra/code-index/internal/metrics"
 	"github.com/wamra/code-index/internal/search"
 )
 
@@ -34,6 +35,8 @@ type chunkOut struct {
 }
 
 func cmdChunks(args []string, out, errw io.Writer) int {
+	cw := metrics.NewCountingWriter(out) // every output form is counted for the savings statistics
+	out = cw
 	fs := newFlags("chunks", errw)
 	limit := fs.Int("limit", defaultChunkLimit, fmt.Sprintf("most chunks to print (default %d, at most %d)", defaultChunkLimit, maxChunkLimit))
 	asJSON := fs.Bool("json", false, "print JSON")
@@ -67,7 +70,8 @@ func cmdChunks(args []string, out, errw io.Writer) int {
 		where, arg = `c.target_kind = 'symbol' AND c.target_id = ?`, t.sym.ID
 		opened = search.ItemID(t.sym.Path, t.sym.Qualified)
 	}
-	metricsFor(st, errw).Opened(opened) // a search result that gets opened was a useful one
+	// a search result that gets opened was a useful one; logged when the output is written
+	defer logOpened(metricsFor(st, errw), cw, opened)()
 	var total int
 	if err := st.DB().QueryRowContext(ctx, `SELECT count(*) FROM chunks c WHERE `+where, arg).Scan(&total); err != nil {
 		return fail(errw, "chunks: %v", err)
