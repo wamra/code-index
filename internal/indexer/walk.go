@@ -160,7 +160,7 @@ func walkTree(root string, cfg config.Config, budget int, file func(rel, abs str
 				}
 				continue
 			}
-			if !e.Type().IsRegular() || isSecret(rel, false) || set.Ignored(rel, false) {
+			if !e.Type().IsRegular() || isMinified(name) || isSecret(rel, false) || set.Ignored(rel, false) {
 				continue
 			}
 			file(rel, filepath.Join(dirAbs, name), e)
@@ -169,6 +169,21 @@ func walkTree(root string, cfg config.Config, budget int, file func(rel, abs str
 	}
 	err = visit("", base)
 	return partial, err
+}
+
+// isMinified reports a minified JavaScript bundle by its name (app.min.js,
+// d3.v7.min.mjs; case-insensitive). Such a file is generated: one line of
+// hundreds of kilobytes that, under a language server, yields thousands of
+// symbols and most of a repo's call edges. It is never indexed, whatever
+// index.ignore says, so a config that pins its own ignore list gets it too.
+func isMinified(name string) bool {
+	n := strings.ToLower(name)
+	for _, ext := range []string{".js", ".mjs", ".cjs"} {
+		if strings.HasSuffix(n, ".min"+ext) {
+			return true
+		}
+	}
+	return false
 }
 
 // looksBinary reports a NUL byte in the first 8 KiB.
@@ -235,7 +250,7 @@ func HasCandidate(root string, cfg config.Config, budget int) bool {
 				}
 				continue
 			}
-			if !e.Type().IsRegular() || set.Ignored(rel, false) {
+			if !e.Type().IsRegular() || isMinified(name) || set.Ignored(rel, false) {
 				continue
 			}
 			if _, ok := cfg.LanguageFor(path.Ext(name)); !ok || (include != nil && !include.MatchPath(rel)) {
