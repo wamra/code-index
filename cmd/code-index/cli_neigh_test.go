@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -245,7 +246,70 @@ func TestGraphBudgetSaysWhatItDropped(t *testing.T) {
 		t.Fatalf("a budget that fits must not be mentioned:\n%s", full)
 	}
 	short := mustOK(t, "graph", "Run", "--dir", "in", "--depth", "3", "--budget", "320")
-	if len(short) > 320 || !strings.Contains(strings.SplitN(short, "\n", 2)[0], "budget 320: dropped depth 2") {
+	if len(short) > 320 || !strings.Contains(strings.SplitN(short, "\n", 2)[0], "budget 320: left out depth 1") {
 		t.Errorf("budget 320 (%d chars):\n%s", len(short), short)
+	}
+}
+
+func TestGraphBudgetFillsPartlyAndJSONIgnoresIt(t *testing.T) {
+	givenLayeredIndex(t)
+	args := []string{"graph", "Run", "--dir", "in", "--depth", "3"}
+	full := mustOK(t, append(args, "--budget", "100000")...)
+	for budget := 200; budget <= len(full); budget++ {
+		got := mustOK(t, append(args, "--budget", strconv.Itoa(budget))...)
+		head := strings.SplitN(got, "\n", 2)[0]
+		if len(got) > budget && strings.Count(got, "\n") > 2 {
+			t.Fatalf("budget %d: %d chars\n%s", budget, len(got), got)
+		}
+		if (len(got) < len(full)) != strings.Contains(head, "left out") {
+			t.Fatalf("budget %d: header %q does not match what was cut", budget, head)
+		}
+	}
+	// a nearer node and its edge come before the whole next level: Test-Run fits, Test-Deep does not
+	got := mustOK(t, append(args, "--budget", strconv.Itoa(len(full)-1))...)
+	if !strings.Contains(got, "left out depth 2: 1 of 1 nodes, 1 of 1 edges") || strings.Contains(got, "Test-Deep") || !strings.Contains(got, "Test-Run") {
+		t.Errorf("budget %d:\n%s", len(full)-1, got)
+	}
+	// JSON is never cut by the budget
+	if a, b := mustOK(t, append(args, "--json", "--budget", "200")...), mustOK(t, append(args, "--json")...); a != b || strings.Contains(a, "left out") {
+		t.Errorf("--json depends on --budget")
+	}
+}
+
+func TestGraphCapCutsTestsLastAndCountsThem(t *testing.T) {
+	givenLayeredIndex(t)
+	got := mustOK(t, "graph", "Other", "--dir", "in", "--depth", "1", "--cap", "2")
+	if !strings.Contains(got, "+1 more in (1 tests)") || strings.Contains(got, "Test-Other") || !strings.Contains(got, "cap 2 cut 1 neighbours") {
+		t.Errorf("--cap 2 keeps the production callers and counts the cut test:\n%s", got)
+	}
+	// with --tests the tests are kept, and the note stays as before
+	got = mustOK(t, "graph", "Other", "--tests", "--cap", "1")
+	if strings.Contains(got, "tests)") && strings.Contains(got, "more in") {
+		t.Errorf("--tests changes the cap note:\n%s", got)
+	}
+	var j struct {
+		Nodes []struct {
+			Name        string `json:"qualified_name"`
+			MoreIn      int    `json:"more_in"`
+			MoreInTests int    `json:"more_in_tests"`
+		}
+		Truncated struct {
+			ByCap         bool `json:"by_cap"`
+			NeighboursCut int  `json:"neighbours_cut"`
+			TestsCut      int  `json:"tests_cut"`
+			NodesWithMore int  `json:"nodes_with_more"`
+			Budget        bool `json:"budget"`
+		}
+	}
+	out := mustOK(t, "graph", "Other", "--dir", "in", "--depth", "1", "--cap", "2", "--json", "--budget", "200")
+	if err := json.Unmarshal([]byte(out), &j); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if j.Nodes[0].MoreIn != 1 || j.Nodes[0].MoreInTests != 1 || !j.Truncated.ByCap || j.Truncated.NeighboursCut != 1 || j.Truncated.TestsCut != 1 || j.Truncated.NodesWithMore != 1 || j.Truncated.Budget {
+		t.Errorf("json truncation: %+v\n%s", j, out)
+	}
+	out = mustOK(t, "graph", "Other", "--json")
+	if strings.Contains(out, `"by_cap": true`) || !strings.Contains(out, `"truncated"`) {
+		t.Errorf("an uncut walk must say so:\n%s", out)
 	}
 }

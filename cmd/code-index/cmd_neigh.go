@@ -106,6 +106,8 @@ type walkNode struct {
 	ID                          string
 	Depth                       int
 	MoreIn, MoreOut, Unresolved int
+	// MoreInTests and MoreOutTests are how many of the cut neighbours are test symbols.
+	MoreInTests, MoreOutTests int
 }
 
 type walkEdge struct {
@@ -118,13 +120,15 @@ type walkResult struct {
 	Nodes []*walkNode
 	Edges []walkEdge
 	Cut   int // neighbours left out by the cap
+	// CutTests is how many of them are test symbols.
+	CutTests int
 }
 
 // walkGraph walks breadth-first from root up to depth hops. A node is expanded
 // once; per node and direction at most capN neighbours are kept (most call sites
 // first, then name, then path) and the rest are counted and not expanded. A
 // prefer function puts the nodes it accepts ahead of the others when the cap cuts
-// (--tests keeps the test files).
+// (--tests keeps the test files; without it the production symbols stay).
 func walkGraph(src gSource, root gNode, dir string, depth, capN int, prefer ...func(gNode) bool) (*walkResult, error) {
 	res := &walkResult{}
 	idx := map[string]int{}
@@ -177,12 +181,19 @@ func walkGraph(src gSource, root gNode, dir string, depth, capN int, prefer ...f
 				})
 				if len(nbrs) > capN {
 					cut := len(nbrs) - capN
+					tests := 0
+					for _, nb := range nbrs[capN:] {
+						if isTestPath(nb.Node.Path) {
+							tests++
+						}
+					}
 					nbrs = nbrs[:capN]
 					res.Cut += cut
+					res.CutTests += tests
 					if dr == "in" {
-						n.MoreIn = cut
+						n.MoreIn, n.MoreInTests = cut, tests
 					} else {
-						n.MoreOut = cut
+						n.MoreOut, n.MoreOutTests = cut, tests
 					}
 				}
 				for _, nb := range nbrs {
@@ -460,18 +471,19 @@ func (g *rollGraph) Neighbours(key, dir string) ([]gNbr, int, error) {
 // ---- the report ---------------------------------------------------------------
 
 type graphRun struct {
-	Target     gNode
-	Dir        string
-	Depth      int
-	Cap        int
-	Level      string
-	Tests      bool
-	Exact      bool
-	Res        *walkResult
-	Stale      int
-	Notes      []string                  // notes that hold for the whole run
-	Sites      func(key string) []string // inbound call sites, symbol level only
-	TestsFound []*walkNode
+	Target       gNode
+	Dir          string
+	Depth        int
+	Cap          int
+	Level        string
+	Tests        bool
+	Exact        bool
+	Res          *walkResult
+	Stale        int
+	DepthClamped bool                      // the requested depth was above graphMaxDepth
+	Notes        []string                  // notes that hold for the whole run
+	Sites        func(key string) []string // inbound call sites, symbol level only
+	TestsFound   []*walkNode
 }
 
 func (n *walkNode) where() string {
@@ -481,7 +493,8 @@ func (n *walkNode) where() string {
 	return n.Path
 }
 
-func (n *walkNode) text() string {
+// text is the node line; withTests adds how many of the cut neighbours are tests.
+func (n *walkNode) text(withTests bool) string {
 	s := n.ID + " " + n.Kind + " " + n.Name
 	if n.Line > 0 {
 		s += " " + n.where()
@@ -489,9 +502,15 @@ func (n *walkNode) text() string {
 	s += " d" + strconv.Itoa(n.Depth)
 	if n.MoreIn > 0 {
 		s += " +" + strconv.Itoa(n.MoreIn) + " more in"
+		if withTests && n.MoreInTests > 0 {
+			s += " (" + strconv.Itoa(n.MoreInTests) + " tests)"
+		}
 	}
 	if n.MoreOut > 0 {
 		s += " +" + strconv.Itoa(n.MoreOut) + " more out"
+		if withTests && n.MoreOutTests > 0 {
+			s += " (" + strconv.Itoa(n.MoreOutTests) + " tests)"
+		}
 	}
 	if n.Unresolved > 0 {
 		s += " external/unresolved: " + strconv.Itoa(n.Unresolved)
@@ -513,29 +532,6 @@ func (r *graphRun) maxDepth() int {
 		d = max(d, n.Depth)
 	}
 	return d
-}
-
-// view is the part of the walk a text answer shows: nodes and edges down to
-// maxDepth, and with keep >= 0 only the first keep edges and the nodes they use.
-func (r *graphRun) view(md, keep int) (nodes []*walkNode, edges []walkEdge) {
-	for _, e := range r.Res.Edges {
-		if e.Depth <= md {
-			edges = append(edges, e)
-		}
-	}
-	if keep >= 0 && keep < len(edges) {
-		edges = edges[:keep]
-	}
-	used := map[int]bool{0: true}
-	for _, e := range edges {
-		used[e.FromIdx], used[e.ToIdx] = true, true
-	}
-	for i, n := range r.Res.Nodes {
-		if n.Depth <= md && (keep < 0 || used[i]) {
-			nodes = append(nodes, n)
-		}
-	}
-	return
 }
 
 func (r *graphRun) header(nNodes, nEdges int, drop string) string {
@@ -570,30 +566,27 @@ func (r *graphRun) header(nNodes, nEdges int, drop string) string {
 	return s
 }
 
-// render writes the answer for a view: the header, nodes, edges and notes.
-func (r *graphRun) render(md, keep int, budget int) string {
-	nodes, edges := r.view(md, keep)
-	var drop string
-	if dn, de := len(r.Res.Nodes)-len(nodes), len(r.Res.Edges)-len(edges); dn > 0 || de > 0 {
-		switch {
-		case keep >= 0 && keep < countEdgesTo(r.Res.Edges, md):
-			drop = fmt.Sprintf("budget %d: dropped depth %d and deeper, and all but the first %d edges (%d nodes, %d edges)", budget, md+1, keep, dn, de)
-		case md >= r.maxDepth():
-			drop = fmt.Sprintf("budget %d: dropped %d nodes, %d edges", budget, dn, de)
-		default:
-			lo := md + 1
-			rng := fmt.Sprintf("depth %d", lo)
-			if hi := r.maxDepth(); hi > lo {
-				rng = fmt.Sprintf("depth %d-%d", lo, hi)
-			}
-			drop = fmt.Sprintf("budget %d: dropped %s (%d nodes, %d edges)", budget, rng, dn, de)
+// render writes the answer for the nodes marked in show: the header, those nodes,
+// the edges whose two ends are both shown, and the notes. An edge is never printed
+// without both of its ends.
+func (r *graphRun) render(show []bool, budget int) string {
+	var nodes []*walkNode
+	for i, n := range r.Res.Nodes {
+		if show[i] {
+			nodes = append(nodes, n)
+		}
+	}
+	var edges []walkEdge
+	for _, e := range r.Res.Edges {
+		if show[e.FromIdx] && show[e.ToIdx] {
+			edges = append(edges, e)
 		}
 	}
 	var b strings.Builder
-	b.WriteString(r.header(len(nodes), len(edges), drop))
+	b.WriteString(r.header(len(nodes), len(edges), r.leftOut(show, budget)))
 	b.WriteByte('\n')
 	for _, n := range nodes {
-		b.WriteString(n.text())
+		b.WriteString(n.text(!r.Tests))
 		b.WriteByte('\n')
 	}
 	for _, e := range edges {
@@ -606,14 +599,33 @@ func (r *graphRun) render(md, keep int, budget int) string {
 	return b.String()
 }
 
-func countEdgesTo(edges []walkEdge, md int) int {
-	n := 0
-	for _, e := range edges {
-		if e.Depth <= md {
-			n++
+// leftOut says, depth by depth, how many nodes and edges the budget kept out.
+func (r *graphRun) leftOut(show []bool, budget int) string {
+	nodeTotal, nodeShown := map[int]int{}, map[int]int{}
+	edgeTotal, edgeShown := map[int]int{}, map[int]int{}
+	for i, n := range r.Res.Nodes {
+		nodeTotal[n.Depth]++
+		if show[i] {
+			nodeShown[n.Depth]++
 		}
 	}
-	return n
+	for _, e := range r.Res.Edges {
+		edgeTotal[e.Depth]++
+		if show[e.FromIdx] && show[e.ToIdx] {
+			edgeShown[e.Depth]++
+		}
+	}
+	var parts []string
+	for d := 0; d <= r.maxDepth(); d++ {
+		if nodeShown[d] == nodeTotal[d] && edgeShown[d] == edgeTotal[d] {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("depth %d: %d of %d nodes, %d of %d edges", d, nodeTotal[d]-nodeShown[d], nodeTotal[d], edgeTotal[d]-edgeShown[d], edgeTotal[d]))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("budget %d: left out %s", budget, strings.Join(parts, "; "))
 }
 
 func (r *graphRun) notesFor(nodes []*walkNode) []string {
@@ -624,35 +636,80 @@ func (r *graphRun) notesFor(nodes []*walkNode) []string {
 	return notes
 }
 
-// text is the answer within budget characters: when the whole walk is longer, the
-// deepest level goes first, one level at a time, then edges from the end; the
-// header says what was dropped. Lines are never cut.
+// text is the answer within budget characters. When the whole walk is longer, the
+// nearer levels stay whole, as many as fit; then the nodes of the next level are
+// added one by one, those reached by the most call sites first (then name, path),
+// each with the edges it closes, while the output still fits. The header says,
+// depth by depth, what was left out. Lines are never cut. A budget that not even
+// the header and the root meet still gets both.
 func (r *graphRun) text(budget int) string {
 	if r.Tests {
 		return r.testsText(budget)
 	}
-	full := r.render(r.maxDepth(), -1, budget)
-	if len(full) <= budget {
+	n := len(r.Res.Nodes)
+	upTo := func(md int) []bool {
+		show := make([]bool, n)
+		for i, x := range r.Res.Nodes {
+			show[i] = x.Depth <= md
+		}
+		return show
+	}
+	full := r.render(upTo(r.maxDepth()), budget)
+	if len(full) <= budget || r.maxDepth() == 0 {
 		return full
 	}
-	for md := r.maxDepth() - 1; md >= 1; md-- {
-		if t := r.render(md, -1, budget); len(t) <= budget {
-			return t
+	md := r.maxDepth() - 1
+	for ; md >= 0; md-- {
+		if len(r.render(upTo(md), budget)) <= budget {
+			break
 		}
 	}
-	lo, hi := 0, countEdgesTo(r.Res.Edges, 1)
-	if r.maxDepth() == 0 {
-		return full
+	if md < 0 {
+		return r.render(upTo(0), budget)
 	}
-	for lo < hi { // the most edges of depth 1 that fit
-		mid := (lo + hi + 1) / 2
-		if len(r.render(1, mid, budget)) <= budget {
-			lo = mid
-		} else {
-			hi = mid - 1
+	show := upTo(md)
+	best := r.render(show, budget)
+	for _, i := range r.nextLevel(md + 1) {
+		show[i] = true
+		t := r.render(show, budget)
+		if len(t) > budget {
+			break
+		}
+		best = t
+	}
+	return best
+}
+
+// nextLevel lists the nodes of one depth in the order a budget takes them: the
+// most call sites on any edge of the node first, then name, path, line.
+func (r *graphRun) nextLevel(depth int) []int {
+	best := map[int]int{}
+	for _, e := range r.Res.Edges {
+		for _, i := range []int{e.FromIdx, e.ToIdx} {
+			best[i] = max(best[i], e.Sites)
 		}
 	}
-	return r.render(1, lo, budget)
+	var idx []int
+	for i, n := range r.Res.Nodes {
+		if n.Depth == depth {
+			idx = append(idx, i)
+		}
+	}
+	sort.SliceStable(idx, func(x, y int) bool {
+		a, b := r.Res.Nodes[idx[x]], r.Res.Nodes[idx[y]]
+		switch {
+		case best[idx[x]] != best[idx[y]]:
+			return best[idx[x]] > best[idx[y]]
+		case a.Name != b.Name:
+			return a.Name < b.Name
+		case a.Path != b.Path:
+			return a.Path < b.Path
+		case a.Line != b.Line:
+			return a.Line < b.Line
+		}
+		return idx[x] < idx[y]
+	})
+	return idx
 }
 
 func (r *graphRun) testsText(budget int) string {
@@ -696,15 +753,18 @@ func (r *graphRun) testsText(budget int) string {
 // ---- JSON ---------------------------------------------------------------------
 
 type graphJSONNode struct {
-	ID         string `json:"id"`
-	Kind       string `json:"kind"`
-	Name       string `json:"qualified_name"`
-	Path       string `json:"path"`
-	Line       int    `json:"line"`
-	Depth      int    `json:"depth"`
-	MoreIn     int    `json:"more_in"`
-	MoreOut    int    `json:"more_out"`
-	Unresolved int    `json:"unresolved"`
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	Name    string `json:"qualified_name"`
+	Path    string `json:"path"`
+	Line    int    `json:"line"`
+	Depth   int    `json:"depth"`
+	MoreIn  int    `json:"more_in"`
+	MoreOut int    `json:"more_out"`
+	// how many of the cut neighbours are test symbols (not counted with --tests)
+	MoreInTests  int `json:"more_in_tests,omitempty"`
+	MoreOutTests int `json:"more_out_tests,omitempty"`
+	Unresolved   int `json:"unresolved"`
 }
 
 type graphJSONEdge struct {
@@ -739,10 +799,20 @@ type graphJSON struct {
 		Cut        int `json:"neighbours_cut"`
 		DepthLimit int `json:"depth_limit"`
 	} `json:"truncation"`
+	// Truncated says in one place whether the answer is a part of the neighbourhood.
+	// The budget never applies to JSON.
+	Truncated struct {
+		ByCap         bool `json:"by_cap"`
+		NeighboursCut int  `json:"neighbours_cut"`
+		TestsCut      int  `json:"tests_cut"`
+		NodesWithMore int  `json:"nodes_with_more"`
+		DepthClamped  bool `json:"depth_clamped"`
+		Budget        bool `json:"budget"`
+	} `json:"truncated"`
 }
 
 func jsonNode(n *walkNode) graphJSONNode {
-	return graphJSONNode{n.ID, n.Kind, n.Name, n.Path, n.Line, n.Depth, n.MoreIn, n.MoreOut, n.Unresolved}
+	return graphJSONNode{n.ID, n.Kind, n.Name, n.Path, n.Line, n.Depth, n.MoreIn, n.MoreOut, n.MoreInTests, n.MoreOutTests, n.Unresolved}
 }
 
 func (r *graphRun) json() graphJSON {
@@ -763,6 +833,13 @@ func (r *graphRun) json() graphJSON {
 		j.Notes = append(j.Notes, "dependencies are from call edges only (kinds: calls); imports are not included")
 	}
 	j.Truncation.Cap, j.Truncation.Cut, j.Truncation.DepthLimit = r.Cap, r.Res.Cut, r.Depth
+	j.Truncated.ByCap, j.Truncated.NeighboursCut, j.Truncated.TestsCut = r.Res.Cut > 0, r.Res.Cut, r.Res.CutTests
+	for _, n := range r.Res.Nodes {
+		if n.MoreIn > 0 || n.MoreOut > 0 {
+			j.Truncated.NodesWithMore++
+		}
+	}
+	j.Truncated.DepthClamped = r.DepthClamped
 	return j
 }
 
@@ -847,8 +924,8 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 	level := fs.String("level", "symbol", "symbol, file or package")
 	tests := fs.Bool("tests", false, "list the test symbols that reach TARGET (inbound only)")
 	exact := fs.Bool("exact", false, "follow only edges with provenance exact (edge provenance, extractors/README.md 1.7)")
-	budget := fs.Int("budget", 10000, "most characters of text output; deeper levels are dropped first")
-	asJSON := fs.Bool("json", false, "print JSON (schema code-graph/1; the budget does not apply)")
+	budget := fs.Int("budget", 10000, "most characters of text output; the farthest nodes are left out first, and the header says how many")
+	asJSON := fs.Bool("json", false, "print JSON (schema code-graph/1; --budget does not apply: the whole walk is printed, with the cap cuts in more_in/more_out and truncated)")
 	pos, err := parseInterspersed(fs, args)
 	dirSet := false
 	fs.Visit(func(f *flag.Flag) {
@@ -890,13 +967,21 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 		}
 		src = rg
 	}
-	var prefer []func(gNode) bool
+	// when the cap cuts: --tests keeps the test symbols, otherwise the production
+	// symbols stay, since callers from production code matter more for impact
+	prefer := []func(gNode) bool{func(n gNode) bool { return !isTestPath(n.Path) }}
 	if *tests {
-		prefer = append(prefer, func(n gNode) bool { return isTestPath(n.Path) })
+		prefer[0] = func(n gNode) bool { return isTestPath(n.Path) }
 	}
 	res, err := walkGraph(src, target, *dir, d, *capN, prefer...)
 	if err != nil {
 		return fail(errw, "graph: %v", err)
+	}
+	if *tests { // --tests keeps its own cap rules and notes
+		res.CutTests = 0
+		for _, n := range res.Nodes {
+			n.MoreInTests, n.MoreOutTests = 0, 0
+		}
 	}
 	run := &graphRun{Target: target, Dir: *dir, Depth: d, Cap: *capN, Level: *level, Tests: *tests, Exact: *exact, Res: res}
 	if sg != nil {
@@ -912,6 +997,7 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 	}
 	if *depth > graphMaxDepth {
 		run.Notes = append(run.Notes, fmt.Sprintf("depth limited to %d", graphMaxDepth))
+		run.DepthClamped = true
 	}
 	run.Stale = staleCount(ctx, st.DB(), root, *level, res.Nodes)
 	if *tests {
