@@ -334,6 +334,7 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status, probe bool
 		say("failed: %v", err)
 		return 0
 	}
+	registerRepo(root, dbPath, "index --hook", errw)
 	for _, n := range res.Notes {
 		fmt.Fprintf(errw, "index --hook: note: %s\n", n)
 	}

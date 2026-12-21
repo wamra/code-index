@@ -52,6 +52,7 @@ func init() {
 		"impact":    {cmdImpact, "impact SYMBOL [--depth 3] [--exact] [--json]   |   impact --diff [REF] [--depth 3] [--limit N] [--exact] [--json]   (transitive callers; --diff: of the symbols changed against REF, default HEAD, in the working tree)"},
 		"map":       {cmdMap, "map [--limit 10] [--resolution 1.0] [--exact] [--json]   |   map --report [FILE]   (subsystem map of the call graph: communities, hubs; the report defaults to <root>/.index/MAP.md)"},
 		"path":      {cmdPath, "path FROM TO [--exact] [--json]   (shortest call path)"},
+		"repos":     {cmdRepos, "repos [--json]   (every indexed repo on this machine, from the repos.d registry beside the config file; entries whose database is gone are skipped)"},
 		"vacuum":    {cmdVacuum, "vacuum   (checkpoint and VACUUM the index database under the run locks)"},
 		"stats":     {cmdStats, "stats [--brief]"},
 		"status":    {cmdStatus, "status [--json] [--detail]"},

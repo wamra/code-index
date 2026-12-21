@@ -46,7 +46,9 @@ func dirNames(t *testing.T, dir string) string {
 	}
 	var n []string
 	for _, e := range ents {
-		n = append(n, e.Name())
+		if e.Name() != "repos.d" { // the repo registry that an index run writes beside the config
+			n = append(n, e.Name())
+		}
 	}
 	return strings.Join(n, " ")
 }

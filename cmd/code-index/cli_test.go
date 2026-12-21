@@ -44,7 +44,16 @@ func TestMain(m *testing.M) {
 		main()
 		return
 	}
-	os.Exit(m.Run())
+	// no test writes into the user's config directory (the repo registry sits beside the config
+	// file): a test that does not set CODE_INDEX_CONFIG gets one in a temp directory
+	tmp, err := os.MkdirTemp("", "code-index-test-config")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("CODE_INDEX_CONFIG", filepath.Join(tmp, "config.json"))
+	code := m.Run()
+	os.RemoveAll(tmp)
+	os.Exit(code)
 }
 
 func cli(t *testing.T, args ...string) (int, string, string) {

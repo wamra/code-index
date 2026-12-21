@@ -147,6 +147,7 @@ func runIndex(st *store.Store, root string, force, doEmbed, noEmbed, doSummarize
 		}
 		return fail(errw, "index: %v", err)
 	}
+	registerRepo(root, st.Path(), "index", errw)
 	fmt.Fprintf(out, "%s: %d file(s) of configured languages; indexed %d (%d symbols, %d chunks), unchanged %d, failed %d, deleted %d",
 		root, res.Scanned, res.Indexed, res.Symbols, res.Chunks, res.Unchanged, res.Failed, res.Deleted)
 	if res.TooLarge > 0 {
