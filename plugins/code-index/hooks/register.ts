@@ -7,6 +7,7 @@ const SHOW = 'mcp__code-index__show'
 const CALLERS = 'mcp__code-index__callers'
 const CALLEES = 'mcp__code-index__callees'
 const IMPACT = 'mcp__code-index__impact'
+const GRAPH = 'mcp__code-index__graph'
 const CHUNKS = 'mcp__code-index__chunks'
 const SUMMARIZE = 'mcp__code-index__summarize'
 const PATH = 'mcp__code-index__path'
@@ -18,7 +19,7 @@ const MAX_TEXT = 12000
 // The one section the mod adds to the system prompt, only for a session whose directory is in a repo that has a code
 // index or will get one from the automatic run. It says which tool to reach for, nothing else.
 export const GUIDANCE_ID = 'code-index:guidance'
-export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X (or my uncommitted diff: impact with diff)" and "find code that does Y", use the code-index tools first: ${SEARCH} (kind text: strings, comments, errors), ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH} (also map, chunks, status, reindex). Fall back to Grep and Read for regexes, or when a tool reports no index or stale results; call ${REINDEX} when results look stale.`
+export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X (or my uncommitted diff: impact with diff)" and "find code that does Y", use these tools first: ${SEARCH} (kind text: strings, comments, errors), ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH}, ${GRAPH} (neighbourhood, dependencies, tests) (also map, chunks, status, reindex). Fall back to Grep and Read for regexes, or when a tool reports no index or stale results; ${REINDEX} when results look stale.`
 
 // The nudge: when the model calls Grep or Glob for what looks like one identifier, the call runs unchanged and the model reads
 // one short line after its result (the `context` of the tool.call result). At most NUDGE_CAP_DEFAULT per session unless the
@@ -233,6 +234,8 @@ type GraphInput = { symbol: string; depth?: number; exact?: boolean; repo?: stri
 
 type ImpactInput = { symbol?: string; diff?: string; depth?: number; limit?: number; exact?: boolean; repo?: string }
 
+type NeighInput = { target: string; direction?: string; depth?: number; cap?: number; level?: string; tests?: boolean; exact?: boolean; repo?: string }
+
 type MapInput = { limit?: number; resolution?: number; exact?: boolean; repo?: string }
 
 type ChunksInput = { target: string; limit?: number; repo?: string }
@@ -373,6 +376,28 @@ export function impactArgv(i: ImpactInput): { argv: string[] } | { refuse: strin
   if (ref.startsWith('-') || /\s/.test(ref) || ref === 'true') return { refuse: `diff must be a git ref such as "HEAD" or "main" (got "${one(ref, 60)}").` }
   if (i.limit !== undefined) argv.push('--limit', String(Math.min(Math.max(Math.trunc(i.limit) || 1, 1), 100)))
   argv.push(`--diff=${ref}`)
+  return { argv }
+}
+
+// "graph" prints the neighbourhood of a target in one call: nodes n1.., then one deduplicated edge per pair. Enums are
+// validated and refused here with a message, numbers are clamped, the target goes after "--" like the other symbols. The
+// binary keeps its own output under 10000 characters, so the clip below never cuts it.
+const NEIGH_DIRECTIONS = ['in', 'out', 'both']
+const NEIGH_LEVELS = ['symbol', 'file', 'package']
+export function neighArgv(i: NeighInput): { argv: string[] } | { refuse: string } {
+  if (i.direction !== undefined && !NEIGH_DIRECTIONS.includes(i.direction)) return { refuse: `direction must be one of ${NEIGH_DIRECTIONS.join(', ')} (got "${one(String(i.direction), 40)}").` }
+  if (i.level !== undefined && !NEIGH_LEVELS.includes(i.level)) return { refuse: `level must be one of ${NEIGH_LEVELS.join(', ')} (got "${one(String(i.level), 40)}").` }
+  const tests = i.tests === true
+  if (tests && i.level !== undefined && i.level !== 'symbol') return { refuse: 'tests works on a symbol: leave level out or use "symbol".' }
+  if (tests && i.direction === 'out') return { refuse: 'tests looks at callers only: leave direction out or use "in".' }
+  const argv: string[] = ['graph']
+  if (i.direction !== undefined && !tests) argv.push('--dir', i.direction)
+  if (i.depth !== undefined) argv.push('--depth', String(Math.min(Math.max(Math.trunc(i.depth) || 2, 1), 10)))
+  if (i.cap !== undefined) argv.push('--cap', String(Math.min(Math.max(Math.trunc(i.cap) || 25, 1), 100)))
+  if (i.level !== undefined) argv.push('--level', i.level)
+  if (tests) argv.push('--tests')
+  if (i.exact === true) argv.push('--exact')
+  argv.push('--', i.target)
   return { argv }
 }
 
@@ -565,6 +590,17 @@ async function impact($: EngineInterface, bin: string, e: unknown) {
   return { result: leadLine() + clip(r.ok ? r.text.trim() || empty : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
 }
 
+async function neighTool($: EngineInterface, bin: string, e: unknown) {
+  const i = e as NeighInput
+  if (typeof i.target !== 'string' || i.target.trim() === '') return { deny: 'target is required.' }
+  const a = neighArgv(i)
+  if ('refuse' in a) return { deny: a.refuse }
+  const r = await run($, bin, a.argv, i.repo)
+  // An empty answer is not an error: the CLI explains on stderr, which run() drops on success.
+  const empty = `No ${i.tests === true ? 'tests' : 'call edges'} found for ${i.target}. The call graph may not be indexed: run 'code-index index' in the repo.`
+  return { result: leadLine() + clip(r.ok ? r.text.trim() || empty : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+}
+
 async function mapTool($: EngineInterface, bin: string, e: unknown) {
   const i = e as MapInput
   const a = mapArgv(i)
@@ -736,6 +772,26 @@ export const register: Register = (on, options) => {
       isDeferred: false,
     })
     await $.tool.register({
+      name: 'graph',
+      description:
+        "Neighbourhood of a symbol instead of chasing callers and callees by hand: both directions, N hops, one deduplicated edge per pair with its call-site count, in one call. level file or package gives dependencies between files or directories (from call edges, not imports); tests=true lists the tests that reach it.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: 'Qualified name, name, or path:line. With level file or package also a file path or a directory.' },
+          direction: { type: 'string', enum: NEIGH_DIRECTIONS, description: 'in = callers, out = callees, both (default).' },
+          depth: { type: 'number', description: 'Hops, 1 to 10 (default 2).' },
+          cap: { type: 'number', description: 'Most neighbours kept per node and direction, 1 to 100 (default 25); the rest are counted.' },
+          level: { type: 'string', enum: NEIGH_LEVELS, description: 'symbol (default), or roll up to file or package (directory).' },
+          tests: { type: 'boolean', description: 'List the test symbols that reach the target within depth (callers only).' },
+          exact: EXACT,
+          repo: REPO,
+        },
+        required: ['target'],
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
       name: 'map',
       description:
         "Orientation view of the repo from its call graph: subsystems (communities of symbols with their main directory and files), and the most-connected symbols (hubs). Use it for a first look at an unfamiliar repo, before broad searching. Read-only.",
@@ -878,6 +934,7 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: CALLERS }, async ($, e) => graph($, bin, 'callers', e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: CALLEES }, async ($, e) => graph($, bin, 'callees', e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
+  on('tool.call', { tool: GRAPH }, async ($, e) => neighTool($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: MAP }, async ($, e) => mapTool($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: IMPACT }, async ($, e) => impact($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
 

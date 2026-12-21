@@ -151,6 +151,86 @@ test('exact adds --exact to callers, callees, impact and path, and only when it 
   ])
 })
 
+test('graph builds its argv from validated input, with the target after -- and numbers clamped', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  const registered: { name: string; inputSchema: { properties: Record<string, { type?: string; enum?: string[] }>; required?: string[] } }[] = []
+  on('process.run', (_, e) => {
+    seen.push(e.argv.slice(4))
+    return OK('graph Get-Widget (function lib.ps1:3) dir=both depth=2 level=symbol | 1 nodes, 0 edges | changed since index: 0 files\nn1 function Get-Widget lib.ps1:3 d0')
+  })
+  on('tool.register', (_, e) => {
+    registered.push(e as never)
+    return { value: { tool: 'x' } }
+  })
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const tool = registered.find((t) => t.name === 'graph')
+  expect(tool?.inputSchema.required).toEqual(['target'])
+  expect(tool?.inputSchema.properties.direction?.enum).toEqual(['in', 'out', 'both'])
+  expect(tool?.inputSchema.properties.level?.enum).toEqual(['symbol', 'file', 'package'])
+  expect(tool?.inputSchema.properties.tests?.type).toBe('boolean')
+
+  const out = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'Get-Widget', repo: '/work/repo' })
+  expect(String((out as { result?: unknown }).result)).toContain('n1 function Get-Widget lib.ps1:3 d0')
+  await $.tool.call({ tool: 'mcp__code-index__graph', target: '-Name', direction: 'in', depth: 99, cap: 0.4, level: 'file', exact: true })
+  await $.tool.call({ tool: 'mcp__code-index__graph', target: 'internal/store', level: 'package', depth: -3, cap: 1000 })
+  await $.tool.call({ tool: 'mcp__code-index__graph', target: 'buildExplain', tests: true, depth: 3.9, exact: false })
+  expect(seen).toEqual([
+    ['graph', '--', 'Get-Widget'],
+    ['graph', '--dir', 'in', '--depth', '10', '--cap', '25', '--level', 'file', '--exact', '--', '-Name'],
+    ['graph', '--depth', '1', '--cap', '100', '--level', 'package', '--', 'internal/store'],
+    ['graph', '--depth', '3', '--tests', '--', 'buildExplain'],
+  ])
+})
+
+test('graph refuses a bad enum, a missing target and tests with an outbound walk, and runs nothing', async ($, on) => {
+  let runs = 0
+  on('process.run', () => {
+    runs++
+    return OK('x')
+  })
+  on('tool.register', () => ({ value: { tool: 'x' } }))
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const none = await $.tool.call({ tool: 'mcp__code-index__graph', target: ' ' })
+  expect((none as { deny?: string }).deny).toContain('target is required')
+  const dir = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', direction: 'sideways' })
+  expect((dir as { deny?: string }).deny).toContain('direction must be one of in, out, both')
+  const level = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', level: 'module' })
+  expect((level as { deny?: string }).deny).toContain('level must be one of symbol, file, package')
+  const out = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', tests: true, direction: 'out' })
+  expect((out as { deny?: string }).deny).toContain('tests looks at callers only')
+  const lvl = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', tests: true, level: 'file' })
+  expect((lvl as { deny?: string }).deny).toContain('tests works on a symbol')
+  expect(runs).toBe(0)
+})
+
+test('an empty graph answer explains itself, an error is an error result, and long text is clipped at 12000', async ($, on) => {
+  let mode: 'empty' | 'fail' | 'long' = 'empty'
+  on('process.run', () => {
+    if (mode === 'fail') return { value: { exitCode: 1, stdout: '', stderr: 'graph: no symbol matches "x"', isStdoutTruncated: false, isStderrTruncated: false } }
+    return OK(mode === 'long' ? 'n1 function A a.go:1 d0\n'.repeat(1000) : '')
+  })
+  on('tool.register', () => ({ value: { tool: 'x' } }))
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const empty = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'Lone', tests: true })
+  expect(String((empty as { result?: unknown }).result)).toContain('No tests found for Lone')
+  mode = 'fail'
+  const bad = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'x' })
+  expect(JSON.stringify(bad)).toContain('no symbol matches')
+  expect((bad as { isError?: boolean }).isError).toBe(true)
+  mode = 'long'
+  const long = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A' })
+  expect(String((long as { result?: unknown }).result)).toContain('[cut: ')
+})
+
 test('an empty callers answer explains itself and an error is an error result', async ($, on) => {
   let fail = false
   on('process.run', () => (fail ? { value: { exitCode: 1, stdout: '', stderr: 'callers: no symbol matches "x"', isStdoutTruncated: false, isStderrTruncated: false } } : OK('')))
@@ -275,7 +355,7 @@ test('the summarize tool runs one bounded summarize of the named target, with a 
 
   const tool = registered.find((t) => t.name === 'summarize')
   expect(tool?.description).toContain('CALLS THE CONFIGURED MODEL')
-  expect(registered.map((t) => t.name)).toEqual(['search', 'show', 'chunks', 'summarize', 'callers', 'callees', 'impact', 'map', 'path', 'status', 'reindex'])
+  expect(registered.map((t) => t.name)).toEqual(['search', 'show', 'chunks', 'summarize', 'callers', 'callees', 'impact', 'graph', 'map', 'path', 'status', 'reindex'])
 
   const ok = await $.tool.call({ tool: 'mcp__code-index__summarize', target: 'Get-Widget', repo: '/work/repo' })
   expect(seen).toEqual([['summarize', '--limit', '5', '--quiet', '--', 'Get-Widget']])
@@ -669,12 +749,12 @@ test('every tool description is short, and the lookup tools say what they replac
   } as never)
   on('process.run', () => OK_RESULT('{"state":"none"}'))
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
-  expect(registered.map((t) => t.name).sort()).toEqual(['callees', 'callers', 'chunks', 'impact', 'map', 'path', 'reindex', 'search', 'show', 'status', 'summarize'])
+  expect(registered.map((t) => t.name).sort()).toEqual(['callees', 'callers', 'chunks', 'graph', 'impact', 'map', 'path', 'reindex', 'search', 'show', 'status', 'summarize'])
   for (const t of registered) {
     const words = (t.description ?? '').split(/\s+/).length
     expect(words).toBeLessThanOrEqual(62)
   }
-  for (const n of ['search', 'show', 'callers', 'callees', 'impact', 'path']) {
+  for (const n of ['search', 'show', 'callers', 'callees', 'impact', 'graph', 'path']) {
     const first = (registered.find((t) => t.name === n)?.description ?? '').split(/[.:] /)[0] ?? ''
     expect(first).toMatch(/instead of/)
   }
