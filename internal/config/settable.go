@@ -50,6 +50,7 @@ var Settable = []Setting{
 	{Key: "index.auto_embed", Type: TypeBool, Help: "automatic runs also embed", get: func(c Config) any { return c.Index.AutoEmbed != nil && *c.Index.AutoEmbed }},
 	{Key: "index.auto_summarize", Type: TypeBool, Help: "automatic runs also summarize", get: func(c Config) any { return c.Index.AutoSummarize != nil && *c.Index.AutoSummarize }},
 	{Key: "index.auto_deadline_s", Type: TypeInt, Help: "wall-clock bound of one automatic run (s)", get: func(c Config) any { return c.Index.AutoDeadlineS }},
+	{Key: "index.text_fallback", Type: TypeBool, Help: "index source files no language covers as plain text (full-text and vector search, no symbols)", get: func(c Config) any { return c.Index.TextFallbackOn() }},
 	{Key: "index.ignore", Type: TypeList, Help: "path patterns skipped in addition to .gitignore (globs or re:REGEX)", get: func(c Config) any { return nonNil(c.Index.Ignore) }},
 	{Key: "index.include", Type: TypeList, Help: "when not empty, only files matching a pattern are indexed (globs or re:REGEX)", get: func(c Config) any { return nonNil(c.Index.Include) }},
 	{Key: "paths.peers", Type: TypeList, Help: "other repo roots that search --peers also searches", get: func(c Config) any { return nonNil(c.Paths.Peers) }},

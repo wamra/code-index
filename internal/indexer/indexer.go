@@ -139,7 +139,9 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 	}
 	candLangs := map[string]bool{}
 	for _, c := range cands {
-		candLangs[c.lang] = true
+		if c.lang != config.TextLang {
+			candLangs[c.lang] = true
+		}
 	}
 	storedEdges := map[string]string{}
 	fullStale := map[string]bool{}
@@ -245,7 +247,13 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 		}
 	}
 	edgesRan := false
+	if items := byLang[config.TextLang]; len(items) > 0 {
+		indexText(ctx, st, o, items, existing, hasVec, &res)
+	}
 	for _, lang := range langs {
+		if lang == config.TextLang {
+			continue // no extractor: written above
+		}
 		items := byLang[lang]
 		lc := cfg.Languages[lang]
 		live, notes, serr := startSessions(ctx, o, root, lang, cfg.ExtractorsFor(lang), len(items) > 0, edgeLangs[lang])

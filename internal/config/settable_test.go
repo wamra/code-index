@@ -71,6 +71,7 @@ func TestEverySettableKeyExistsAndReadsBack(t *testing.T) {
 		"index.auto_embed":       {"true", true},
 		"index.auto_summarize":   {"true", true},
 		"index.auto_deadline_s":  {"30", 30},
+		"index.text_fallback":    {"false", false},
 		"index.ignore":           {"gen, re:^third_party/", []string{"gen", "re:^third_party/"}},
 		"index.include":          {"src/**", []string{"src/**"}},
 		"paths.peers":            {peer, []string{peer}},

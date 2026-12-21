@@ -196,3 +196,25 @@ func indexItems(ctx context.Context, st *store.Store, o Options, lang string, sy
 		}
 	}
 }
+
+// indexText stores the files no language covers (lang config.TextLang) as plain
+// text: a files row, the file-level chunk and the body windows, no symbols and
+// no edges, and no extractor is started.
+func indexText(ctx context.Context, st *store.Store, o Options, items []workItem, existing map[string]fileRow, hasVec bool, res *Result) {
+	for i := range items {
+		if ctx.Err() != nil {
+			return
+		}
+		w := &items[i]
+		fs, err := indexFromRecords(ctx, st, w.c, w.data, w.sha, existing[w.c.rel].id, hasVec, nil, o.bodyMax)
+		if err != nil {
+			_ = recordFailure(ctx, st, w.c, w.sha, existing[w.c.rel].id, hasVec, err)
+			res.Failed++
+			res.FileErrors = append(res.FileErrors, w.c.rel+": "+err.Error())
+			continue
+		}
+		res.Indexed++
+		res.Chunks += fs.chunks
+		o.logf("  %s: plain text", w.c.rel)
+	}
+}
