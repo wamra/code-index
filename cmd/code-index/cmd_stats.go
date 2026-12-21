@@ -299,6 +299,7 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 				level, detail := languageCheck(cfg, cwdRoot(), name)
 				add(level, "language "+name, "%s", detail)
 			}
+			coverageChecks(cfg, cwdRoot(), add)
 			embedderCheck(ctx, cfg, nil, add)
 			summarizerCheck(ctx, cfg, add)
 		}
@@ -388,6 +389,7 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 			level, detail := languageCheck(cfg, root, name)
 			add(level, "language "+name, "%s (%d file(s) indexed)", detail, used[name])
 		}
+		coverageChecks(cfg, root, add)
 	}
 
 	if failed := count(ctx, db, `SELECT count(*) FROM files WHERE status='failed'`); failed > 0 {

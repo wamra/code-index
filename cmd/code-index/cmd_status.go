@@ -293,6 +293,11 @@ func repoStatus(ctx context.Context, errw io.Writer, detail bool) (statusIndex, 
 			"edge_source":  split(ctx, db, `SELECT source, count(*) FROM edges GROUP BY source`),
 			"changed":      changed[:min(len(changed), 20)],
 		}
+		if cerr == nil {
+			if u, _, err := uncovered(cfg, root); err == nil {
+				ix.Detail["uncovered"] = u
+			}
+		}
 	}
 	return ix, nil
 }
