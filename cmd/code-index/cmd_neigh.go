@@ -958,6 +958,31 @@ func climbToCallable(ctx context.Context, db *sql.DB, n gNode) (gNode, string) {
 	return n, ""
 }
 
+// graphAnswer is what a graph answer counts for the savings statistics: its
+// results (the neighbours, or with --tests the tests found), the hops the walk
+// reached, and the files it names in node order (at package level, where the
+// nodes are directories, the files of the first call site of each edge).
+func graphAnswer(run *graphRun) (n, hops int, files []string) {
+	hops = 1
+	for _, nd := range run.Res.Nodes {
+		hops = max(hops, nd.Depth)
+		if run.Level != "package" {
+			files = append(files, nd.Path)
+		}
+	}
+	for _, e := range run.Res.Edges {
+		hops = max(hops, e.Depth)
+		if run.Level == "package" {
+			files = append(files, e.Path)
+		}
+	}
+	n = len(run.Res.Nodes) - 1
+	if run.Tests {
+		n = len(run.TestsFound)
+	}
+	return n, hops, files
+}
+
 func cmdGraph(args []string, out, errw io.Writer) int {
 	fs := newFlags("graph", errw)
 	dir := fs.String("dir", "both", "in, out or both")
@@ -992,6 +1017,9 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 		return fail(errw, "graph: %v", err)
 	}
 	defer st.Close()
+	rec, out := newCallRec("graph", out)
+	rec.open(st, root, errw)
+	defer rec.flush()
 	ctx := context.Background()
 	target, ok := graphTarget(ctx, st, root, "graph", *level, pos[0], errw)
 	if !ok {
@@ -1070,6 +1098,7 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 	if *tests {
 		empty = len(run.TestsFound) == 0
 	}
+	rec.answer(graphAnswer(run))
 	if *asJSON {
 		printJSON(out, run.json())
 		return 0

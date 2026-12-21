@@ -166,6 +166,24 @@ func noEdgesNote(ctx context.Context, st *store.Store, errw io.Writer, what stri
 	}
 }
 
+// edgePaths are the files of the call sites of edges, in the order given.
+func edgePaths(edges []edgeOut) []string {
+	p := make([]string, 0, len(edges))
+	for _, e := range edges {
+		p = append(p, e.Path)
+	}
+	return p
+}
+
+// maxDepth is the deepest level any of edges was reached at, at least 1.
+func maxDepth(edges []edgeOut) int {
+	d := 1
+	for _, e := range edges {
+		d = max(d, e.Depth)
+	}
+	return d
+}
+
 func cmdCallers(args []string, out, errw io.Writer) int {
 	return cmdNeighbors("callers", true, args, out, errw)
 }
@@ -187,6 +205,9 @@ func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer)
 		return fail(errw, "%s: %v", name, err)
 	}
 	defer st.Close()
+	rec, out := newCallRec(name, out)
+	rec.open(st, root, errw)
+	defer rec.flush()
 	ctx := context.Background()
 	var sym symRow
 	var edges []edgeOut
@@ -219,6 +240,7 @@ func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer)
 	if err != nil {
 		return fail(errw, "%s: %v", name, err)
 	}
+	rec.answer(len(edges), 1, edgePaths(edges))
 	if *asJSON {
 		if edges == nil {
 			edges = []edgeOut{}
@@ -298,6 +320,9 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 	}
 	defer st.Close()
 	ctx := context.Background()
+	rec, out := newCallRec("impact", out)
+	rec.open(st, root, errw)
+	defer rec.flush()
 	sym, ok := graphSymbol(ctx, st, root, "impact", pos[0], errw)
 	if !ok {
 		return 1
@@ -306,6 +331,7 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 	if err != nil {
 		return fail(errw, "impact: %v", err)
 	}
+	rec.answer(len(edges), maxDepth(edges), edgePaths(edges))
 	if *asJSON {
 		if edges == nil {
 			edges = []edgeOut{}
@@ -340,6 +366,9 @@ func cmdPath(args []string, out, errw io.Writer) int {
 		return fail(errw, "path: %v", err)
 	}
 	defer st.Close()
+	rec, out := newCallRec("path", out)
+	rec.open(st, root, errw)
+	defer rec.flush()
 	ctx := context.Background()
 	from, ok := graphSymbol(ctx, st, root, "path", pos[0], errw)
 	if !ok {
@@ -418,6 +447,7 @@ func cmdPath(args []string, out, errw io.Writer) int {
 			weakest = i
 		}
 	}
+	rec.answer(len(edges), len(edges), edgePaths(edges))
 	if *asJSON {
 		printJSON(out, struct {
 			From              symRef    `json:"from"`

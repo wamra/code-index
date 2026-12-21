@@ -47,6 +47,7 @@ func statusModels(ctx context.Context, st *store.Store, cfg config.Config, cfgOK
 	db := st.DB()
 	sum, _ := metrics.Read(filepath.Dir(st.Path()))
 	ix.Search = sum.Search
+	ix.Savings, _ = metrics.ReadSavings(filepath.Dir(st.Path()))
 	speed := func(stage, model string) *metrics.ModelStats {
 		for i := range sum.Models {
 			if m := &sum.Models[i]; m.Stage == stage && m.Model == model {

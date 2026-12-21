@@ -220,6 +220,9 @@ func cmdImpactDiff(diff optionalValue, pos []string, depth, limit int, exact, as
 		return fail(errw, "impact: %v", err)
 	}
 	defer st.Close()
+	rec, out := newCallRec("impact", out)
+	rec.open(st, root, errw)
+	defer rec.flush()
 	changes, base, err := gitChanges(root, ref)
 	if err != nil {
 		return fail(errw, "impact: --diff: %v", err)
@@ -308,10 +311,22 @@ func cmdImpactDiff(diff optionalValue, pos []string, depth, limit int, exact, as
 	}
 	sort.Slice(rep.Affected, func(i, j int) bool { return rep.Affected[i].Path < rep.Affected[j].Path })
 
-	nsyms := 0
+	nsyms, sites, deepest := 0, 0, 1
+	var answered []string // the changed files, then the files the callers are in
 	for _, f := range rep.Files {
 		nsyms += len(f.Symbols)
+		answered = append(answered, f.Path)
+		for _, sy := range f.Symbols {
+			sites += sy.CallSites
+			for _, e := range sy.Edges {
+				deepest = max(deepest, e.Depth)
+			}
+		}
 	}
+	for _, a := range rep.Affected {
+		answered = append(answered, a.Path)
+	}
+	rec.answer(sites, deepest, answered)
 	if asJSON {
 		printJSON(out, rep)
 	} else {

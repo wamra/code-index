@@ -69,7 +69,9 @@ type statusIndex struct {
 	// Models and Search say how the index's models and its search perform (see status_models.go).
 	Models []statusModel        `json:"models,omitempty"`
 	Search *metrics.SearchStats `json:"search,omitempty"`
-	Detail map[string]any       `json:"detail,omitempty"`
+	// Savings is what index calls saved against the grep-and-read baseline (metrics.ReadSavings); omitted when none was measured.
+	Savings *metrics.SavingsStats `json:"savings,omitempty"`
+	Detail  map[string]any        `json:"detail,omitempty"`
 	// Running lists the jobs that hold their lock now (see runningJobs).
 	Running []statusRunning `json:"running"`
 }
