@@ -916,6 +916,48 @@ func graphTarget(ctx context.Context, st *store.Store, root, cmd, level, arg str
 	return (&rollGraph{level: level}).node(rollUnit(level, sym.Path)), true
 }
 
+// callableSymbolKinds are the kinds that can carry call edges of their own.
+var callableSymbolKinds = map[string]bool{"function": true, "method": true, "constructor": true}
+
+// climbToCallable handles a symbol-level target that is not callable and has no
+// call edge (a parameter or variable a path:line landed on): it returns the
+// nearest enclosing function, method or constructor (by parent_id) and a note
+// saying so. Otherwise it returns n unchanged and no note.
+func climbToCallable(ctx context.Context, db *sql.DB, n gNode) (gNode, string) {
+	if callableSymbolKinds[n.Kind] || !strings.HasPrefix(n.Key, "s") {
+		return n, ""
+	}
+	id, err := strconv.ParseInt(n.Key[1:], 10, 64)
+	if err != nil {
+		return n, ""
+	}
+	var edges int
+	if db.QueryRowContext(ctx, `SELECT count(*) FROM edges WHERE kind='calls' AND (src_symbol_id=?1 OR dst_symbol_id=?1)`, id).Scan(&edges) != nil || edges > 0 {
+		return n, ""
+	}
+	cur := id
+	for range 32 { // a parent chain is shallow; the bound only guards a corrupt cycle
+		var parent sql.NullInt64
+		if db.QueryRowContext(ctx, `SELECT parent_id FROM symbols WHERE id=?`, cur).Scan(&parent) != nil || !parent.Valid {
+			return n, ""
+		}
+		cur = parent.Int64
+		rows, err := db.QueryContext(ctx, symSelect+` WHERE s.id=?`, cur)
+		if err != nil {
+			return n, ""
+		}
+		got, err := scanSyms(rows)
+		if err != nil || len(got) != 1 {
+			return n, ""
+		}
+		if callableSymbolKinds[got[0].Kind] {
+			up := symRowNode(got[0])
+			return up, fmt.Sprintf("resolved %s to enclosing %s %s", n.Name, up.Kind, up.Name)
+		}
+	}
+	return n, ""
+}
+
 func cmdGraph(args []string, out, errw io.Writer) int {
 	fs := newFlags("graph", errw)
 	dir := fs.String("dir", "both", "in, out or both")
@@ -954,6 +996,10 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 	target, ok := graphTarget(ctx, st, root, "graph", *level, pos[0], errw)
 	if !ok {
 		return 1
+	}
+	climbNote := ""
+	if *level == "symbol" {
+		target, climbNote = climbToCallable(ctx, st.DB(), target)
 	}
 	var src gSource
 	var sg *symGraph
@@ -995,6 +1041,9 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 			return s
 		}
 	}
+	if climbNote != "" {
+		run.Notes = append(run.Notes, climbNote)
+	}
 	if *depth > graphMaxDepth {
 		run.Notes = append(run.Notes, fmt.Sprintf("depth limited to %d", graphMaxDepth))
 		run.DepthClamped = true
@@ -1029,6 +1078,9 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 		what := "call edges around " + target.Name
 		if *tests {
 			what = "tests reaching " + target.Name + " within depth " + strconv.Itoa(d)
+		}
+		if climbNote != "" {
+			fmt.Fprintf(errw, "graph: %s\n", climbNote)
 		}
 		noEdgesNote(ctx, st, errw, what, *exact)
 		return 0
