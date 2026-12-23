@@ -219,6 +219,14 @@ func LoadLayeredDiscover(central, root string, getenv func(string) string, d *Di
 	for _, l := range layers {
 		l.mergeInto(&merged, src)
 	}
+	// the cache is shared by every repo: only the top level of the central file
+	// (and the environment, applied by finish) says where it is
+	merged.SummaryCache = g.SummaryCache
+	for _, l := range layers {
+		if l.source != central && l.source != DiscoveredSource && l.sections["summary_cache"] {
+			notes = append(notes, fmt.Sprintf("%s: ignored summary_cache (only the top level of %s can set it)", l.source, central))
+		}
+	}
 	merged.TrustRepoConfig = trusted
 	finish(&merged, getenv)
 	return merged, src, notes, nil

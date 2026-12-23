@@ -29,6 +29,9 @@ func TestMain(m *testing.M) {
 	if _, set := os.LookupEnv("CODE_INDEX_PRESET"); !set {
 		os.Setenv("CODE_INDEX_PRESET", "custom")
 	}
+	if os.Getenv("CODE_INDEX_TEST_CLI") != "1" { // the developer's own setting never reaches a test
+		os.Unsetenv("CODE_INDEX_SUMMARY_CACHE")
+	}
 	provider.ProbeTimeout = 5 * time.Second
 	if os.Getenv("CODE_INDEX_FAKE_LSP_SERVE") == "1" {
 		lsptest.Main()

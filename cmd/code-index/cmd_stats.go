@@ -19,6 +19,7 @@ import (
 	"github.com/wamra/code-index/internal/search"
 	"github.com/wamra/code-index/internal/store"
 	"github.com/wamra/code-index/internal/summarize"
+	"github.com/wamra/code-index/internal/summarycache"
 	"github.com/wamra/code-index/internal/workspace"
 )
 
@@ -490,6 +491,12 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 	if cerr == nil {
 		summarizerCheck(ctx, cfg, add)
 		summaryChecks(ctx, st, cfg, add)
+		c := cacheStatus(ctx, st, cfg)
+		level := "ok"
+		if c.State == summarycache.StateNewer || c.State == summarycache.StateUnreadable {
+			level = "WARN"
+		}
+		add(level, "summary cache", "%s", c.line())
 	}
 	return printChecks(checks, out)
 }

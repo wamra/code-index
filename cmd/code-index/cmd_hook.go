@@ -352,6 +352,18 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status, probe bool
 	if res.Failed > 0 || len(res.LangErrors) > 0 {
 		outcome = "partial"
 	}
+	// The summary cache step calls no model, so it runs before the model check and
+	// outside both limits: summaries other folders already paid for are reused even
+	// when the model is cold or absent. It has a bound of its own.
+	cctx, ccancel := context.WithTimeout(sigCtx, cacheStepLimit)
+	clause, cerr := indexSummaryCache(cctx, store1, cfg, errw)
+	ccancel()
+	if cerr != nil {
+		fmt.Fprintf(errw, "index --hook: summaries: %v\n", cerr)
+		outcome = "partial"
+	} else if clause != "" {
+		summary += "; " + clause
+	}
 	// The model of the first stage that has something to send is checked, and loaded
 	// when it is cold, before the clock below starts, so a load is not charged to
 	// the limit. The stages then find the outcome and do not ask the server again.

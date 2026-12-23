@@ -15,7 +15,7 @@ import (
 
 // PromptVersion is part of the summarizer fingerprint: changing a prompt
 // changes it, so existing summaries are re-made on the next run.
-const PromptVersion = "p1"
+var PromptVersion = "p1" // a var only so tests can change it
 
 // Kinds of summaries (the values of --kind and summarize.kinds).
 const (

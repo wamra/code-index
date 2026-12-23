@@ -70,6 +70,8 @@ type statusIndex struct {
 	// Models and Search say how the index's models and its search perform (see status_models.go).
 	Models []statusModel        `json:"models,omitempty"`
 	Search *metrics.SearchStats `json:"search,omitempty"`
+	// SummaryCache is the machine-wide summary cache (see summarycache.go).
+	SummaryCache *statusCacheInfo `json:"summary_cache,omitempty"`
 	// Savings is what index calls saved against the grep-and-read baseline (metrics.ReadSavings); omitted when none was measured.
 	Savings *metrics.SavingsStats `json:"savings,omitempty"`
 	Detail  map[string]any        `json:"detail,omitempty"`
@@ -144,6 +146,9 @@ func cmdStatus(args []string, out, errw io.Writer) int {
 			fmt.Fprintf(out, ", %d failed", s.Failed)
 		}
 		fmt.Fprintln(out)
+	}
+	if ix.SummaryCache != nil {
+		fmt.Fprintf(out, "  summary cache  %s\n", ix.SummaryCache.line())
 	}
 	for _, a := range ix.Attention {
 		fmt.Fprintf(out, "  %s: %s", a.Severity, a.Text)
@@ -292,6 +297,9 @@ func repoStatus(ctx context.Context, errw io.Writer, detail bool) (statusIndex, 
 		ix.Attention = append(ix.Attention, statusAttention{"low", fmt.Sprintf("%d symbols and chunks have no summary yet.", sPending), "code-index summarize"})
 	}
 	statusModels(ctx, st, cfg, cerr == nil, &ix)
+	if cerr == nil {
+		ix.SummaryCache = cacheStatus(ctx, st, cfg)
+	}
 	switch {
 	case files == 0:
 		ix.State = "empty"

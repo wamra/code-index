@@ -183,6 +183,12 @@ func runIndex(st *store.Store, root string, force, doEmbed, noEmbed, doSummarize
 	if res.Failed > 0 || len(res.LangErrors) > 0 {
 		code = 1
 	}
+	// before embedding, so that reused summaries get their vectors in this run
+	if clause, err := indexSummaryCache(ctx, st, cfg, errw); err != nil {
+		code = fail(errw, "index: summaries: %v", err)
+	} else if clause != "" {
+		fmt.Fprintln(out, clause)
+	}
 	if doEmbed {
 		if c := runEmbed(ctx, st, cfg, out, errw); c != 0 {
 			code = c

@@ -133,6 +133,20 @@ func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.
 		kinds = summarize.KindsFromConfig(sc.Kinds)
 	}
 	fp := summarize.Fingerprint(sc)
+	cache := openSummaryCache(cfg, errw)
+	defer cache.Close()
+	var cached cacheRun
+	if !so.dryRun {
+		var err error
+		if cached, err = syncSummaryCache(ctx, st, cfg, cache, kinds, so.scope, !so.force); err != nil {
+			return fail(errw, "summarize: %v", err), false, ""
+		}
+		cached.Misses = 0 // counted below as model calls
+		saveCacheRun(ctx, st, cached)
+		if cached.Hits > 0 {
+			fmt.Fprintf(out, "summary cache: reused %d summary(ies), no model call\n", cached.Hits)
+		}
+	}
 	plans, err := summarize.PlanFor(ctx, st.DB(), fp, kinds, so.scope, so.force)
 	if err != nil {
 		return fail(errw, "summarize: %v", err), false, ""
@@ -214,8 +228,13 @@ func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.
 	stats, err := summarize.Run(metrics.With(ctx, metricsFor(st, errw)), st, s, summarize.Opts{
 		Root: root, Fingerprint: fp, Kinds: kinds, Scope: so.scope,
 		Limit: limit, MaxPerDay: capN, Force: so.force, Budget: so.budget,
-		MaxTokens: sc.MaxTokens, MaxInputChars: sc.MaxInputChars, Log: logw,
+		MaxTokens: sc.MaxTokens, MaxInputChars: sc.MaxInputChars, Log: logw, Cache: cache,
 	})
+	cached.Hits += stats.Hits
+	if cache.Enabled() {
+		cached.Misses = stats.Calls
+	}
+	saveCacheRun(ctx, st, cached)
 	fmt.Fprintf(out, "summarized %d function(s) and %d chunk(s) with %s", stats.Done[summarize.KindFunction], stats.Done[summarize.KindChunk], fp)
 	if stats.Failed > 0 {
 		fmt.Fprintf(out, "; %d failed", stats.Failed)

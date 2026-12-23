@@ -13,6 +13,7 @@ import (
 	"github.com/wamra/code-index/internal/metrics"
 	"github.com/wamra/code-index/internal/provider"
 	"github.com/wamra/code-index/internal/store"
+	"github.com/wamra/code-index/internal/summarycache"
 )
 
 // batchSize is how many items one query reads.
@@ -41,7 +42,10 @@ type Opts struct {
 	MaxTokens     int
 	MaxInputChars int
 	// Now is the clock of the daily counter (nil = time.Now).
-	Now func() time.Time
+	// Cache is the machine-wide summary cache (nil = none): looked up before
+	// each model call (not under Force) and filled after it.
+	Cache *summarycache.Cache
+	Now   func() time.Time
 	// Log, when set, gets one line per item.
 	Log io.Writer
 }
@@ -53,6 +57,7 @@ type Stats struct {
 	Timeouts int            // items that timed out (left pending)
 	Skipped  int            // items whose file changed or vanished since indexing (left pending)
 	Calls    int            // requests sent to the model
+	Hits     int            // items filled from the summary cache during the run
 	// BudgetReached is set when the run stopped because Opts.Budget ran out
 	// while items were still pending.
 	BudgetReached bool
@@ -245,6 +250,18 @@ func summarizeOne(ctx context.Context, st *store.Store, c provider.Summarizer, o
 	if it.kind == KindChunk {
 		system = ChunkPrompt
 	}
+	// another process may have written it since the run began
+	if !o.Force {
+		key := summarycache.Key{Content: it.key, Fingerprint: o.Fingerprint}
+		if text, ok := o.Cache.Get(ctx, []summarycache.Key{key})[key]; ok {
+			if err := store.SummaryOK(ctx, db, it.key, it.kind, o.Fingerprint, text); err != nil {
+				return err
+			}
+			stats.Hits++
+			logf(o.Log, "reused %s", it.label())
+			return nil
+		}
+	}
 	input := it.input(src.source(it.start, it.end), o.MaxInputChars)
 	// counted before the request, so a call that times out or is cut short still counts
 	if err := store.AddUsage(context.WithoutCancel(ctx), db, store.UsageSummarize, 1, now()); err != nil {
@@ -260,6 +277,9 @@ func summarizeOne(ctx context.Context, st *store.Store, c provider.Summarizer, o
 		if text == "" {
 			err = &provider.ItemError{Reason: "empty"}
 		}
+		if AfterReply != nil {
+			AfterReply()
+		}
 	}
 	call := metrics.Call{Stage: metrics.StageSummarize, Model: o.Fingerprint, Items: 1, CharsIn: len(system) + len(input), CharsOut: charsOut,
 		TokIn: usage.In.Load(), TokOut: usage.Out.Load(), Start: start, Dur: time.Since(start)}
@@ -270,9 +290,12 @@ func summarizeOne(ctx context.Context, st *store.Store, c provider.Summarizer, o
 	var ie *provider.ItemError
 	switch {
 	case err == nil:
+		// the folder db first, then the cache: a run that dies between the two
+		// leaves a summary that the next run copies over
 		if err := store.SummaryOK(ctx, db, it.key, it.kind, o.Fingerprint, text); err != nil {
 			return err
 		}
+		o.Cache.Put(ctx, []summarycache.Row{{Key: summarycache.Key{Content: it.key, Fingerprint: o.Fingerprint}, Kind: it.kind, Text: text}})
 		brk.success()
 		stats.Done[it.kind]++
 		logf(o.Log, "summarized %s", it.label())
