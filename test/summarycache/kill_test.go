@@ -2,7 +2,6 @@ package summarycache_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -99,8 +98,7 @@ func (w *world) holderProcess(insert bool) (*proc, error) {
 }
 
 type stressState struct {
-	folders, items []string
-	kills          int
+	kills int
 }
 
 func (w *world) registerKill(sc *godog.ScenarioContext) {
@@ -292,5 +290,3 @@ func mixed(prefix string) []item {
 	}
 	return out
 }
-
-var _ = sql.ErrNoRows
