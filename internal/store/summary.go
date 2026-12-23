@@ -277,20 +277,20 @@ func PruneSummaries(ctx context.Context, db *sql.DB) (int, error) {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
-	return int(n), commitSummaries(tx)
+	return int(n), commitAfter(tx, BeforePruneCommit)
 }
 
 // MaxSummaryAttempts is how many failed attempts in a row an item gets; after
 // that it stays failed until its content or the summarizer changes, or --force.
 const MaxSummaryAttempts = 3
 
-// BeforeSummaryCommit is a test hook: it runs just before a transaction that
-// stores or prunes summaries commits.
-var BeforeSummaryCommit func()
+// BeforeSummaryCommit and BeforePruneCommit are test hooks: they run just
+// before the transaction that stores one summary, or prunes orphans, commits.
+var BeforeSummaryCommit, BeforePruneCommit func()
 
-func commitSummaries(tx *sql.Tx) error {
-	if BeforeSummaryCommit != nil {
-		BeforeSummaryCommit()
+func commitAfter(tx *sql.Tx, hook func()) error {
+	if hook != nil {
+		hook()
 	}
 	return tx.Commit()
 }
@@ -363,7 +363,7 @@ func putSummary(ctx context.Context, db *sql.DB, key, kind, fingerprint, text, r
 			return err
 		}
 	}
-	return commitSummaries(tx)
+	return commitAfter(tx, BeforeSummaryCommit)
 }
 
 // SymbolSummary returns the summary text of the symbol with this id ("" when

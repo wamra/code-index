@@ -149,7 +149,10 @@ func CapRunes(s string, n int) string {
 	return string(r[:n])
 }
 
-func newHTTP() *http.Client { return &http.Client{Timeout: 120 * time.Second} }
+func newHTTP() *http.Client { return &http.Client{Timeout: RequestTimeout} }
+
+// RequestTimeout bounds one provider request (a var so tests can shorten it).
+var RequestTimeout = 120 * time.Second
 
 func trimBase(base string) string { return strings.TrimRight(strings.TrimSpace(base), "/") }
 
