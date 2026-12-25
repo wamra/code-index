@@ -644,13 +644,12 @@ language from its first lsp extractor and are read only inside `internal/config`
 language servers on PATH (`bash-language-server`, `gopls`, `pyright-langserver`,
 `typescript-language-server`, `rust-analyzer`, `clangd`), PowerShell Editor
 Services (with `powershell-ast`) when `pwsh` and a plugin's `start-pses.ps1` are
-found, and wammybash. **When `wammybash` is on PATH the bash language uses
-`["wammybash"]` alone**, as an exec extractor with `symbols: true`,
-`version_argv: ["wammybash","version"]` and extensions `.sh`, `.bash` (it answers
-`.zsh` with an error record, so `.zsh` and `.ksh` are left out), and a
-bash-language-server on PATH is not configured: wammybash's calls carry `to`,
+found, and the own bash extractor. **When `bash-lsp` is on PATH, else the newest `bash-lsp` in the plugin cache (`<home>/.claude/plugins/cache/*/bash-lsp/<version>/bin/bash-lsp`, highest version), else `wammybash` (its old name) on PATH, the bash language uses
+`["wammybash"]` alone** (the extractor name stays `wammybash`), as an exec extractor with `symbols: true`,
+`version_argv: [<command>,"version"]` and extensions `.sh`, `.bash` (it answers
+`.zsh` with an error record); a bash-language-server on PATH keeps `.zsh` and `.ksh` under a separate `zsh` language, and without one they get text fallback. Its calls carry `to`,
 resolution and reason, and its `func` records give the symbols, which a language
-server's references cannot match. Without wammybash the bash entry is
+server's references cannot match. Without the own extractor the bash entry is
 bash-language-server as before. To use both, list both extractors by hand
 (`"extractor": ["bash-lsp", "wammybash"]`: symbols from the server, edges from
 both).
@@ -719,9 +718,9 @@ is a recording of a real run on `testdata/fixture-ps`. The script stays ASCII an
 PowerShell 5.1 compatible. `TestRealPowerShellExtractor/pwsh` and `/powershell` in
 `internal/indexer` are what CI greps for on Windows.
 
-## 7. wammybash
+## 7. wammybash (now bash-lsp)
 
-`wammybash extract --root DIR --list-file FILE` prints v2 records for bash. Its
+`bash-lsp extract --root DIR --list-file FILE` prints v2 records for bash. Its
 `call` records carry `to`, `resolution` (`resolved` or `candidate`) and `reason`
 (`direct`, `alias`, `variable-constant`, `string-eval`, `string-trap`); `func`
 records carry `name`, `line`, `col`, `endLine`, `endCol`; `dotsource` records

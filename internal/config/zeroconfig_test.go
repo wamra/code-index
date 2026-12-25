@@ -62,7 +62,7 @@ func TestDiscoveryIsDecidedByTheLanguagesSection(t *testing.T) {
 		wantLang func(map[string]Language) bool
 	}{
 		"empty object discovers":        {`{}`, DiscoveryDiscovered, true, func(l map[string]Language) bool { return l["go"].Command == "gopls" }},
-		"paths only discovers":          {`{"paths":{"db":"x.sqlite"}}`, DiscoveryDiscovered, true, func(l map[string]Language) bool { return len(l) == 8 }},
+		"paths only discovers":          {`{"paths":{"db":"x.sqlite"}}`, DiscoveryDiscovered, true, func(l map[string]Language) bool { return len(l) == 9 }},
 		"one language is the truth":     {`{"languages":{"x":{"command":"c","extensions":[".x"]}}}`, DiscoveryConfigured, false, func(l map[string]Language) bool { _, g := l["go"]; return len(l) == 1 && !g }},
 		"empty languages means none":    {`{"languages":{}}`, DiscoveryOff, false, func(l map[string]Language) bool { return len(l) == 0 }},
 		"null languages means none":     {`{"languages":null}`, DiscoveryOff, false, func(l map[string]Language) bool { return len(l) == 0 }},

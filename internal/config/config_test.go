@@ -320,3 +320,57 @@ func TestOllamaEnvAlias(t *testing.T) {
 		t.Fatalf("alias applied to a non-ollama provider: %q", c.Embed.BaseURL)
 	}
 }
+
+func TestDiscoverBashLspOrder(t *testing.T) {
+	onPath := func(names ...string) func(string) (string, error) {
+		return func(n string) (string, error) {
+			for _, x := range names {
+				if x == n {
+					return "/bin/" + n, nil
+				}
+			}
+			return "", errors.New("not found")
+		}
+	}
+	cacheBin := func(home, ver string) string {
+		p := filepath.Join(home, ".claude", "plugins", "cache", "mk", "bash-lsp", ver, "bin", "bash-lsp")
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte("#"), 0o755)
+		return p
+	}
+	// bash-lsp on PATH wins over the plugin cache and wammybash
+	home := t.TempDir()
+	cacheBin(home, "1.0.0")
+	_, exs := Discover(home, onPath("bash-lsp", "wammybash"))
+	if exs["wammybash"].Argv[0] != "bash-lsp" || exs["wammybash"].VersionArgv[0] != "bash-lsp" {
+		t.Errorf("PATH bash-lsp: %+v", exs["wammybash"])
+	}
+	// the newest cache copy wins over wammybash; 1.10.0 is newer than 1.9.0
+	home = t.TempDir()
+	cacheBin(home, "1.9.0")
+	want := cacheBin(home, "1.10.0")
+	langs, exs := Discover(home, onPath("wammybash"))
+	if exs["wammybash"].Argv[0] != want || exs["wammybash"].VersionArgv[0] != want || langs["bash"].Extractor.Names()[0] != "wammybash" {
+		t.Errorf("cache copy: %+v %+v", exs["wammybash"], langs["bash"])
+	}
+	// wammybash alone, the old name
+	_, exs = Discover(t.TempDir(), onPath("wammybash"))
+	if exs["wammybash"].Argv[0] != "wammybash" {
+		t.Errorf("wammybash: %+v", exs["wammybash"])
+	}
+	// none of them: bash-language-server as before, no extractor, no zsh entry
+	langs, exs = Discover(t.TempDir(), onPath("bash-language-server"))
+	if _, ok := langs["zsh"]; ok || len(exs) != 0 || langs["bash"].Command != "bash-language-server" {
+		t.Errorf("fallback: %+v %v", langs, exs)
+	}
+	// own extractor next to bash-language-server: .zsh/.ksh stay with the server under "zsh"
+	langs, _ = Discover(t.TempDir(), onPath("bash-lsp", "bash-language-server"))
+	z := langs["zsh"]
+	if z.Command != "bash-language-server" || strings.Join(z.Extensions, ",") != ".zsh,.ksh" || strings.Join(langs["bash"].Extensions, ",") != ".sh,.bash" {
+		t.Errorf("zsh split: %+v / %+v", z, langs["bash"])
+	}
+	// without the server there is no zsh entry
+	if langs, _ = Discover(t.TempDir(), onPath("bash-lsp")); langs["zsh"].Command != "" || len(langs) != 1 {
+		t.Errorf("no zsh without server: %v", langs)
+	}
+}

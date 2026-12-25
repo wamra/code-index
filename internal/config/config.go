@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -841,24 +842,29 @@ var KnownServers = []struct {
 	{"objective-c", Language{Command: "sourcekit-lsp", Extensions: []string{".m", ".mm"}, LanguageID: "objective-c"}},
 }
 
-// WammybashName is the extractor `config init` defines for bash when the
-// wammybash tool is on PATH.
+// WammybashName is the extractor name `config init` defines for bash when the
+// own bash extractor is found (bash-lsp, or wammybash, its old name). The name
+// stays, so a config that already refers to it keeps working.
 const WammybashName = "wammybash"
 
-// wammybashExtensions are the files wammybash handles; it answers a .zsh file
-// with an error record, so .zsh (and .ksh) are left out.
+// wammybashExtensions are the files the own bash extractor handles; it answers
+// a .zsh file with an error record, so .zsh (and .ksh) are left out.
 var wammybashExtensions = []string{".sh", ".bash"}
 
 // Discover returns the language entries and extractor definitions for the
 // tools found on the machine: the known language servers on PATH, PowerShell
 // Editor Services when pwsh is on PATH and a start-pses.ps1 script is installed
-// by a Claude Code plugin under <home>/.claude/plugins/cache, and wammybash.
+// by a Claude Code plugin under <home>/.claude/plugins/cache, and the own bash
+// extractor.
 //
-// bash: when wammybash is on PATH the bash language uses it alone, as an exec
-// extractor (its func records give the symbols, its call records carry the
-// target file, a resolution and a reason, which a language server's references
-// cannot); a bash-language-server on PATH is then not configured. Without
-// wammybash, bash-language-server is the bash entry as before.
+// bash: the own extractor is bash-lsp on PATH, else the newest bash-lsp in the
+// plugin cache (<home>/.claude/plugins/cache/*/bash-lsp/<version>/bin), else
+// wammybash (its old name) on PATH. The bash language then uses it as an exec
+// extractor for .sh and .bash (its func records give the symbols, its call
+// records carry the target file, a resolution and a reason, which a language
+// server's references cannot); a bash-language-server on PATH keeps .zsh and
+// .ksh under a separate "zsh" language. Without the own extractor,
+// bash-language-server is the bash entry as before.
 func Discover(home string, lookPath func(string) (string, error)) (map[string]Language, map[string]Extractor) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
@@ -884,19 +890,23 @@ func Discover(home string, lookPath func(string) (string, error)) (map[string]La
 			langs["objective-c"] = Language{Command: "clangd", Extensions: []string{".m", ".mm"}, LanguageID: "objective-c"}
 		}
 	}
-	if _, err := lookPath(WammybashName); err == nil {
+	if bin := bashExtractorBin(home, lookPath); bin != "" {
 		symbols := true
 		exs[WammybashName] = Extractor{
 			Type:        ExtractorExec,
-			Argv:        []string{WammybashName, "extract", "--root", "{root}", "--list-file", "{listFile}"},
-			VersionArgv: []string{WammybashName, "version"},
+			Argv:        []string{bin, "extract", "--root", "{root}", "--list-file", "{listFile}"},
+			VersionArgv: []string{bin, "version"},
 			Symbols:     &symbols,
+		}
+		if _, ok := langs["bash"]; ok {
+			z := langs["bash"]
+			z.Extensions = []string{".zsh", ".ksh"}
+			langs["zsh"] = z
 		}
 		langs["bash"] = Language{Extensions: append([]string(nil), wammybashExtensions...), Extractor: WammybashName}
 	}
 	if _, err := lookPath("pwsh"); err == nil {
-		scripts, _ := filepath.Glob(filepath.Join(home, ".claude", "plugins", "cache", "*", "*", "*", "scripts", "start-pses.ps1"))
-		sort.Strings(scripts)
+		scripts := pluginCacheFiles(home, filepath.Join("*", "*", "*", "scripts", "start-pses.ps1"))
 		if len(scripts) > 0 {
 			langs["powershell"] = Language{
 				Command:         "pwsh",
@@ -909,6 +919,72 @@ func Discover(home string, lookPath func(string) (string, error)) (map[string]La
 		}
 	}
 	return langs, exs
+}
+
+// bashExtractorBin returns the command of the own bash extractor: bash-lsp on
+// PATH, else the newest plugin-cache copy, else wammybash on PATH; "" if none.
+func bashExtractorBin(home string, lookPath func(string) (string, error)) string {
+	if _, err := lookPath("bash-lsp"); err == nil {
+		return "bash-lsp"
+	}
+	if c := pluginCacheFiles(home, filepath.Join("*", "bash-lsp", "*", "bin", "bash-lsp")); len(c) > 0 {
+		return c[len(c)-1]
+	}
+	if _, err := lookPath(WammybashName); err == nil {
+		return WammybashName
+	}
+	return ""
+}
+
+// pluginCacheFiles returns the files matching pattern (<marketplace>/<plugin>/
+// <version>/...) under <home>/.claude/plugins/cache, oldest version first.
+func pluginCacheFiles(home, pattern string) []string {
+	root := filepath.Join(home, ".claude", "plugins", "cache")
+	files, _ := filepath.Glob(filepath.Join(root, pattern))
+	ver := func(p string) string {
+		rel, _ := filepath.Rel(root, p)
+		if parts := strings.Split(filepath.ToSlash(rel), "/"); len(parts) > 2 {
+			return parts[2]
+		}
+		return ""
+	}
+	sort.SliceStable(files, func(i, j int) bool {
+		if c := compareVersions(ver(files[i]), ver(files[j])); c != 0 {
+			return c < 0
+		}
+		return files[i] < files[j]
+	})
+	return files
+}
+
+// compareVersions compares dotted versions part by part, numerically where
+// both parts are numbers (1.10.0 is newer than 1.9.0), as text otherwise.
+func compareVersions(a, b string) int {
+	pa, pb := strings.FieldsFunc(a, func(r rune) bool { return r == '.' || r == '-' }), strings.FieldsFunc(b, func(r rune) bool { return r == '.' || r == '-' })
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		var x, y string
+		if i < len(pa) {
+			x = pa[i]
+		}
+		if i < len(pb) {
+			y = pb[i]
+		}
+		nx, ex := strconv.Atoi(x)
+		ny, ey := strconv.Atoi(y)
+		if ex == nil && ey == nil {
+			if nx != ny {
+				if nx < ny {
+					return -1
+				}
+				return 1
+			}
+			continue
+		}
+		if c := strings.Compare(x, y); c != 0 {
+			return c
+		}
+	}
+	return 0
 }
 
 // Init renders the default config file with the discovered languages and the
