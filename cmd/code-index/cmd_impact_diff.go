@@ -287,7 +287,7 @@ func cmdImpactDiff(diff optionalValue, pos []string, depth, limit int, kinds []s
 			df.TopLevelChanges = top
 		}
 		for _, o := range owners {
-			edges, err := callerEdgesKinds(ctx, db, o.ID, indexPath, depth, exact, kinds)
+			edges, err := impactEdgesKinds(ctx, db, o.ID, indexPath, depth, exact, kinds)
 			if err != nil {
 				return fail(errw, "impact: %v", err)
 			}
@@ -366,7 +366,7 @@ func printDiffReport(out io.Writer, rep diffReport, nsyms int) {
 			}
 			fmt.Fprintf(out, "  %s %s  %s:%d-%d%s  (%d call site(s))\n", s.Symbol.Kind, s.Symbol.Qualified, s.Symbol.Path, s.Symbol.Line, s.EndLine, verb, s.CallSites)
 			for _, e := range s.Edges {
-				fmt.Fprintf(out, "    d%d  %s:%d  %s -> %s  %s\n", e.Depth, e.Path, e.Line, e.name(true), e.To, e.tag())
+				fmt.Fprintf(out, "    d%d  %s:%d  %s -> %s  %s%s\n", e.Depth, e.Path, e.Line, e.name(true), e.To, e.tag(), e.riskTag())
 			}
 			if s.Truncated > 0 {
 				fmt.Fprintf(out, "    ... %d more (--limit)\n", s.Truncated)

@@ -56,11 +56,12 @@ func TestCallGraphCommands(t *testing.T) {
 
 	// impact is transitive, depth-limited and cycle-safe
 	got := mustOK(t, "impact", "Gamma")
-	want := "d1  cycle.ps1:5  Beta -> Gamma  [lsp candidate references] [exact]\n" +
-		"d1  cycle.ps1:11  Delta -> Gamma  [lsp candidate references] [exact]\n" +
-		"d2  cycle.ps1:2  Alpha -> Beta  [lsp candidate references] [exact]\n" +
-		"d3  cycle.ps1:8  Gamma -> Alpha  [lsp candidate references] [exact]\n" +
-		"d3  cycle.ps1:15  cycle.ps1 (top level) -> Alpha  [lsp candidate references] [exact]\n"
+	// risk order: exact first, then the caller with the most callers, then untested; same five edges as before
+	want := "d2  cycle.ps1:2  Alpha -> Beta  [lsp candidate references] [exact]  [risk: exact, fan-in 2, untested]\n" +
+		"d3  cycle.ps1:8  Gamma -> Alpha  [lsp candidate references] [exact]  [risk: exact, fan-in 2, untested]\n" +
+		"d1  cycle.ps1:5  Beta -> Gamma  [lsp candidate references] [exact]  [risk: exact, fan-in 1, untested]\n" +
+		"d1  cycle.ps1:11  Delta -> Gamma  [lsp candidate references] [exact]  [risk: exact, fan-in 0, untested]\n" +
+		"d3  cycle.ps1:15  cycle.ps1 (top level) -> Alpha  [lsp candidate references] [exact]  [risk: exact, fan-in 0, untested]\n"
 	if got != want {
 		t.Errorf("impact Gamma (default depth 3):\n%s\nwant:\n%s", got, want)
 	}
@@ -104,6 +105,9 @@ func TestCallGraphCommands(t *testing.T) {
 			Path, From, To, Source, Confidence string
 			Line                               int
 			Depth                              int
+			Risk                               *struct {
+				FanIn int `json:"fan_in"`
+			} `json:"risk"`
 		} `json:"edges"`
 	}
 	if err := json.Unmarshal([]byte(mustOK(t, "callers", "Gamma", "--json")), &cj); err != nil {
@@ -113,7 +117,7 @@ func TestCallGraphCommands(t *testing.T) {
 		t.Errorf("callers json = %+v", cj)
 	}
 	cj.Edges = nil
-	if err := json.Unmarshal([]byte(mustOK(t, "impact", "Gamma", "--json", "--depth", "2")), &cj); err != nil || len(cj.Edges) != 3 || cj.Edges[2].Depth != 2 {
+	if err := json.Unmarshal([]byte(mustOK(t, "impact", "Gamma", "--json", "--depth", "2")), &cj); err != nil || len(cj.Edges) != 3 || cj.Edges[0].Depth != 2 || cj.Edges[0].Risk == nil || cj.Edges[0].Risk.FanIn != 2 {
 		t.Errorf("impact json: %v %+v", err, cj)
 	}
 	var empty struct {

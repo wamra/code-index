@@ -33,6 +33,8 @@ type edgeOut struct {
 	Depth      int    `json:"depth,omitempty"`
 	srcID      int64
 	dstID      int64
+	// Risk is set by impact only (see cmd_impact_risk.go).
+	Risk *edgeRisk `json:"risk,omitempty"`
 }
 
 const edgeSelect = `SELECT COALESCE(e.src_symbol_id,0), COALESCE(e.dst_symbol_id,0), COALESCE(e.dst_name,''), e.kind, f.path, e.line+1, e.col+1,
@@ -329,7 +331,7 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 	if !ok {
 		return 1
 	}
-	edges, err := callerEdgesKinds(ctx, st.DB(), sym.ID, sym.Path, d, *exact, kinds)
+	edges, err := impactEdgesKinds(ctx, st.DB(), sym.ID, sym.Path, d, *exact, kinds)
 	if err != nil {
 		return fail(errw, "impact: %v", err)
 	}
@@ -347,7 +349,7 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 		return 0
 	}
 	for _, e := range edges {
-		fmt.Fprintf(out, "d%d  %s:%d  %s -> %s  %s\n", e.Depth, e.Path, e.Line, e.name(true), e.To, e.tag())
+		fmt.Fprintf(out, "d%d  %s:%d  %s -> %s  %s%s\n", e.Depth, e.Path, e.Line, e.name(true), e.To, e.tag(), e.riskTag())
 	}
 	if len(edges) == 0 {
 		noEdgesNote(ctx, st, errw, "callers of "+sym.Qualified, *exact)
