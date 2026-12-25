@@ -195,6 +195,9 @@ func repoStatus(ctx context.Context, errw io.Writer, detail bool) (statusIndex, 
 	if relations > 0 {
 		ix.Counts["type_relations"] = relations // implements and extends; not part of "edges"
 	}
+	if uses := n(`SELECT count(*) FROM edges WHERE ` + useEdgeKinds + ` AND dst_symbol_id IS NOT NULL`); uses > 0 {
+		ix.Counts["usages"] = uses // references that are not calls; not part of "edges"
+	}
 
 	cfg, _, _, cerr := loadConfig(root)
 	fp := ""
@@ -302,6 +305,7 @@ func repoStatus(ctx context.Context, errw io.Writer, detail bool) (statusIndex, 
 			"edge_conf":      split(ctx, db, `SELECT confidence, count(*) FROM edges WHERE `+callEdgeKinds+` GROUP BY confidence`),
 			"edge_source":    split(ctx, db, `SELECT source, count(*) FROM edges WHERE `+callEdgeKinds+` GROUP BY source`),
 			"relation_kinds": split(ctx, db, `SELECT kind, count(*) FROM edges WHERE `+relationEdgeKinds+` GROUP BY kind`),
+			"usage_kinds":    split(ctx, db, `SELECT COALESCE(usage,'other'), count(*) FROM edges WHERE `+useEdgeKinds+` AND dst_symbol_id IS NOT NULL GROUP BY usage`),
 			"changed":        changed[:min(len(changed), 20)],
 		}
 		if cerr == nil {

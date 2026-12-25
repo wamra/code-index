@@ -165,6 +165,9 @@ func runIndex(st *store.Store, root string, force, doEmbed, noEmbed, doSummarize
 		if res.Relations > 0 {
 			fmt.Fprintf(out, ", %d type relation(s)", res.Relations)
 		}
+		if res.Uses > 0 {
+			fmt.Fprintf(out, ", %d usage(s)", res.Uses)
+		}
 		fmt.Fprintln(out)
 	}
 	for _, n := range res.Notes {

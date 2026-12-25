@@ -95,6 +95,9 @@ func cmdStats(args []string, out, errw io.Writer) int {
 		fmt.Fprintf(out, "type relations: %d\n", n)
 		fmt.Fprintf(out, "  by kind:   %s\n", breakdown(ctx, db, `SELECT kind, count(*) FROM edges WHERE `+relationEdgeKinds+` GROUP BY kind ORDER BY count(*) DESC, kind`))
 	}
+	if u := useCountsText(ctx, db); u != "" {
+		fmt.Fprintf(out, "usages:      %s\n", u)
+	}
 	fp := ""
 	if cfg, _, _, err := loadConfig(root); err == nil {
 		fp = summarize.Fingerprint(cfg.Summarize)
@@ -143,6 +146,9 @@ func statsBrief(ctx context.Context, st *store.Store, root string, out io.Writer
 		count(ctx, db, `SELECT count(*) FROM chunks`), count(ctx, db, `SELECT count(*) FROM chunks WHERE embedded_at IS NOT NULL AND embedded_at <> 'failed'`))
 	if n := count(ctx, db, `SELECT count(*) FROM edges WHERE `+relationEdgeKinds); n > 0 {
 		fmt.Fprintf(out, "relations:  %d type relation(s) (implements, extends)\n", n)
+	}
+	if u := useCountsText(ctx, db); u != "" {
+		fmt.Fprintf(out, "usages:     %s\n", u)
 	}
 	if failed := count(ctx, db, `SELECT count(*) FROM files WHERE status='failed'`); failed > 0 {
 		fmt.Fprintf(out, "failed:     %d file(s) failed to index\n", failed)

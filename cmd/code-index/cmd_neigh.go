@@ -24,7 +24,7 @@ import (
 const (
 	graphSchema   = "code-graph/1"
 	graphMaxDepth = 10
-	graphUsage    = "graph: usage: graph TARGET [--dir in|out|both] [--depth N] [--cap N] [--level symbol|file|package] [--kinds calls,implements,extends] [--tests] [--exact] [--budget CHARS] [--json]   (N >= 1; depth is at most 10; --kinds needs --level symbol and not --tests; --tests needs --level symbol and not --dir out; CHARS >= 200)"
+	graphUsage    = "graph: usage: graph TARGET [--dir in|out|both] [--depth N] [--cap N] [--level symbol|file|package] [--kinds calls,implements,extends,uses] [--tests] [--exact] [--budget CHARS] [--json]   (N >= 1; depth is at most 10; --kinds needs --level symbol and not --tests; --tests needs --level symbol and not --dir out; CHARS >= 200)"
 )
 
 // testFileGlobs name the files that hold tests, matched against the base name
@@ -380,7 +380,7 @@ func (g *symGraph) Neighbours(key, dir string) ([]gNbr, int, error) {
 			order = append(order, k)
 		}
 		a.addKind(e.Kind)
-		if e.Kind != "calls" {
+		if e.Kind != "calls" && e.Kind != "uses" {
 			if a.rel == nil {
 				r := e
 				a.rel = &r
@@ -589,7 +589,7 @@ func (r *graphRun) header(nNodes, nEdges int, drop string) string {
 		s = "graph tests of " + s[len("graph "):]
 	}
 	s += fmt.Sprintf(" dir=%s depth=%d level=%s", r.Dir, r.Depth, r.Level)
-	if r.Level == "symbol" && !r.Tests && len(r.Kinds) > 0 && !sameKinds(r.Kinds, graphKindOrder) {
+	if r.Level == "symbol" && !r.Tests && len(r.Kinds) > 0 && !sameKinds(r.Kinds, graphDefaultKinds) {
 		s += " kinds=" + strings.Join(r.Kinds, ",")
 	}
 	if r.Tests {
@@ -1034,7 +1034,7 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 	depth := fs.Int("depth", 2, "hops to walk (1 to 10)")
 	capN := fs.Int("cap", 25, "most neighbours kept per node and direction")
 	level := fs.String("level", "symbol", "symbol, file or package")
-	kindsFlag := fs.String("kinds", "", "edge kinds to follow, comma list of calls, implements, extends (default all three; symbol level only). implements,extends is the type hierarchy: supertypes with --dir out, subtypes with --dir in")
+	kindsFlag := fs.String("kinds", "", "edge kinds to follow, comma list of calls, implements, extends, uses (default calls, implements, extends; uses are the references that are not calls, see `usages`; symbol level only). implements,extends is the type hierarchy: supertypes with --dir out, subtypes with --dir in")
 	tests := fs.Bool("tests", false, "list the test symbols that reach TARGET (inbound only)")
 	exact := fs.Bool("exact", false, "follow only edges with provenance exact (edge provenance, extractors/README.md 1.7)")
 	budget := fs.Int("budget", 10000, "most characters of text output; the farthest nodes are left out first, and the header says how many")
@@ -1186,7 +1186,10 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 // they are listed and printed. calls are call sites; implements and extends are the
 // type relations (src is the implementing type or method, or the subtype, dst the
 // interface or supertype; supertypes are the "out" direction, subtypes "in").
-var graphKindOrder = []string{"calls", "implements", "extends"}
+var graphKindOrder = []string{"calls", "implements", "extends", "uses"}
+
+// graphDefaultKinds are the kinds a walk follows without --kinds.
+var graphDefaultKinds = []string{"calls", "implements", "extends"}
 
 func graphKindRank(k string) int {
 	for i, o := range graphKindOrder {
@@ -1201,7 +1204,7 @@ func graphKindRank(k string) int {
 // The empty string is every kind.
 func parseGraphKinds(s string) ([]string, bool) {
 	if strings.TrimSpace(s) == "" {
-		return append([]string(nil), graphKindOrder...), true
+		return append([]string(nil), graphDefaultKinds...), true
 	}
 	seen := map[string]bool{}
 	for _, p := range strings.Split(s, ",") {
@@ -1246,7 +1249,7 @@ func (e gEdge) hasCalls() bool {
 		return true
 	}
 	for _, k := range e.Kinds {
-		if k == "calls" {
+		if k == "calls" || k == "uses" {
 			return true
 		}
 	}
@@ -1291,5 +1294,5 @@ func noRelationsNote(ctx context.Context, st *store.Store, errw io.Writer, what 
 // (implements, extends) are counted apart, so the call-graph numbers keep their meaning.
 const (
 	relationEdgeKinds = `kind IN ('implements','extends')`
-	callEdgeKinds     = `kind NOT IN ('implements','extends')`
+	callEdgeKinds     = `kind NOT IN ('implements','extends','uses')`
 )
