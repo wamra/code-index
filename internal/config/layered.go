@@ -42,7 +42,7 @@ type layer struct {
 // "languages" per language key, "extractors" per extractor name (an entry
 // replaces a built-in or earlier entry of the same name as a whole), "embed",
 // and "summarize" replaced as whole sections when the layer has them; "search"
-// and "index" key by key (a layer that sets only index.max_file_size keeps the
+// and "index" and "warmup" key by key (a layer that sets only index.max_file_size keeps the
 // other index keys; index.ignore lists are appended, see mergeIgnore); "paths" key by key (a layer that sets only paths.peers keeps the db of
 // the layer below, and one that sets only paths.db keeps its peers).
 //
@@ -98,7 +98,7 @@ const (
 // Sources["discovery"] holds a sentence for the state and Sources["discovery_state"]
 // the state (both only when d is not nil).
 func LoadLayeredDiscover(central, root string, getenv func(string) string, d *Discovery) (Config, Sources, []string, error) {
-	src := Sources{"paths": "default", "embed": "default", "summarize": "default", "search": "default", "index": "default"}
+	src := Sources{"paths": "default", "embed": "default", "summarize": "default", "search": "default", "index": "default", "warmup": "default"}
 	g, gsec, gentries, gfound, err := readFile(central)
 	if err != nil {
 		return Config{}, nil, nil, err
@@ -305,6 +305,9 @@ func (l layer) mergeInto(c *Config, src Sources) {
 	}
 	if l.sections["index"] {
 		c.Index, src["index"] = mergeIndex(c.Index, l.cfg.Index, l.trusted), l.source
+	}
+	if l.sections["warmup"] {
+		c.Warmup, src["warmup"] = c.Warmup.merge(l.cfg.Warmup), l.source
 	}
 	for n, lang := range l.cfg.Languages {
 		if !l.trusted {
@@ -519,6 +522,10 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 		}
 		out.sections["preset"], out.cfg.Preset = false, ""
 	}
+	if l.sections["warmup"] {
+		drop("warmup", "a repo file cannot make automatic runs load models unless trusted")
+		out.sections["warmup"], out.cfg.Warmup = false, Warmup{}
+	}
 	if l.sections["embed"] {
 		drop("embed", dest)
 		out.sections["embed"], out.cfg.Embed = false, Embed{}
@@ -651,6 +658,9 @@ func (c Config) validateRepos() error {
 			return fmt.Errorf("repos.%q.preset must be one of %s, got %q", key, strings.Join(PresetNames, ", "), e.Preset)
 		}
 		if err := e.Search.validate(fmt.Sprintf("repos.%q.", key)); err != nil {
+			return err
+		}
+		if err := e.Warmup.validate(fmt.Sprintf("repos.%q.", key)); err != nil {
 			return err
 		}
 		if err := e.Index.validate(fmt.Sprintf("repos.%q.", key)); err != nil {

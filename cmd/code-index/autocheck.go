@@ -94,6 +94,22 @@ func modTimeLimitOption(paths ...string) string {
 	return ""
 }
 
+// modWarmupOption is the plugin option "model_warmup" saved in the same settings
+// files, or "" when none sets one.
+func modWarmupOption(paths ...string) string {
+	v, _ := modPluginOption[string]("model_warmup", paths...)
+	return v
+}
+
+// modWarmupTimeoutOption is the plugin option "model_warmup_timeout_seconds" saved
+// in the same settings files, as text, or "" when none sets a number.
+func modWarmupTimeoutOption(paths ...string) string {
+	if f, ok := modPluginOption[float64]("model_warmup_timeout_seconds", paths...); ok {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	return ""
+}
+
 // modPluginOption is the value of one plugin option in the settings files at
 // paths (a later file wins) that has type T, and whether any does; an option of
 // another type is skipped. A string option must not be empty.
@@ -122,7 +138,8 @@ func modPluginOption[T any](name string, paths ...string) (found T, ok bool) {
 
 // envWithPluginOptions is os.Getenv plus the plugin option that has no
 // variable in a terminal: CLAUDE_PLUGIN_OPTION_PRESET and
-// CLAUDE_PLUGIN_OPTION_AUTO_TIME_LIMIT_MINUTES fall back to the saved options. The variable Claude Code sets for hook processes wins when it exists.
+// CLAUDE_PLUGIN_OPTION_AUTO_TIME_LIMIT_MINUTES, CLAUDE_PLUGIN_OPTION_MODEL_WARMUP and
+// CLAUDE_PLUGIN_OPTION_MODEL_WARMUP_TIMEOUT_SECONDS fall back to the saved options. The variable Claude Code sets for hook processes wins when it exists.
 func envWithPluginOptions(key string) string {
 	v := os.Getenv(key)
 	if v == "" && key == config.PluginPresetEnv {
@@ -130,6 +147,12 @@ func envWithPluginOptions(key string) string {
 	}
 	if v == "" && key == config.PluginTimeLimitEnv {
 		return modTimeLimitOption(pluginSettingsFiles(filepath.Join(claudeDir(), "settings.json"))...)
+	}
+	if v == "" && key == config.PluginWarmupEnv {
+		return modWarmupOption(pluginSettingsFiles(filepath.Join(claudeDir(), "settings.json"))...)
+	}
+	if v == "" && key == config.PluginWarmupTimeoutEnv {
+		return modWarmupTimeoutOption(pluginSettingsFiles(filepath.Join(claudeDir(), "settings.json"))...)
 	}
 	return v
 }

@@ -58,6 +58,39 @@ type Opts struct {
 	// Summaries also embeds the summaries that are done and have no vector for
 	// the current embedder (config embed.summaries), after the chunks.
 	Summaries bool
+	// Warmup, when it has a Mode, makes the drain check its model first (see Warmup).
+	Warmup Warmup
+}
+
+// Warmup says how a drain prepares its model: provider.Gate with Mode and
+// Timeout, wording its errors with Model and Where (the server address). The
+// zero value (no Mode) makes no request before the drain.
+type Warmup struct {
+	Mode         string
+	Timeout      time.Duration
+	Model, Where string
+}
+
+// NeedsModel reports whether a drain of c would send anything: chunks wait for a
+// vector, or with summaries on a finished summary has none for c, or the stored
+// vectors were made by another embedder and go back to pending. An empty queue
+// needs no model, so a caller loads nothing for it.
+func NeedsModel(ctx context.Context, st *store.Store, c provider.Embedder, summaries bool) (bool, error) {
+	n, err := Pending(ctx, st)
+	if err != nil || n > 0 {
+		return n > 0, err
+	}
+	fp := c.Fingerprint()
+	if stored, err := st.Meta(ctx, "embed_fingerprint"); err != nil {
+		return false, err
+	} else if stored != "" && stored != fp {
+		return true, nil
+	}
+	if !summaries {
+		return false, nil
+	}
+	sp, err := PendingSummaries(ctx, st, fp)
+	return sp > 0, err
 }
 
 // Result is what DrainAll embedded.
@@ -104,6 +137,15 @@ func DrainAll(ctx context.Context, st *store.Store, c provider.Embedder, o Opts)
 	// at the first request instead
 	if err := provider.Verify(ctx, c); errors.Is(err, provider.ErrRemoteModel) {
 		return res, err
+	}
+	if w := o.Warmup; w.Mode != "" {
+		if need, err := NeedsModel(ctx, st, c, o.Summaries); err != nil {
+			return res, err
+		} else if need {
+			if err := provider.Gate(ctx, c, w.Mode, w.Timeout, w.Model, w.Where); err != nil {
+				return res, err
+			}
+		}
 	}
 	if c.Dims() == 0 { // unknown size: detect it with one probe request
 		if _, err := c.Embed(ctx, []string{"dimension probe"}, ""); err != nil {

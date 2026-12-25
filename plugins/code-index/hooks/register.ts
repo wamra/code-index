@@ -444,6 +444,7 @@ const REINDEX_TIMEOUT_MS = 300_000
 // in the environment of its hook processes. The binary ranks it below CODE_INDEX_PRESET and the preset key of config.json.
 // "auto" is the binary's own default, so it is not passed. Every run also carries CODE_INDEX_CALLER=agent.
 const PRESETS = ['lite', 'standard', 'full', 'custom']
+const WARMUP_MODES = ['auto', 'on', 'off']
 let binaryEnv: Record<string, string> | undefined
 
 const LAUNCH = 'if [ -f "$0" ]; then exec sh "$0" "$@"; fi; exit 127'
@@ -666,10 +667,15 @@ export const register: Register = (on, options) => {
   // CODE_INDEX_CALLER=agent tells the binary's savings statistics that an agent made the call.
   const limitOpt = (options as { auto_time_limit_minutes?: unknown } | undefined)?.auto_time_limit_minutes
   const limitMin = typeof limitOpt === 'number' ? limitOpt : typeof limitOpt === 'string' && limitOpt.trim() !== '' ? Number(limitOpt) : NaN
+  const warmOpt = String((options as { model_warmup?: string } | undefined)?.model_warmup ?? '').trim().toLowerCase()
+  const warmTimeoutOpt = (options as { model_warmup_timeout_seconds?: unknown } | undefined)?.model_warmup_timeout_seconds
+  const warmTimeout = typeof warmTimeoutOpt === 'number' ? warmTimeoutOpt : typeof warmTimeoutOpt === 'string' && warmTimeoutOpt.trim() !== '' ? Number(warmTimeoutOpt) : NaN
   binaryEnv = {
     CODE_INDEX_CALLER: 'agent',
     ...(PRESETS.includes(presetOpt) ? { CLAUDE_PLUGIN_OPTION_PRESET: presetOpt } : {}),
     ...(Number.isFinite(limitMin) && limitMin >= 1 ? { CLAUDE_PLUGIN_OPTION_AUTO_TIME_LIMIT_MINUTES: String(limitMin) } : {}),
+    ...(WARMUP_MODES.includes(warmOpt) ? { CLAUDE_PLUGIN_OPTION_MODEL_WARMUP: warmOpt } : {}),
+    ...(Number.isFinite(warmTimeout) && warmTimeout >= 10 && warmTimeout <= 900 ? { CLAUDE_PLUGIN_OPTION_MODEL_WARMUP_TIMEOUT_SECONDS: String(warmTimeout) } : {}),
   }
   let auto: ReturnType<typeof autoRunner> | undefined
   // Asked once per session, by the first system prompt composed or the first nudge candidate, and answered from the cache afterwards.

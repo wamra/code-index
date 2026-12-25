@@ -194,6 +194,16 @@ func runSummarize(ctx context.Context, st *store.Store, root string, cfg config.
 	if err != nil {
 		return fail(errw, "summarize: %v", err), false, ""
 	}
+	// The model is checked, and loaded when it is cold, before the budget starts (it
+	// starts inside summarize.Run): the load is not charged to it. This is after the
+	// early exits above, so a run with nothing to do loads nothing. A model the
+	// server lacks, a server that does not answer and a load that does not finish
+	// stop the run before any item is touched: nothing is marked failed and no
+	// attempt is used.
+	if gerr := gateSummarizer(ctx, cfg, s); gerr != nil {
+		code, note := summarizeStopped(gerr, cfg, errw)
+		return code, false, note
+	}
 	if provider.Hosted(sc.Provider, sc.BaseURL) {
 		fmt.Fprintf(errw, "summarize: sending source code to %s\n", summarizerLine(sc))
 	}

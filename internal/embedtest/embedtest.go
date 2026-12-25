@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -48,6 +49,20 @@ type Server struct {
 	Down atomic.Bool
 	// Delay makes every /api/embed answer wait this long (nanoseconds) first.
 	Delay atomic.Int64
+	// Ps counts /api/ps requests (what is loaded).
+	Ps atomic.Int64
+
+	mu     sync.Mutex
+	loaded []string
+	set    bool
+}
+
+// SetLoaded sets the models /api/ps reports as loaded (none when called without
+// names). Until it is called every model that /api/tags lists counts as loaded.
+func (s *Server) SetLoaded(models ...string) {
+	s.mu.Lock()
+	s.loaded, s.set = append([]string(nil), models...), true
+	s.mu.Unlock()
 }
 
 // New starts a fake Ollama producing vectors of the given size; models lists
@@ -85,6 +100,20 @@ func New(dims int, models ...string) *Server {
 	mux.HandleFunc("/api/tags", func(w http.ResponseWriter, r *http.Request) {
 		var ms []map[string]string
 		for _, m := range models {
+			ms = append(ms, map[string]string{"name": m, "model": m})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"models": ms})
+	})
+	mux.HandleFunc("/api/ps", func(w http.ResponseWriter, r *http.Request) {
+		s.Ps.Add(1)
+		s.mu.Lock()
+		names := models
+		if s.set {
+			names = s.loaded
+		}
+		s.mu.Unlock()
+		var ms []map[string]string
+		for _, m := range names {
 			ms = append(ms, map[string]string{"name": m, "model": m})
 		}
 		json.NewEncoder(w).Encode(map[string]any{"models": ms})

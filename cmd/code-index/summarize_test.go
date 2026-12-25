@@ -309,7 +309,13 @@ func TestSummarizeProviderDownStopsAndKeepsItemsPending(t *testing.T) {
 func TestHostedProviderIsNamedBeforeTheFirstCall(t *testing.T) {
 	var calls atomic.Int64
 	var firstAt atomic.Int64
+	var lists atomic.Int64 // the free reachability check before a run (GET /v1/models), which is not a call
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+			lists.Add(1)
+			w.Write([]byte(`{"data":[]}`))
+			return
+		}
 		firstAt.CompareAndSwap(0, calls.Add(1))
 		if r.Header.Get("X-Api-Key") != "k" {
 			http.Error(w, "no key", http.StatusUnauthorized)
@@ -326,8 +332,8 @@ func TestHostedProviderIsNamedBeforeTheFirstCall(t *testing.T) {
 		t.Fatalf("dry run:\n%s\ncalls %d", dry, calls.Load())
 	}
 	code, out, errw := cli(t, "summarize", "--limit", "1", "--quiet")
-	if code != 0 || calls.Load() != 1 {
-		t.Fatalf("run: %d\n%s\n%s\ncalls %d", code, out, errw, calls.Load())
+	if code != 0 || calls.Load() != 1 || lists.Load() != 1 {
+		t.Fatalf("run: %d\n%s\n%s\ncalls %d, listings %d (want 1 and 1)", code, out, errw, calls.Load(), lists.Load())
 	}
 	if !strings.Contains(errw, "summarize: sending source code to anthropic test-model at "+fake.URL+" (hosted)") {
 		t.Errorf("no hosted notice on stderr:\n%s", errw)

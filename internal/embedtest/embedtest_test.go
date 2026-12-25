@@ -141,3 +141,36 @@ func TestServerDelayIsCutShortByTheCaller(t *testing.T) {
 		t.Errorf("texts = %d after an abandoned request", srv.Texts.Load())
 	}
 }
+
+func TestServerReportsWhatIsLoaded(t *testing.T) {
+	srv := New(8, "m1", "m2")
+	defer srv.Close()
+	names := func() []string {
+		resp, err := http.Get(srv.URL + "/api/ps")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Models []struct{ Name string } `json:"models"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		var n []string
+		for _, m := range out.Models {
+			n = append(n, m.Name)
+		}
+		return n
+	}
+	if got := names(); len(got) != 2 {
+		t.Fatalf("by default every listed model is loaded: %v", got)
+	}
+	srv.SetLoaded("m2")
+	if got := names(); len(got) != 1 || got[0] != "m2" {
+		t.Fatalf("SetLoaded: %v", got)
+	}
+	if srv.Ps.Load() != 2 {
+		t.Errorf("ps requests %d, want 2", srv.Ps.Load())
+	}
+}

@@ -25,7 +25,9 @@ const embedProbeRetry = 10 * time.Minute
 //
 // A configured embedder (embed.enabled, provider or model set) behaves as it
 // always did: with index.auto_embed on, the whole `index --embed` path runs and
-// reports to errw. The built-in default embedder is quiet: no server or no
+// reports to errw. Its model is checked first
+// (gateEmbedStage): a model the server lacks, or a server that does not answer,
+// is one clause of the summary and nothing is sent. The built-in default embedder is quiet: no server or no
 // model means nothing happens (the probe result is kept in the auto state so
 // edit-triggered runs do not ask again for embedProbeRetry), and it never
 // replaces vectors another embedder made. who names the command in the rare
@@ -36,6 +38,14 @@ func autoEmbed(ctx context.Context, st *store.Store, cfg config.Config, event st
 		return "", false
 	}
 	if !cfg.EmbedImplicit() {
+		// the model is checked first (once per process, and only when chunks wait), so
+		// a model the server lacks or cannot load is one clause of the run summary and
+		// no request is sent
+		if err := gateEmbedStage(ctx, st, cfg); err != nil {
+			if clause, ok := embedStopClause(ctx, st, cfg, err); ok {
+				return clause, false
+			}
+		}
 		runEmbed(ctx, st, cfg, io.Discard, errw)
 		return "", false
 	}

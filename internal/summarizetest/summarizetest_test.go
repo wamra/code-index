@@ -99,3 +99,42 @@ func TestReplyHookDownAndBadRequests(t *testing.T) {
 		t.Errorf("tags = %+v (%v)", tg, err)
 	}
 }
+
+func TestWarmUpRequestsAreCountedApartAndLoadTheModel(t *testing.T) {
+	srv := New("m")
+	defer srv.Close()
+	ps := func() []string {
+		resp, err := http.Get(srv.URL + "/api/ps")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Models []struct{ Name string } `json:"models"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, m := range out.Models {
+			names = append(names, m.Name)
+		}
+		return names
+	}
+	if got := ps(); len(got) != 1 || got[0] != "m" {
+		t.Fatalf("by default every listed model is loaded: %v", got)
+	}
+	srv.SetLoaded()
+	if got := ps(); len(got) != 0 {
+		t.Fatalf("SetLoaded(): %v", got)
+	}
+	if status, _ := chat(t, srv, `{"model":"m","messages":[]}`); status != 200 {
+		t.Fatalf("warm-up status %d", status)
+	}
+	if srv.Warms.Load() != 1 || srv.Calls.Load() != 0 || len(srv.Users()) != 0 {
+		t.Errorf("warms %d, calls %d, users %v: a warm-up is no call", srv.Warms.Load(), srv.Calls.Load(), srv.Users())
+	}
+	if got := ps(); len(got) != 1 || got[0] != "m" || srv.Ps.Load() != 3 {
+		t.Errorf("after the warm-up: %v, ps requests %d", got, srv.Ps.Load())
+	}
+}

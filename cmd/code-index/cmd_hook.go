@@ -352,6 +352,10 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status, probe bool
 	if res.Failed > 0 || len(res.LangErrors) > 0 {
 		outcome = "partial"
 	}
+	// The model of the first stage that has something to send is checked, and loaded
+	// when it is cold, before the clock below starts, so a load is not charged to
+	// the limit. The stages then find the outcome and do not ask the server again.
+	prepareModelStages(sigCtx, store1, cfg)
 	// The model stages get their own limit (index.auto_model_s), started now: the
 	// re-read above finished inside index.auto_deadline_s and does not use it up.
 	mctx, mcancel := context.WithTimeout(sigCtx, time.Duration(cfg.Index.AutoModelS)*time.Second)
