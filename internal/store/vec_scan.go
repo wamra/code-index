@@ -44,6 +44,9 @@ type VecRow struct {
 // values are compared as stored, that is already fitted by MetaText.
 type VecFilter struct {
 	Kind, Lang string
+	// IDs, when not nil, keeps only the rows with these ids (a scoped search compares
+	// just the vectors of its scope).
+	IDs map[int64]struct{}
 	// Meta asks for the metadata columns even when no filter needs them.
 	Meta bool
 }
@@ -150,6 +153,11 @@ func NearestScanned(ctx context.Context, db *sql.DB, table string, v []float32, 
 	err = ScanVectors(ctx, tx, table, f, func(r *VecRow) error {
 		if len(r.Embedding) != 4*len(v) {
 			return nil
+		}
+		if f.IDs != nil {
+			if _, ok := f.IDs[r.ID]; !ok {
+				return nil
+			}
 		}
 		scanned++
 		n := Neighbor{r.ID, l2(r.Embedding, v)}

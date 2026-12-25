@@ -58,6 +58,12 @@ type Opts struct {
 	// Explain, when non-nil, records how the search ran (see explain.go). It does
 	// not change the ranking or the hits, except that each hit carries its Key.
 	Explain *Explain
+	// Scope, when not nil, keeps only hits that belong to these symbol ids (see scope.go).
+	Scope []int64
+	// Centrality adds the call-graph fan-in leg to the rank fusion (see withCentrality).
+	Centrality bool
+	// scope is Scope prepared by Run.
+	scope *scopeState
 }
 
 // Timing is what a Run measured about itself.
@@ -112,9 +118,10 @@ const (
 	legBody
 	legVector
 	legSummaryVector
+	legCentrality
 )
 
-var legNames = []string{"name", "fts", "body", "vector", "summary_vector"}
+var legNames = []string{"name", "fts", "body", "vector", "summary_vector", "centrality"}
 
 // legList names the legs in a bit set.
 func legList(m uint8) []string {
@@ -178,6 +185,9 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 	var err error
 	if o.goPath, err = pathMatcher(o.Path); err != nil {
 		return nil, "", err
+	}
+	if o.Scope != nil {
+		o.scope = newScope(o.Scope)
 	}
 	k := o.K
 	if k <= 0 {
@@ -330,6 +340,17 @@ func Run(ctx context.Context, st *store.Store, q string, o Opts) ([]Hit, string,
 	}
 	if err != nil {
 		return nil, route, err
+	}
+	if o.Centrality {
+		cs := o.Explain.begin()
+		fused, leg, cerr := withCentrality(ctx, db, ranked, o)
+		if cerr != nil {
+			return nil, route, cerr
+		}
+		if leg != nil {
+			o.Explain.leg(legCentralityID, cs, leg, "edges", "weighted fan-in of calls")
+			ranked, route = fused, route+"+centrality"
+		}
 	}
 	o.Explain.setRanked(ranked, o.Tuning.RRFK)
 	hits, err := hydrate(ctx, db, ranked, q, o, k)
@@ -491,6 +512,7 @@ func nameLeg(ctx context.Context, db *sql.DB, q string, n int, o Opts) ([]cand, 
 	}
 	args := []any{strings.ToLower(q), strings.ToLower(q), strings.Join(terms, " AND ")}
 	where := filters(o, "s.kind", &args)
+	where += o.scopeAnd("s.id", &args)
 	args = append(args, widen(o.Tuning, n, o))
 	rows, err := db.QueryContext(ctx, `SELECT s.id, -bm25(name_fts, 10.0, 5.0, 1.0), f.path
 FROM name_fts JOIN symbols s ON s.id = name_fts.rowid JOIN files f ON f.id = s.file_id
@@ -562,6 +584,7 @@ func chunkFTSLeg(ctx context.Context, db *sql.DB, q string, n int, o Opts) ([]ca
 	}
 	args := []any{strings.Join(toks, " OR ")}
 	where := filters(o, "COALESCE(s.kind, c.target_kind)", &args)
+	where += o.scopeAnd(chunkSym, &args)
 	args = append(args, widen(o.Tuning, n, o))
 	rows, err := db.QueryContext(ctx, `SELECT c.id, -bm25(chunk_fts), f.path
 FROM chunk_fts JOIN chunks c ON c.id = chunk_fts.rowid JOIN files f ON f.id = c.file_id
@@ -605,6 +628,7 @@ ORDER BY bm25(chunk_fts), c.id LIMIT ?`, args...)
 func summaryFTSLeg(ctx context.Context, db *sql.DB, match string, n int, o Opts) ([]cand, error) {
 	args := []any{match}
 	where := filters(o, "COALESCE(s.kind, c.target_kind)", &args)
+	where += o.scopeAnd(chunkSym, &args)
 	args = append(args, widen(o.Tuning, n, o))
 	rows, err := db.QueryContext(ctx, `SELECT c.id, -bm25(summary_fts), f.path
 FROM summary_fts JOIN summaries m ON m.id = summary_fts.rowid AND m.status = 'ok'
@@ -712,6 +736,13 @@ func chunkVecLeg(ctx context.Context, db *sql.DB, v []float32, n int, o Opts) ([
 	if o.Lang != "" {
 		f.Lang = store.MetaText(o.Lang)
 	}
+	if o.scope != nil {
+		ids, err := o.scopeChunks(ctx, db)
+		if err != nil {
+			return nil, fmt.Errorf("vector search: %w", err)
+		}
+		f.IDs = ids
+	}
 	near, scanned, err := store.NearestScanned(ctx, db, store.ChunkVecTable, v, knn, f)
 	o.Explain.scanned(store.ChunkVecTable, scanned)
 	if err != nil {
@@ -748,7 +779,15 @@ func summaryVecLeg(ctx context.Context, db *sql.DB, v []float32, fp string, n in
 	if o.goPath != nil {
 		knn = max(knn, widen(o.Tuning, n, o))
 	}
-	near, scanned, err := store.NearestScanned(ctx, db, store.SummaryVecTable, v, knn, store.VecFilter{})
+	sf := store.VecFilter{}
+	if o.scope != nil {
+		ids, err := o.scopeSummaries(ctx, db)
+		if err != nil {
+			return nil
+		}
+		sf.IDs = ids
+	}
+	near, scanned, err := store.NearestScanned(ctx, db, store.SummaryVecTable, v, knn, sf)
 	o.Explain.scanned(store.SummaryVecTable, scanned)
 	if err != nil || len(near) == 0 {
 		return nil
@@ -762,6 +801,7 @@ func summaryVecLeg(ctx context.Context, db *sql.DB, v []float32, fp string, n in
 	}
 	args = append(args, fp)
 	where := filters(o, "COALESCE(s.kind, c.target_kind)", &args)
+	where += o.scopeAnd(chunkSym, &args)
 	args = append(args, widen(o.Tuning, n, o))
 	rows, err := db.QueryContext(ctx, `WITH knn(rowid, distance) AS (VALUES `+strings.Join(vals, ", ")+`)
 SELECT c.id, knn.distance, f.path
@@ -814,6 +854,9 @@ func hydrate(ctx context.Context, db *sql.DB, ranked []cand, q string, o Opts, k
 	for _, c := range ranked {
 		if len(hits) >= k {
 			break
+		}
+		if !o.inScope(c) {
+			continue
 		}
 		var h Hit
 		var mtime, size int64

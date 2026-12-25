@@ -158,7 +158,7 @@ func (x *Explain) routed(start time.Time) {
 
 // leg records the candidates of a leg that ran.
 func (x *Explain) leg(id string, start time.Time, cands []cand, scanned, note string) {
-	if x == nil || (len(cands) == 0 && (id == "body" || id == "summary_vector")) {
+	if x == nil || (len(cands) == 0 && (id == "body" || id == "summary_vector" || id == "centrality")) {
 		return // a leg that is often switched off or empty is listed only when it found something
 	}
 	x.legs = append(x.legs, &legRun{id: id, ms: ms(time.Since(start)), cands: cands, scanned: scanned, note: note})
@@ -252,6 +252,8 @@ func legMeta(id string, fused bool) (metric string, higher bool) {
 	switch id {
 	case "vector", "summary_vector":
 		return "l2", false
+	case "centrality":
+		return "fan_in", true
 	}
 	if fused {
 		return "rrf", true
@@ -271,6 +273,8 @@ func legLabel(id string) string {
 		return "Vector scan"
 	case "summary_vector":
 		return "Summary vectors"
+	case "centrality":
+		return "Call-graph fan-in"
 	}
 	return id
 }
@@ -280,6 +284,8 @@ func rawOf(id string, score float64, fused bool) float64 {
 	switch id {
 	case "vector", "summary_vector":
 		return 1 - score
+	case "centrality":
+		return score
 	}
 	if fused {
 		return score

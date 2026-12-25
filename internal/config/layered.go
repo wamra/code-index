@@ -341,6 +341,9 @@ func mergeSearch(base, layer SearchConfig, trusted bool) SearchConfig {
 	if trusted && layer.IncludePeers != nil {
 		base.IncludePeers = layer.IncludePeers
 	}
+	if layer.RankCentrality != nil {
+		base.RankCentrality = layer.RankCentrality
+	}
 	return base
 }
 

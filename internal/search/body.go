@@ -59,6 +59,7 @@ func bodyLeg(ctx context.Context, db *sql.DB, q string, n int, o Opts) ([]cand, 
 	}
 	args := []any{strings.Join(quoted, " OR ")}
 	where := filters(Opts{Lang: o.Lang, Path: o.Path, goPath: o.goPath}, "''", &args)
+	where += o.scopeBody(&args)
 	args = append(args, widen(o.Tuning, n, o)*bodyFetchFactor)
 	rows, err := db.QueryContext(ctx, `SELECT b.id, -bm25(body_fts), body_fts.text, f.path
 FROM body_fts JOIN body_chunks b ON b.id = body_fts.rowid JOIN files f ON f.id = b.file_id

@@ -121,10 +121,15 @@ type SearchConfig struct {
 	// IncludePeers makes `search` also search paths.peers without --peers (default false).
 	// An untrusted repo file cannot turn it on.
 	IncludePeers *bool `json:"include_peers,omitempty"`
+	// RankCentrality adds a call-graph fan-in leg to the rank fusion (default false; `search --rank-centrality` turns it on for one call).
+	RankCentrality *bool `json:"rank_centrality,omitempty"`
 }
 
 // IncludePeersOn reports whether search.include_peers is on (default false).
 func (s SearchConfig) IncludePeersOn() bool { return s.IncludePeers != nil && *s.IncludePeers }
+
+// RankCentralityOn reports whether search.rank_centrality is on (default false).
+func (s SearchConfig) RankCentralityOn() bool { return s.RankCentrality != nil && *s.RankCentrality }
 
 // Resolved returns s with the defaults filled in.
 func (s SearchConfig) Resolved() SearchConfig {

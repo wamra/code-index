@@ -66,6 +66,7 @@ func TestEverySettableKeyExistsAndReadsBack(t *testing.T) {
 		"search.default_k":       {"7", 7},
 		"search.rrf_k":           {"42", 42},
 		"search.include_peers":   {"true", true},
+		"search.rank_centrality": {"true", true},
 		"index.auto":             {"session", "session"},
 		"index.auto_debounce_ms": {"500", 500},
 		"index.auto_embed":       {"true", true},

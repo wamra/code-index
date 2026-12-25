@@ -47,6 +47,7 @@ var Settable = []Setting{
 	{Key: "search.default_k", Type: TypeInt, Help: "hits a search returns when --k is not given", get: func(c Config) any { return c.Search.DefaultK }},
 	{Key: "search.rrf_k", Type: TypeInt, Help: "reciprocal-rank-fusion constant", get: func(c Config) any { return c.Search.RRFK }},
 	{Key: "search.include_peers", Type: TypeBool, Help: "also search paths.peers without --peers", get: func(c Config) any { return c.Search.IncludePeersOn() }},
+	{Key: "search.rank_centrality", Type: TypeBool, Help: "add a call-graph fan-in leg to the search ranking", get: func(c Config) any { return c.Search.RankCentralityOn() }},
 	{Key: "index.auto", Type: TypeEnum, Enum: []string{AutoOff, AutoSession, AutoEdit}, Help: "automatic index runs: off, at session start, or also after edits", get: func(c Config) any { return c.Index.Auto }},
 	{Key: "index.auto_debounce_ms", Type: TypeInt, Help: "minimum gap between automatic runs of one repo (ms)", get: func(c Config) any { return c.Index.AutoDebounceMS }},
 	{Key: "index.auto_embed", Type: TypeBool, Help: "automatic runs also embed", get: func(c Config) any { return c.Index.AutoEmbed != nil && *c.Index.AutoEmbed }},
