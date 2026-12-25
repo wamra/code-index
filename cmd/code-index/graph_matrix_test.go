@@ -201,7 +201,7 @@ func TestGraphQueryMatrix(t *testing.T) {
 			t.Errorf("edges = %v, want %v", got, want.edges)
 		}
 		// the text form lists the same number of edges, each tagged with its provenance
-		text := mustOK(t, args...)
+		text := noRisk(mustOK(t, args...))
 		tagged := strings.Count(text, " [exact]\n") + strings.Count(text, " [inferred]\n") + strings.Count(text, " [unknown]\n")
 		if tagged != len(want.edges) {
 			t.Errorf("text lists %d tagged edge(s), want %d:\n%s", tagged, len(want.edges), text)

@@ -65,13 +65,13 @@ func TestGraphCommandsTagAndFilterByProvenance(t *testing.T) {
 	}
 
 	// impact: the exact filter stops the walk at the first non-exact edge
-	got := mustOK(t, "impact", "Gamma")
+	got := noRisk(mustOK(t, "impact", "Gamma"))
 	for _, w := range []string{"d1  cycle.ps1:5  Beta -> Gamma  [lsp candidate references] [inferred]\n", "d3  cycle.ps1:8  Gamma -> Alpha  [lsp candidate references] [unknown]\n"} {
 		if !strings.Contains(got, w) {
 			t.Errorf("impact lacks %q:\n%s", w, got)
 		}
 	}
-	if got := mustOK(t, "impact", "Gamma", "--exact"); got != "d1  cycle.ps1:11  Delta -> Gamma  [lsp candidate references] [exact]\n" {
+	if got := noRisk(mustOK(t, "impact", "Gamma", "--exact")); got != "d1  cycle.ps1:11  Delta -> Gamma  [lsp candidate references] [exact]\n" {
 		t.Errorf("impact --exact:\n%s", got)
 	}
 
@@ -120,7 +120,7 @@ func TestGraphCommandsTagAndFilterByProvenance(t *testing.T) {
 			Provenance string `json:"provenance"`
 		} `json:"edges"`
 	}
-	if err := json.Unmarshal([]byte(mustOK(t, "impact", "Gamma", "--json", "--depth", "1")), &ij); err != nil || len(ij.Edges) != 2 || ij.Edges[0].Provenance != "inferred" {
+	if err := json.Unmarshal([]byte(mustOK(t, "impact", "Gamma", "--json", "--depth", "1")), &ij); err != nil || len(ij.Edges) != 2 || ij.Edges[0].Provenance != "exact" || ij.Edges[1].Provenance != "inferred" {
 		t.Errorf("impact json: %v %+v", err, ij)
 	}
 

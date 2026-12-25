@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -113,3 +114,8 @@ func TestImpactRiskOrderKeepsTheSameSet(t *testing.T) {
 		t.Errorf("callers json grew a risk key")
 	}
 }
+
+// noRisk drops the risk tag impact appends to each line, so a test of the edge text itself reads as before.
+func noRisk(s string) string { return riskTagRe.ReplaceAllString(s, "") }
+
+var riskTagRe = regexp.MustCompile(`  \[risk: [^\]]*\]`)
