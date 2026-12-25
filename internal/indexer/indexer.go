@@ -58,8 +58,11 @@ type Result struct {
 	Indexed   int
 	Unchanged int
 	Failed    int
-	Deleted   int
-	TooLarge  int
+	// Changed counts the files that were edited while the run read them: they
+	// keep what the index had and the next run reads them again.
+	Changed  int
+	Deleted  int
+	TooLarge int
 	// BodyFilled counts the files whose body text was stored without indexing the
 	// file again (an index made before body search, or body search turned on).
 	BodyFilled int
@@ -344,6 +347,9 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 			_ = st.SetMeta(ctx, edgesMetaKey(lang), "")
 		}
 		closeSessions(live)
+	}
+	if res.Changed > 0 {
+		res.Notes = append(res.Notes, fmt.Sprintf("%d file(s) changed while they were indexed; the next run reads them again", res.Changed))
 	}
 	if err := ctx.Err(); err != nil {
 		res.Elapsed = time.Since(start)

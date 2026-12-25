@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"strings"
 
@@ -170,6 +171,15 @@ func indexItems(ctx context.Context, st *store.Store, o Options, lang string, sy
 			return nil
 		}
 		done[file] = true
+		// The extractor read the file itself, after the run hashed it. An edit in
+		// between makes its answer describe a text the run did not hash, and storing
+		// that under the hash would keep it for as long as the hashed text is on
+		// disk. The file keeps what the index had; the next run reads it again.
+		if !sameAsHashed(w) {
+			res.Changed++
+			o.logf("  %s: changed while it was indexed, left for the next run", w.c.rel)
+			return nil
+		}
 		for _, r := range recs {
 			if r.T == extract.TypeError {
 				fail(w, errors.New(r.Message))
@@ -195,6 +205,19 @@ func indexItems(ctx context.Context, st *store.Store, o Options, lang string, sy
 			fail(w, cause)
 		}
 	}
+}
+
+// sameAsHashed reports whether the file on disk still is what the run found
+// and hashed: the size and time of the walk, and the same bytes. The time
+// catches an edit that was undone again, the bytes one that a coarse file time
+// hides.
+func sameAsHashed(w *workItem) bool {
+	info, err := os.Stat(w.c.abs)
+	if err != nil || info.Size() != w.c.size || info.ModTime().UnixNano() != w.c.mtime {
+		return false
+	}
+	data, err := os.ReadFile(w.c.abs)
+	return err == nil && sha256Hex(data) == w.sha
 }
 
 // indexText stores the files no language covers (lang config.TextLang) as plain
