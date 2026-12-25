@@ -32,6 +32,14 @@ type Env struct {
 	// for symbols after an empty answer (nil = the package variable
 	// EmptyRetryDelays). It is indexer.Options.EmptyRetryDelays.
 	EmptyRetryDelays []time.Duration
+	// Usages asks an lsp session to also list the non-call references of every
+	// symbol ("use" records) when its server advertises referencesProvider. The
+	// indexer sets it from index.usages.
+	Usages bool
+	// UsageBudget, when not zero, is the longest the usage stage may take; the
+	// stage also never takes more than half of what is left of the context's own
+	// deadline. Zero means only the context's deadline bounds it.
+	UsageBudget time.Duration
 	// Logf logs one progress line; nil discards. It is the run's log, so lines
 	// should be short and indented like the indexer's own ("  <what>").
 	Logf func(format string, args ...any)

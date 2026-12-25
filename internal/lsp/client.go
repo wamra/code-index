@@ -39,6 +39,7 @@ type Capabilities struct {
 	CallHierarchy  bool
 	Implementation bool // implementationProvider
 	TypeHierarchy  bool // typeHierarchyProvider
+	Highlight      bool // documentHighlightProvider
 }
 
 // Client talks to one language server process.
@@ -303,13 +304,14 @@ func (cl *Client) Initialize(ctx context.Context, root string) error {
 		"capabilities": map[string]any{
 			"workspace": map[string]any{"configuration": true, "workspaceFolders": true},
 			"textDocument": map[string]any{
-				"synchronization": map[string]any{"didSave": false},
-				"documentSymbol":  map[string]any{"hierarchicalDocumentSymbolSupport": true},
-				"hover":           map[string]any{"contentFormat": []string{"markdown", "plaintext"}},
-				"references":      map[string]any{},
-				"callHierarchy":   map[string]any{},
-				"implementation":  map[string]any{"linkSupport": true},
-				"typeHierarchy":   map[string]any{},
+				"synchronization":   map[string]any{"didSave": false},
+				"documentSymbol":    map[string]any{"hierarchicalDocumentSymbolSupport": true},
+				"hover":             map[string]any{"contentFormat": []string{"markdown", "plaintext"}},
+				"references":        map[string]any{},
+				"callHierarchy":     map[string]any{},
+				"implementation":    map[string]any{"linkSupport": true},
+				"typeHierarchy":     map[string]any{},
+				"documentHighlight": map[string]any{},
 			},
 		},
 	}
@@ -327,6 +329,7 @@ func (cl *Client) Initialize(ctx context.Context, root string) error {
 			CallHierarchyProvider  json.RawMessage `json:"callHierarchyProvider"`
 			ImplementationProvider json.RawMessage `json:"implementationProvider"`
 			TypeHierarchyProvider  json.RawMessage `json:"typeHierarchyProvider"`
+			HighlightProvider      json.RawMessage `json:"documentHighlightProvider"`
 		} `json:"capabilities"`
 		ServerInfo struct {
 			Name    string `json:"name"`
@@ -343,6 +346,7 @@ func (cl *Client) Initialize(ctx context.Context, root string) error {
 		CallHierarchy:  provided(res.Capabilities.CallHierarchyProvider),
 		Implementation: provided(res.Capabilities.ImplementationProvider),
 		TypeHierarchy:  provided(res.Capabilities.TypeHierarchyProvider),
+		Highlight:      provided(res.Capabilities.HighlightProvider),
 	}
 	cl.ServerName, cl.ServerVersion = res.ServerInfo.Name, res.ServerInfo.Version
 	return cl.Notify("initialized", map[string]any{})

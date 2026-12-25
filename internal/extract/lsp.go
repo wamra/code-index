@@ -133,6 +133,7 @@ type lspSession struct {
 	env    Env
 	caps   lsp.Capabilities
 	delays []time.Duration
+	usage  UsageInfo // what the usage stage of the last Edges call did
 }
 
 // Provides: symbols when the server advertises documentSymbol, edges when it

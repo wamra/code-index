@@ -38,6 +38,10 @@ type Options struct {
 	Impl           bool      // advertise implementationProvider; textDocument/implementation answers the classes that say "implements NAME" (an interface), or their same-named methods (an interface method)
 	ImplFail       bool      // textDocument/implementation answers an error (implies Impl)
 	TypeHier       bool      // advertise typeHierarchyProvider; prepareTypeHierarchy answers a class or interface at the position, supertypes the names after its "extends" and "implements"
+	Highlight      bool      // advertise documentHighlightProvider; textDocument/documentHighlight answers the whole-word occurrences in the document: Write (3) for a declaration or a word followed by "=", else Read (2)
+	HighlightFail  bool      // textDocument/documentHighlight answers an error (implies Highlight)
+	CallStrict     bool      // incomingCalls lists only the occurrences that start a line and are not assigned to: "x = NAME" is a reference, not a call
+	RefDelayMS     int       // wait this long before answering textDocument/references
 	ReqLog         string    // append the method of every request after initialize to this file, one per line
 	DiePath        string    // the server exits when documentSymbol, prepareCallHierarchy or references arrive for a URI containing this text
 	InitDelayMS    int       // wait this long before answering initialize
@@ -79,6 +83,14 @@ func ParseOptions(s string) Options {
 			o.Impl, o.ImplFail = true, true
 		case "typehier":
 			o.TypeHier = true
+		case "highlight":
+			o.Highlight = true
+		case "highlightfail":
+			o.Highlight, o.HighlightFail = true, true
+		case "callstrict":
+			o.CallStrict = true
+		case "refdelay":
+			o.RefDelayMS, _ = strconv.Atoi(v)
 		case "reqlog":
 			o.ReqLog = v
 		case "diepath":
@@ -269,6 +281,9 @@ outer:
 			if o.TypeHier {
 				caps["typeHierarchyProvider"] = true
 			}
+			if o.Highlight {
+				caps["documentHighlightProvider"] = true
+			}
 			var ip struct {
 				RootPath string `json:"rootPath"`
 			}
@@ -395,7 +410,7 @@ outer:
 				} `json:"item"`
 			}
 			json.Unmarshal(m.Params, &p)
-			reply(incomingCalls(root, p.Item.URI, p.Item.Name, p.Item.SelectionRange.Start))
+			reply(incomingCalls(root, p.Item.URI, p.Item.Name, p.Item.SelectionRange.Start, o.CallStrict))
 		case "textDocument/references":
 			if o.DiePath != "" && strings.Contains(string(m.Params), o.DiePath) {
 				return
@@ -403,6 +418,9 @@ outer:
 			if o.RefsFail {
 				fail(-32603, "references failed in fake server")
 				continue
+			}
+			if o.RefDelayMS > 0 {
+				time.Sleep(time.Duration(o.RefDelayMS) * time.Millisecond)
 			}
 			var p struct {
 				TextDocument struct{ URI string } `json:"textDocument"`
@@ -415,6 +433,22 @@ outer:
 				continue
 			}
 			reply(references(root, p.TextDocument.URI, text, p.Position))
+		case "textDocument/documentHighlight":
+			if o.HighlightFail {
+				fail(-32603, "documentHighlight failed in fake server")
+				continue
+			}
+			var p struct {
+				TextDocument struct{ URI string } `json:"textDocument"`
+				Position     pos                  `json:"position"`
+			}
+			json.Unmarshal(m.Params, &p)
+			text, open := docs[p.TextDocument.URI]
+			if !open {
+				fail(-32602, "document not open")
+				continue
+			}
+			reply(highlights(text, p.Position))
 		case "textDocument/implementation":
 			if o.ImplFail {
 				fail(-32603, "implementation failed in fake server")
@@ -562,7 +596,7 @@ func callItem(uri string, s sym) map[string]any {
 // incomingCalls answers callHierarchy/incomingCalls with the same scan as
 // references, grouped by the symbol that encloses each occurrence (a file
 // item when none does). The declaration of the item is never a call.
-func incomingCalls(root, uri, name string, at pos) []map[string]any {
+func incomingCalls(root, uri, name string, at pos, strict bool) []map[string]any {
 	type group struct {
 		item   map[string]any
 		ranges []rng
@@ -570,6 +604,9 @@ func incomingCalls(root, uri, name string, at pos) []map[string]any {
 	var order []string
 	groups := map[string]*group{}
 	for _, o := range scan(root, uri, name, at) {
+		if strict && !isCallOccurrence(o) {
+			continue
+		}
 		var encl *sym
 		syms := parse(strings.Join(o.fileLines, "\n"))
 		for i := range syms {
@@ -707,6 +744,38 @@ func supertypes(root, uri, name string) []map[string]any {
 					}
 				}
 			}
+		}
+	}
+	return out
+}
+
+// isCallOccurrence is true for an occurrence that starts its line (after blanks) and is not assigned to.
+func isCallOccurrence(o occurrence) bool {
+	l := o.fileLines[o.line]
+	return strings.TrimSpace(l[:o.start]) == "" && !assignedRe.MatchString(l[o.end:])
+}
+
+var assignedRe = regexp.MustCompile(`^\s*=[^=]`)
+
+// highlights answers textDocument/documentHighlight: every whole-word occurrence of
+// the word at the position inside the document; a declaration (after "function" or
+// "class") and a word followed by "=" are writes, the others reads.
+func highlights(text string, at pos) []map[string]any {
+	out := []map[string]any{}
+	word := wordAt(text, at)
+	if word == "" {
+		return out
+	}
+	for i, l := range strings.Split(text, "\n") {
+		for _, m := range wordRe.FindAllStringIndex(l, -1) {
+			if l[m[0]:m[1]] != word {
+				continue
+			}
+			kind := 2
+			if declBeforeRe.MatchString(l[:m[0]]) || assignedRe.MatchString(l[m[1]:]) {
+				kind = 3
+			}
+			out = append(out, map[string]any{"range": rng{pos{i, m[0]}, pos{i, m[1]}}, "kind": kind})
 		}
 	}
 	return out

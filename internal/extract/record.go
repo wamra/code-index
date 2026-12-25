@@ -23,6 +23,7 @@ const (
 	TypeDynamic    = "dynamic"     // a call whose target is only known at run time
 	TypeImplements = "implements"  // a type or method implements an interface or interface method (see Record.To)
 	TypeExtends    = "extends"     // a type extends or inherits from another type (see Record.To)
+	TypeUse        = "use"         // a reference to a symbol that is not a call: File, Line, Col are the site, To, ToLine, ToCol the symbol's name (see Record.Usage)
 	TypeDotSource  = "dotsource"   // the file's definitions are loaded into the caller's scope
 	TypeImport     = "import"      // a module import (PowerShell)
 	TypeInvoke     = "invoke"      // another workspace file executed as a child process
@@ -65,6 +66,8 @@ type Record struct {
 	// Provenance is optional: "exact" or "inferred", how the destination of the edge
 	// was found (see extractors/README.md 1.7). Any other value counts as absent.
 	Provenance string `json:"provenance,omitempty"`
+	// Usage is the kind of a "use" record: read, write, type or other.
+	Usage string `json:"usage,omitempty"`
 
 	// Symbol and func records.
 	Kind      string `json:"kind,omitempty"`    // lower-case LSP SymbolKind name
