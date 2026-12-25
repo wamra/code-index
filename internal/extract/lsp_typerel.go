@@ -242,6 +242,9 @@ func (rr *relRun) supertypes(ctx context.Context, uri string, t typeTarget) erro
 // extends record is not written for a pair that is an implements record.
 func (rr *relRun) add(typ, file string, p lsp.Position, dst target, reason string) {
 	k := relKey{file: file, line: p.Line, col: p.Character, to: dst.file, toLine: dst.line, toCol: dst.col}
+	if file == dst.file && p.Line == dst.line && p.Character == dst.col {
+		return // a server answers an interface method with itself
+	}
 	if rr.seen[typ][k] || (typ == TypeExtends && rr.seen[TypeImplements][k]) {
 		return
 	}

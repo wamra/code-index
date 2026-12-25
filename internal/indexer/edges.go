@@ -630,7 +630,10 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []sourced, se
 			if tf := idx.fileForAbs(r.To); tf != nil {
 				dst = idx.symbolAt(tf.id, r.ToLine, r.ToCol)
 			}
-			if src == nil || dst == nil || src.id == dst.id {
+			if src != nil && dst != nil && src.id == dst.id {
+				continue // a server answers an interface method with itself
+			}
+			if src == nil || dst == nil {
 				res.relUnmapped++
 				continue
 			}
