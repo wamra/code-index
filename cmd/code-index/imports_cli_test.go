@@ -19,12 +19,16 @@ func depsTree(t *testing.T, e env) {
 		os.RemoveAll(f)
 	}
 	for p, body := range map[string]string{
-		"pa/a.ps1": "function A {\n  B\n  B\n}\n",
-		"pb/b.ps1": "function B {\n  C\n}\n",
-		"pc/c.ps1": "function C {\n  A\n}\n",
-		"qa/a.ps1": "function QA {\n}\n",
-		"qb/b.ps1": "function QB {\n}\n",
-		"qc/c.ps1": "function QC {\n}\n",
+		"pa/a.ps1":       "function A {\n  B\n  B\n}\n",
+		"pb/b.ps1":       "function B {\n  C\n}\n",
+		"pc/c.ps1":       "function C {\n  A\n}\n",
+		"qa/a.ps1":       "function QA {\n}\n",
+		"qb/b.ps1":       "function QB {\n}\n",
+		"qc/c.ps1":       "function QC {\n}\n",
+		"ta/a.ps1":       "function TA {\n}\n",
+		"tb/b.ps1":       "function TB {\n}\n",
+		"tb/b.Tests.ps1": "function TestB {\n}\n",
+		"qc/c.Tests.ps1": "function TestC {\n}\n",
 	} {
 		full := filepath.Join(e.root, filepath.FromSlash(p))
 		os.MkdirAll(filepath.Dir(full), 0o755)
@@ -305,5 +309,63 @@ func TestImpactKindsAddImportersAndKeepTheDefault(t *testing.T) {
 	}
 	if code, _, errw := cli(t, "impact", "C", "--kinds", "nope"); code != 2 || !strings.Contains(errw, "usage") {
 		t.Errorf("bad kinds: %d %q", code, errw)
+	}
+}
+
+// Edges written by test files are not build edges: a cycle that exists only through them is
+// left out by default and shown, marked, with --tests.
+func TestDepsCyclesLeaveOutCyclesThatExistOnlyThroughTestFiles(t *testing.T) {
+	e := indexedDeps(t)
+	addImports(t, e, importRows...)
+	addImports(t, e,
+		[4]string{"ta/a.ps1", "tb/b.ps1", "", ""},       // ta -> tb from a source file
+		[4]string{"tb/b.Tests.ps1", "ta/a.ps1", "", ""}, // tb -> ta from a test file only
+		[4]string{"qc/c.Tests.ps1", "qa/a.ps1", "", ""}, // qc -> qa also from a test file: still a source edge
+	)
+	def := mustOK(t, "deps", ".", "--cycles", "--kinds", "imports")
+	if !strings.Contains(def, "1 cycle(s)") || !strings.Contains(def, "cycle 1: 3 packages: qa, qb, qc") || strings.Contains(def, "ta") && strings.Contains(def, "cycle 2") {
+		t.Errorf("default:\n%s", def)
+	}
+	if strings.Contains(def, "[through tests]") || !strings.Contains(def, "1 cycle(s) exist only through test files and are left out; --tests lists them") {
+		t.Errorf("default left-out line:\n%s", def)
+	}
+	with := mustOK(t, "deps", ".", "--cycles", "--kinds", "imports", "--tests")
+	if !strings.Contains(with, "2 cycle(s)") || !strings.Contains(with, "cycle 1: 3 packages: qa, qb, qc\n") ||
+		!strings.Contains(with, "cycle 2: 2 packages: ta, tb [through tests]") || strings.Contains(with, "more cycle(s)") {
+		t.Errorf("--tests:\n%s", with)
+	}
+	var j struct {
+		Schema          string `json:"schema"`
+		TestOnlyLeftOut int    `json:"test_only_cycles_left_out"`
+		Cycles          []struct {
+			Members      []string
+			ThroughTests bool `json:"through_tests"`
+		} `json:"cycles"`
+	}
+	if err := json.Unmarshal([]byte(mustOK(t, "deps", ".", "--cycles", "--kinds", "imports", "--json")), &j); err != nil {
+		t.Fatal(err)
+	}
+	if j.Schema != "code-deps/1" || len(j.Cycles) != 1 || j.Cycles[0].ThroughTests || j.TestOnlyLeftOut != 1 {
+		t.Errorf("json default %+v", j)
+	}
+	j.Cycles, j.TestOnlyLeftOut = nil, 0
+	if err := json.Unmarshal([]byte(mustOK(t, "deps", ".", "--cycles", "--kinds", "imports", "--tests", "--json")), &j); err != nil {
+		t.Fatal(err)
+	}
+	if len(j.Cycles) != 2 || j.Cycles[0].ThroughTests || !j.Cycles[1].ThroughTests || j.TestOnlyLeftOut != 0 {
+		t.Errorf("json --tests %+v", j)
+	}
+	// plain deps: the edge is tagged when only test files make it
+	var d struct {
+		Edges []struct {
+			From, To string
+			TestOnly bool `json:"test_only"`
+		} `json:"edges"`
+	}
+	if err := json.Unmarshal([]byte(mustOK(t, "deps", "tb", "--dir", "out", "--depth", "1", "--kinds", "imports", "--json")), &d); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Edges) != 1 || !d.Edges[0].TestOnly {
+		t.Errorf("deps json %+v", d)
 	}
 }

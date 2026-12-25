@@ -243,7 +243,7 @@ type ImpactInput = { symbol?: string; diff?: string; depth?: number; kinds?: str
 type NeighInput = { target: string; direction?: string; depth?: number; cap?: number; level?: string; kinds?: string; tests?: boolean; exact?: boolean; summaries?: boolean; repo?: string }
 
 type UsagesInput = { target: string; kinds?: string; path?: string; via_implementations?: boolean; repo?: string }
-type DepsInput = { target: string; direction?: string; depth?: number; level?: string; kinds?: string; external?: boolean; cycles?: boolean; cap?: number; exact?: boolean; repo?: string }
+type DepsInput = { target: string; direction?: string; depth?: number; level?: string; kinds?: string; external?: boolean; cycles?: boolean; tests?: boolean; cap?: number; exact?: boolean; repo?: string }
 
 type MapInput = { limit?: number; resolution?: number; exact?: boolean; repo?: string }
 
@@ -478,6 +478,7 @@ export function depsArgv(i: DepsInput): { argv: string[] } | { refuse: string } 
   if (i.kinds !== undefined) argv.push('--kinds', String(i.kinds).split(',').map((k) => k.trim()).join(','))
   if (i.external === true) argv.push('--external')
   if (i.cycles === true) argv.push('--cycles')
+  if (i.cycles === true && i.tests === true) argv.push('--tests')
   if (i.exact === true) argv.push('--exact')
   argv.push('--', i.target)
   return { argv }
@@ -942,7 +943,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'deps',
       description:
-        "What a file or package depends on and who depends on it, instead of reading import lines: import edges (go list, tsc, pyright, clangd, swiftc) with call and type edges, each dependency listing its kinds and counts (imports x1, calls x7). cycles=true finds package cycles under a directory; external=true lists modules outside the repo.",
+        "What a file or package depends on and who depends on it, instead of reading import lines: import edges (go list, tsc, pyright, clangd, swiftc) with call and type edges, each dependency listing its kinds and counts (imports x1, calls x7). cycles=true finds package cycles under a directory; tests=true adds test-file edges; external=true lists modules outside the repo.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -952,7 +953,8 @@ export const register: Register = (on, options) => {
           level: { type: 'string', enum: DEPS_LEVELS, description: 'package (default: a directory is a package) or file.' },
           kinds: { type: 'string', description: 'Comma list of imports, calls, implements, extends (default all four).' },
           external: { type: 'boolean', description: 'Also list the modules outside the workspace that the nodes import.' },
-          cycles: { type: 'boolean', description: 'Report the cycles between packages under the target directory instead of the neighbourhood.' },
+          cycles: { type: 'boolean', description: 'Report the cycles between packages under the target directory instead of the neighbourhood. Cycles that exist only through test files are left out and counted.' },
+          tests: { type: 'boolean', description: 'With cycles: include the dependencies test files make; cycles that need them are marked [through tests].' },
           cap: { type: 'number', description: 'Most neighbours kept per node and direction, 1 to 100 (default 25).' },
           exact: EXACT,
           repo: REPO,

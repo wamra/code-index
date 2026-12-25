@@ -71,6 +71,7 @@ type depGraph struct {
 	counts   map[string]map[string]int // from \x00 to -> kind -> edges
 	ext      map[string]map[string]*extUse
 	unres    map[string]int
+	testOnly map[string]bool // from \x00 to -> every site of the dependency is in a test file
 	selfOnly int
 	edges    int // pairs
 }
@@ -210,6 +211,7 @@ func loadDepGraph(ctx context.Context, db *sql.DB, level string, kinds []string,
 		return depKindRank(a.kind) < depKindRank(b.kind)
 	})
 	aggs := map[string]*edgeAgg{}
+	nonTest := map[string]bool{}
 	var order []string
 	for _, r := range all {
 		if r.from == r.to {
@@ -225,7 +227,14 @@ func loadDepGraph(ctx context.Context, db *sql.DB, level string, kinds []string,
 			g.counts[k] = map[string]int{}
 		}
 		g.counts[k][r.kind]++
+		if !isTestPath(r.path) {
+			nonTest[k] = true
+		}
 		a.add(r.path, r.line, r.conf, r.prov)
+	}
+	g.testOnly = map[string]bool{}
+	for _, k := range order {
+		g.testOnly[k] = !nonTest[k]
 	}
 	g.edges = len(order)
 	for _, k := range order {
@@ -286,13 +295,14 @@ func (g *depGraph) externals(unit string) []*extUse {
 // depCycle is a strongly connected group of units, with one shortest cycle through its
 // first member.
 type depCycle struct {
-	Members []string
-	Path    []string // the units of a cycle, the first repeated at the end
+	Members      []string
+	Path         []string // the units of a cycle, the first repeated at the end
+	ThroughTests bool     // the group exists only with the dependencies that test files make
 }
 
 // cycles finds the groups of units that depend on each other, within scope (a unit is in
-// scope when scope accepts it). Self dependencies are never edges.
-func (g *depGraph) cycles(scope func(string) bool) (found []depCycle, nodes int) {
+// scope when scope accepts it). With withTests false the dependencies that only test files make are left out. Self dependencies are never edges.
+func (g *depGraph) cycles(scope func(string) bool, withTests bool) (found []depCycle, nodes int) {
 	idx := map[string]int{}
 	var units []string
 	add := func(u string) {
@@ -307,6 +317,9 @@ func (g *depGraph) cycles(scope func(string) bool) (found []depCycle, nodes int)
 			continue
 		}
 		for _, n := range nbrs {
+			if !withTests && g.testOnly[from+"\x00"+n.Node.Key] {
+				continue
+			}
 			if scope(n.Node.Key) {
 				add(from)
 				add(n.Node.Key)

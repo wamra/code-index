@@ -1582,10 +1582,14 @@ test('deps validates its enums, bounds its numbers and passes the target after -
   expect(String((out as { result?: unknown }).result)).toContain('deps internal/store (package)')
   await $.tool.call({ tool: 'mcp__code-index__deps', target: '-x', direction: 'out', depth: 99, cap: 0.4, level: 'file', kinds: 'imports, calls', external: true, exact: true })
   await $.tool.call({ tool: 'mcp__code-index__deps', target: '.', cycles: true, kinds: 'imports' })
+  await $.tool.call({ tool: 'mcp__code-index__deps', target: '.', cycles: true, tests: true })
+  await $.tool.call({ tool: 'mcp__code-index__deps', target: '.', tests: true })
   expect(seen).toEqual([
     ['deps', '--', 'internal/store'],
     ['deps', '--dir', 'out', '--depth', '10', '--cap', '25', '--level', 'file', '--kinds', 'imports,calls', '--external', '--exact', '--', '-x'],
     ['deps', '--kinds', 'imports', '--cycles', '--', '.'],
+    ['deps', '--cycles', '--tests', '--', '.'],
+    ['deps', '--', '.'],
   ])
   const none = await $.tool.call({ tool: 'mcp__code-index__deps', target: ' ' })
   expect((none as { deny?: string }).deny).toContain('target is required')
@@ -1595,7 +1599,7 @@ test('deps validates its enums, bounds its numbers and passes the target after -
   expect((kinds as { deny?: string }).deny).toContain('kinds must be a comma list of imports, calls, implements, extends')
   const dir = await $.tool.call({ tool: 'mcp__code-index__deps', target: 'a', direction: 'up' })
   expect((dir as { deny?: string }).deny).toContain('direction must be one of in, out, both')
-  expect(seen.length).toBe(3)
+  expect(seen.length).toBe(5)
 })
 
 test('impact passes kinds only when given and refuses a bad list', async ($, on) => {

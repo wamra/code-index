@@ -16,7 +16,7 @@ import (
 
 const (
 	depsSchema = "code-deps/1"
-	depsUsage  = "deps: usage: deps TARGET [--dir in|out|both] [--depth N] [--level file|package] [--kinds imports,calls,implements,extends] [--external] [--cycles] [--cap N] [--budget CHARS] [--exact] [--json]   (N >= 1; depth is at most 10; CHARS >= 200; --cycles takes a directory as TARGET, . for all)"
+	depsUsage  = "deps: usage: deps TARGET [--dir in|out|both] [--depth N] [--level file|package] [--kinds imports,calls,implements,extends] [--external] [--cycles [--tests]] [--cap N] [--budget CHARS] [--exact] [--json]   (N >= 1; depth is at most 10; CHARS >= 200; --cycles takes a directory as TARGET, . for all)"
 )
 
 type depsRun struct {
@@ -214,6 +214,7 @@ type depsJSONEdge struct {
 	Provenance string         `json:"provenance"`
 	Mixed      bool           `json:"mixed"`
 	Depth      int            `json:"depth"`
+	TestOnly   bool           `json:"test_only,omitempty"` // every site of the dependency is in a test file
 }
 
 type depsJSONExternal struct {
@@ -225,9 +226,10 @@ type depsJSONExternal struct {
 }
 
 type depsJSONCycle struct {
-	Members []string `json:"members"`
-	Path    []string `json:"path"`
-	Edges   []struct {
+	Members      []string `json:"members"`
+	ThroughTests bool     `json:"through_tests"`
+	Path         []string `json:"path"`
+	Edges        []struct {
 		From  string         `json:"from"`
 		To    string         `json:"to"`
 		Kinds map[string]int `json:"kinds"`
@@ -257,15 +259,17 @@ type depsJSON struct {
 }
 
 type depsCyclesJSON struct {
-	Schema     string          `json:"schema"`
-	Scope      string          `json:"scope"`
-	Level      string          `json:"level"`
-	Exact      bool            `json:"exact"`
-	Kinds      []string        `json:"kinds"`
-	Units      int             `json:"units"`
-	Cycles     []depsJSONCycle `json:"cycles"`
-	Notes      []string        `json:"notes"`
-	StaleFiles int             `json:"stale_files"`
+	Schema                string          `json:"schema"`
+	Scope                 string          `json:"scope"`
+	Level                 string          `json:"level"`
+	Exact                 bool            `json:"exact"`
+	Kinds                 []string        `json:"kinds"`
+	Units                 int             `json:"units"`
+	Cycles                []depsJSONCycle `json:"cycles"`
+	Notes                 []string        `json:"notes"`
+	StaleFiles            int             `json:"stale_files"`
+	Tests                 bool            `json:"tests"`
+	TestOnlyCyclesLeftOut int             `json:"test_only_cycles_left_out"`
 }
 
 func (r *depsRun) json(clamped bool) depsJSON {
@@ -279,7 +283,7 @@ func (r *depsRun) json(clamped bool) depsJSON {
 		}
 	}
 	for _, e := range r.Res.Edges {
-		j.Edges = append(j.Edges, depsJSONEdge{r.Res.Nodes[e.FromIdx].ID, r.Res.Nodes[e.ToIdx].ID, r.G.counts[e.From+"\x00"+e.To], e.Sites, e.Path, e.Line, e.Confidence, e.Provenance, e.Mixed, e.Depth})
+		j.Edges = append(j.Edges, depsJSONEdge{r.Res.Nodes[e.FromIdx].ID, r.Res.Nodes[e.ToIdx].ID, r.G.counts[e.From+"\x00"+e.To], e.Sites, e.Path, e.Line, e.Confidence, e.Provenance, e.Mixed, e.Depth, r.G.testOnly[e.From+"\x00"+e.To]})
 	}
 	if r.External {
 		for _, n := range r.Res.Nodes {
@@ -303,6 +307,7 @@ func cmdDeps(args []string, out, errw io.Writer) int {
 	kindsFlag := fs.String("kinds", "", "edge kinds that make a dependency, comma list of imports, calls, implements, extends (default all four)")
 	external := fs.Bool("external", false, "also list the modules outside the workspace that the nodes import")
 	cycles := fs.Bool("cycles", false, "report the cycles between packages (or files with --level file) under TARGET, a directory (. for all), on the chosen kinds")
+	tests := fs.Bool("tests", false, "with --cycles: also count the dependencies that only test files make, and mark the cycles that depend on them [through tests]")
 	exact := fs.Bool("exact", false, "follow only edges with provenance exact (edge provenance, extractors/README.md 1.7)")
 	budget := fs.Int("budget", 10000, "most characters of text output; the farthest nodes are left out first, and the header says how many")
 	asJSON := fs.Bool("json", false, "print JSON (schema code-deps/1; --budget does not apply)")
@@ -327,7 +332,7 @@ func cmdDeps(args []string, out, errw io.Writer) int {
 		return fail(errw, "deps: %v", err)
 	}
 	if *cycles {
-		return depsCycles(ctx, st, root, g, pos[0], *exact, *asJSON, out, errw, rec)
+		return depsCycles(ctx, st, root, g, pos[0], *exact, *tests, *asJSON, out, errw, rec)
 	}
 	target, ok := graphTarget(ctx, st, root, "deps", *level, pos[0], errw)
 	if !ok {
@@ -379,15 +384,27 @@ func cmdDeps(args []string, out, errw io.Writer) int {
 }
 
 // depsCycles reports the cycles of the graph under scope.
-func depsCycles(ctx context.Context, st *store.Store, root string, g *depGraph, scopeArg string, exact, asJSON bool, out, errw io.Writer, rec *callRec) int {
+func depsCycles(ctx context.Context, st *store.Store, root string, g *depGraph, scopeArg string, exact, withTests, asJSON bool, out, errw io.Writer, rec *callRec) int {
 	scope := strings.TrimSuffix(strings.TrimPrefix(path.Clean(strings.ReplaceAll(scopeArg, "\\", "/")), "./"), "/")
 	in := func(u string) bool {
 		return scope == "." || scope == "" || u == scope || strings.HasPrefix(u, scope+"/")
 	}
-	found, nodes := g.cycles(in)
-	j := depsCyclesJSON{Schema: depsSchema, Scope: scope, Level: g.level, Exact: exact, Kinds: g.kinds, Units: nodes, Cycles: []depsJSONCycle{}, Notes: []string{}}
+	found, nodes := g.cycles(in, false)
+	leftOut := 0
+	all, allNodes := g.cycles(in, true)
+	flagThroughTests(all, found)
+	if withTests {
+		found, nodes = all, allNodes
+	} else {
+		for _, c := range all {
+			if c.ThroughTests {
+				leftOut++
+			}
+		}
+	}
+	j := depsCyclesJSON{Schema: depsSchema, Scope: scope, Level: g.level, Exact: exact, Kinds: g.kinds, Units: nodes, Cycles: []depsJSONCycle{}, Notes: []string{}, Tests: withTests, TestOnlyCyclesLeftOut: leftOut}
 	for _, c := range found {
-		jc := depsJSONCycle{Members: c.Members, Path: c.Path}
+		jc := depsJSONCycle{Members: c.Members, ThroughTests: c.ThroughTests, Path: c.Path}
 		for i := 0; i+1 < len(c.Path); i++ {
 			jc.Edges = append(jc.Edges, struct {
 				From  string         `json:"from"`
@@ -416,10 +433,17 @@ func depsCycles(ctx context.Context, st *store.Store, root string, g *depGraph, 
 	fmt.Fprintf(out, "deps %s --cycles level=%s kinds=%s | %d cycle(s) among %d %ss with dependencies | changed since index: %d files\n",
 		scope, g.level, strings.Join(g.kinds, ","), len(found), nodes, g.level, j.StaleFiles)
 	for i, c := range found {
-		fmt.Fprintf(out, "cycle %d: %d %ss: %s\n", i+1, len(c.Members), g.level, strings.Join(c.Members, ", "))
+		mark := ""
+		if c.ThroughTests {
+			mark = " [through tests]"
+		}
+		fmt.Fprintf(out, "cycle %d: %d %ss: %s%s\n", i+1, len(c.Members), g.level, strings.Join(c.Members, ", "), mark)
 		for k := 0; k+1 < len(c.Path); k++ {
 			fmt.Fprintf(out, "  %s -> %s %s\n", c.Path[k], c.Path[k+1], g.kindCounts(c.Path[k], c.Path[k+1]))
 		}
+	}
+	if leftOut > 0 {
+		fmt.Fprintf(out, "%d cycle(s) exist only through test files and are left out; --tests lists them\n", leftOut)
 	}
 	if len(found) == 0 {
 		fmt.Fprintf(errw, "no cycles under %s on kinds %s\n", scope, strings.Join(g.kinds, ","))
@@ -430,4 +454,16 @@ func depsCycles(ctx context.Context, st *store.Store, root string, g *depGraph, 
 // emptyHint says what to check when TARGET has no dependency.
 func emptyHint() string {
 	return "check that TARGET is an indexed file or directory (a directory is one package: its subdirectories are other packages)"
+}
+
+// flagThroughTests marks each cycle of all whose group of units is not also a group of
+// base, the cycles found without the dependencies that only test files make.
+func flagThroughTests(all, base []depCycle) {
+	have := map[string]bool{}
+	for _, c := range base {
+		have[strings.Join(c.Members, "\x00")] = true
+	}
+	for i := range all {
+		all[i].ThroughTests = !have[strings.Join(all[i].Members, "\x00")]
+	}
 }
