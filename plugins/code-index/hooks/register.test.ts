@@ -1309,3 +1309,125 @@ test('the model warm-up options reach the binary as CLAUDE_PLUGIN_OPTION_MODEL_W
   expect(runEnv).toEqual(want)
   expect(spawnEnv).toEqual(want)
 })
+
+// ---- scenarios of features/*.feature that are about the plugin ----
+
+// A gap scenario names behaviour that is not built yet. The runner has no skip, so its test runs the acceptance
+// assertions and passes only while they still fail (the gap is open, the reason is printed); once the behaviour
+// exists it fails and says to take the marker out.
+async function stillAGap(reason: string, acceptance: () => Promise<void>) {
+  try {
+    await acceptance()
+  } catch {
+    console.log(`(gap) ${reason}`)
+    return
+  }
+  throw new Error('the behaviour exists now: remove the gap marker and this guard')
+}
+
+test('S-project-12 A session start runs in the session\'s folder', async ($, on) => {
+  const k = autoKit(on as never)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  await settle()
+  expect(k.spawns.length).toBe(1)
+  expect(k.hook(0)).toEqual(['index', '--hook', '--event', 'session', '--status'])
+  expect(k.spawns[0]?.cwd).toBe('/work/repo')
+})
+
+test('S-project-13 An edit starts its run in the folder of the edited file, not the session\'s', async ($, on) => {
+  const k = autoKit(on as never)
+  on('tool.call', () => ({ result: 'edited' }) as never)
+  await $.session.start({ cwd: '/work/a', surface: 'desktop', isInteractive: true })
+  await settle()
+  await $.tool.call({ tool: 'Edit', file_path: '/work/b/src/x.ts', old_string: 'a', new_string: 'b' })
+  await settle()
+  expect(k.spawns.length).toBe(2)
+  expect(k.hook(1)).toEqual(['index', '--hook', '--event', 'edit', '--status'])
+  expect(k.spawns[1]?.cwd).toBe('/work/b/src')
+})
+
+test('S-project-14 gap: edits in two repositories during one run each get their own run (the trailing slot keeps only the last folder, autoRunner in register.ts)', async ($, on) => {
+  await stillAGap('the trailing slot keeps only the last folder, so the first repository\'s second edit is lost (pending in autoRunner, register.ts)', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => (release = r))
+    const k = autoKit(on as never, { gate })
+    on('tool.call', () => ({ result: 'ok' }) as never)
+    await $.session.start({ cwd: '/work/a', surface: 'desktop', isInteractive: true })
+    await settle()
+    await $.tool.call({ tool: 'Edit', file_path: '/work/a/x.ts', old_string: 'a', new_string: 'b' })
+    await settle() // this run is held open
+    await $.tool.call({ tool: 'Edit', file_path: '/work/a/y.ts', old_string: 'a', new_string: 'b' })
+    await $.tool.call({ tool: 'Edit', file_path: '/work/b/z.ts', old_string: 'a', new_string: 'b' })
+    release()
+    await wait(3300)
+    const folders = k.spawns.slice(2).map((s) => s.cwd)
+    expect(folders).toContain('/work/a')
+    expect(folders).toContain('/work/b')
+  })
+})
+
+test('S-followup-07 A burst of edits starts one run now and one trailing run for the rest', async ($, on) => {
+  const k = autoKit(on as never)
+  on('tool.call', () => ({ result: 'ok' }) as never)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  await settle()
+  for (const f of ['a', 'b', 'c', 'd']) await $.tool.call({ tool: 'Edit', file_path: `/work/repo/${f}.ts`, old_string: 'a', new_string: 'b' })
+  await settle()
+  expect(k.spawns.map((s) => s.argv[s.argv.length - 2])).toEqual(['session', 'edit', 'edit'])
+})
+
+test('S-followup-08 An edit that arrives while a run is working is not lost', async ($, on) => {
+  let release: () => void = () => {}
+  const gate = new Promise<void>((r) => (release = r))
+  const k = autoKit(on as never, { gate })
+  on('tool.call', () => ({ result: 'ok' }) as never)
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  await settle()
+  await $.tool.call({ tool: 'Edit', file_path: '/work/repo/a.ts', old_string: 'a', new_string: 'b' })
+  await settle()
+  expect(k.spawns.length).toBe(2) // the edit run is held open
+  await $.tool.call({ tool: 'Edit', file_path: '/work/repo/b.ts', old_string: 'a', new_string: 'b' })
+  await settle()
+  expect(k.spawns.length).toBe(2) // no second run yet
+  release()
+  await wait(3300) // the run ends; the remembered edit waits for the gap, then runs
+  expect(k.spawns.length).toBe(3)
+})
+
+test('S-followup-12 gap: a run that was cut starts its own continuation (nothing in autoRunner re-fires after a "deadline" run)', async ($, on) => {
+  await stillAGap('nothing in autoRunner starts another run after a run that ended cut', async () => {
+    const timers: (() => unknown)[] = []
+    const k = autoKit(on as never, { stdout: 'code-index: indexed 0 file(s), 15 unchanged, 0 deleted, 0 failed (9ms); embedding paused at the deadline, 3 chunk(s) pending (the next run continues)\n', timers })
+    await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+    await settle()
+    await wait(300)
+    expect(k.spawns.length).toBeGreaterThan(1)
+  })
+})
+
+test('S-limit-09 The plugin passes its limit and warm-up options to the binary', { options: { auto_time_limit_minutes: 3, model_warmup: 'on', model_warmup_timeout_seconds: 30 } } as never, async ($, on) => {
+  let runEnv: Record<string, string> | undefined
+  on('process.run', (_, e) => {
+    runEnv = e.init?.env
+    return OK(HITS)
+  })
+  const o2 = on as unknown as (name: string, fn: unknown) => unknown
+  let spawnEnv: Record<string, string> | undefined
+  o2('process.spawn', async function* (_: unknown, e: { env?: Record<string, string> }) {
+    spawnEnv = e.env
+    yield { stream: 'stdout' as const, text: INDEXED }
+    return { value: { code: 0, signal: null } }
+  })
+  o2('ui.status', () => ({ value: undefined }))
+  o2('clock.after', () => ({ value: undefined }))
+  on('tool.register', () => ({ value: { tool: 'x' } }))
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
+  await settle()
+  await $.tool.call({ tool: 'mcp__code-index__search', query: 'widget' })
+  const want = { CODE_INDEX_CALLER: 'agent', CLAUDE_PLUGIN_OPTION_AUTO_TIME_LIMIT_MINUTES: '3', CLAUDE_PLUGIN_OPTION_MODEL_WARMUP: 'on', CLAUDE_PLUGIN_OPTION_MODEL_WARMUP_TIMEOUT_SECONDS: '30' }
+  expect(runEnv).toEqual(want)
+  expect(spawnEnv).toEqual(want)
+})
+
