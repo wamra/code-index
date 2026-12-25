@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/wamra/code-index/internal/filelock"
@@ -212,6 +213,9 @@ func repoStatus(ctx context.Context, errw io.Writer, detail bool) (statusIndex, 
 		{ID: "edges", Label: "Call edges", Unit: "edges", Total: edges, Done: edges},
 		{ID: "embedded", Label: "Embedded", Unit: "chunks", Total: chunks, Done: embedded, Pending: chunks - embedded - embFailed, Failed: embFailed},
 		{ID: "summarized", Label: "Summarized", Unit: "items", Total: sDone + sPending + sFailed, Done: sDone, Pending: sPending, Failed: sFailed},
+	}
+	if relations > 0 { // an index without type relations shows the stages it always did
+		ix.Stages = slices.Insert(ix.Stages, 3, statusStage{ID: "relations", Label: "Type relations", Unit: "relations", Total: relations, Done: relations})
 	}
 
 	// What changed on disk since the last index run.

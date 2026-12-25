@@ -164,4 +164,68 @@ func TestStatsAndStatusCountTypeRelationsApart(t *testing.T) {
 	if brief := mustOK(t, "stats", "--brief"); !strings.Contains(brief, "6 type relation(s)") {
 		t.Errorf("stats --brief:\n%s", brief)
 	}
+	// status: the call-edge stage keeps its number, the relations are a stage of their own
+	var doc struct {
+		Indexes []struct {
+			Counts map[string]int64 `json:"counts"`
+			Stages []struct {
+				ID    string `json:"id"`
+				Total int64  `json:"total"`
+			} `json:"stages"`
+		} `json:"indexes"`
+	}
+	if err := json.Unmarshal([]byte(mustOK(t, "status", "--json")), &doc); err != nil || len(doc.Indexes) != 1 {
+		t.Fatalf("status --json: %v %+v", err, doc)
+	}
+	ix := doc.Indexes[0]
+	stage := map[string]int64{}
+	for _, s := range ix.Stages {
+		stage[s.ID] = s.Total
+	}
+	if ix.Counts["type_relations"] != 6 || stage["relations"] != 6 || stage["edges"] != ix.Counts["edges"] || ix.Counts["edges"] == 0 {
+		t.Errorf("status counts %v stages %v", ix.Counts, stage)
+	}
+	if txt := mustOK(t, "status"); !strings.Contains(txt, "Type relations  ") && !strings.Contains(txt, "Type relations") {
+		t.Errorf("status text:\n%s", txt)
+	}
+}
+
+// A method that calls the interface method it implements is one pair with two kinds:
+// the call sites are counted from the calls only, and the line names both kinds.
+func TestGraphMixedPairCountsOnlyCallSites(t *testing.T) {
+	e := setupOpts(t, "", "refs,callhier,impl,typehier")
+	files, _ := filepath.Glob(filepath.Join(e.root, "*"))
+	for _, f := range files {
+		os.RemoveAll(f)
+	}
+	src := "interface Shape {\n  function Area {\n  }\n}\nclass Wrap implements Shape {\n  function Area {\n    Area\n    Area\n  }\n}\n"
+	if err := os.WriteFile(filepath.Join(e.root, "wrap.ps1"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustOK(t, "index", e.root, "--quiet")
+	got := mustOK(t, "graph", "wrap.ps1:6", "--dir", "out", "--depth", "1")
+	if !strings.Contains(got, "calls+implements x2 wrap.ps1:7 [") {
+		t.Errorf("mixed pair:\n%s", got)
+	}
+	var j struct {
+		Edges []struct {
+			Kinds []string `json:"kinds"`
+			Sites int      `json:"sites"`
+		} `json:"edges"`
+	}
+	if err := json.Unmarshal([]byte(mustOK(t, "graph", "wrap.ps1:6", "--dir", "out", "--depth", "1", "--json")), &j); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ed := range j.Edges {
+		if strings.Join(ed.Kinds, "+") == "calls+implements" {
+			found = true
+			if ed.Sites != 2 {
+				t.Errorf("sites = %d, want the 2 call sites", ed.Sites)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no calls+implements edge: %+v", j.Edges)
+	}
 }

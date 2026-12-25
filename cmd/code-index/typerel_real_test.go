@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wamra/code-index/internal/lsp"
+	"github.com/wamra/code-index/internal/store"
 )
 
 const realShapeGo = `package shape
@@ -100,14 +101,22 @@ func TestRealGoplsImplementsMatchesGoplsOwnAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	goEnv := map[string]string{} // the Go caches stay where they are; HOME moves to the temp folder
+	for _, k := range []string{"GOCACHE", "GOMODCACHE", "GOPATH", "GOROOT"} {
+		if b, err := exec.Command("go", "env", k).Output(); err == nil {
+			goEnv[k] = strings.TrimSpace(string(b))
+		}
+	}
 	cfg, _ := json.Marshal(map[string]any{"languages": map[string]any{"go": map[string]any{
-		"command": bin, "extensions": []string{".go"}, "language_id": "go",
+		"command": bin, "extensions": []string{".go"}, "language_id": "go", "env": goEnv,
 		"startup_timeout_s": 120, "request_timeout_s": 60,
 	}}})
 	cfgPath := filepath.Join(tmp, "config.json")
 	os.WriteFile(cfgPath, cfg, 0o644)
 	t.Setenv("CODE_INDEX_CONFIG", cfgPath)
 	t.Setenv("CODE_INDEX_DB", "")
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmp, "claude"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "cache"))
 	t.Chdir(root)
@@ -184,5 +193,41 @@ func TestRealGoplsImplementsMatchesGoplsOwnAnswer(t *testing.T) {
 				t.Errorf("graph --kinds implements: %v\ngopls implementation:        %v", got, truth)
 			}
 		})
+	}
+
+	// call answers on the real Go fixture are the same with and without the type relations
+	ans := func() map[string]string {
+		got := map[string]string{}
+		for _, a := range [][]string{
+			{"callers", "shape.go:5"}, {"callers", "shape.go:19"}, {"callers", "animal.go:24"}, {"callees", "animal.go:31"},
+			{"impact", "shape.go:5"}, {"impact", "animal.go:24", "--json"}, {"path", "animal.go:31", "shape.go:19"}, {"map"},
+			{"callers", "animal.go:24", "--json"}, {"graph", "animal.go:31", "--kinds", "calls"},
+		} {
+			code, out, errw := cli(t, a...)
+			got[strings.Join(a, " ")] = strconv.Itoa(code) + "|" + out + "|" + errw
+		}
+		return got
+	}
+	with := ans()
+	if !strings.Contains(with["callers shape.go:5"], "animal.go:31") {
+		t.Fatalf("the fixture has no call through the interface: %q", with["callers shape.go:5"])
+	}
+	st, err := store.Open(filepath.Join(root, ".index", "code.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.DB().Exec(`DELETE FROM edges WHERE kind IN ('implements','extends')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		t.Fatal("no type relations to remove")
+	}
+	st.Close()
+	without := ans()
+	for k, v := range with {
+		if without[k] != v {
+			t.Errorf("%s differs with and without type relations:\nwith:    %q\nwithout: %q", k, v, without[k])
+		}
 	}
 }

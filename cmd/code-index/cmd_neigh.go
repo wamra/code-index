@@ -86,6 +86,9 @@ type edgeAgg struct {
 	gEdge
 	rank             int
 	firstConf, first string
+	// the first type relation of the pair: shown when the pair has no call site, and
+	// never counted in Sites
+	rel *edgeOut
 }
 
 // addKind notes that an edge of this kind is part of the pair.
@@ -376,11 +379,21 @@ func (g *symGraph) Neighbours(key, dir string) ([]gNbr, int, error) {
 			nodes[k] = other
 			order = append(order, k)
 		}
-		a.add(e.Path, e.Line, e.Confidence, e.Provenance)
 		a.addKind(e.Kind)
+		if e.Kind != "calls" {
+			if a.rel == nil {
+				r := e
+				a.rel = &r
+			}
+			continue
+		}
+		a.add(e.Path, e.Line, e.Confidence, e.Provenance)
 	}
 	out := make([]gNbr, 0, len(order))
 	for _, k := range order {
+		if a := aggs[k]; a.Sites == 0 && a.rel != nil { // a type relation only: one declaration, no call site
+			a.add(a.rel.Path, a.rel.Line, a.rel.Confidence, a.rel.Provenance)
+		}
 		out = append(out, gNbr{nodes[k], aggs[k].gEdge})
 	}
 	return out, unres, nil
