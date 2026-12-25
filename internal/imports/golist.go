@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+
+	"github.com/wamra/code-index/internal/lsp"
 )
 
 // GoPackages maps the import path of every package of the workspace to its
@@ -109,7 +111,8 @@ func CImports(root, file string, links []Link) []Import {
 		if err != nil {
 			continue
 		}
-		if r, ok := rel(root, filepath.FromSlash(u.Path)); ok {
+		fp, _ := lsp.URIToPath(l.Target) // drive paths on Windows: file:///C:/dir
+		if r, ok := rel(root, fp); ok {
 			out = append(out, Import{File: file, Line: l.Line, Target: r})
 			continue
 		}

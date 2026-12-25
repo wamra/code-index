@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/wamra/code-index/internal/lsp"
 )
 
 var pyUnresolved = regexp.MustCompile(`^\s+(.+?):(\d+):\d+ - (?:warning|error): Import "([^"]+)" could not be resolved`)
@@ -67,7 +69,8 @@ func ParsePyright(out []byte, root string) []Import {
 			if err != nil {
 				continue
 			}
-			if t, in := rel(root, u.Path); in {
+			fp, _ := lsp.URIToPath(strings.TrimSpace(line))
+			if t, in := rel(root, fp); in {
 				if t != importer && !hasSegment(t, ".venv") && !hasSegment(t, "site-packages") {
 					res = append(res, Import{File: importer, Target: t})
 					continue

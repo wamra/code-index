@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -88,6 +89,9 @@ func (e Env) run(ctx context.Context, dir, name string, args ...string) (out []b
 // or ok false when p is outside root.
 func rel(root, p string) (string, bool) {
 	p = filepath.FromSlash(p)
+	if p != "" && os.IsPathSeparator(p[0]) && !filepath.IsAbs(p) {
+		return "", false // rooted but without a drive (Windows): not inside any workspace
+	}
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(root, p)
 	}

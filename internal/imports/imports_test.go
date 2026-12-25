@@ -7,13 +7,30 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wamra/code-index/internal/lsp"
 )
 
-const root = "/fixture-root"
+// The recorded outputs use the POSIX root /fixture-root. On Windows that is not an
+// absolute path (no drive), so the fixtures are rewritten to a drive path and its
+// file URI (file:///C:/fixture-root).
+var (
+	root      = rootPath()
+	rootSlash = filepath.ToSlash(root)
+	rootURI   = lsp.PathToURI(root)
+)
+
+func rootPath() string {
+	if runtime.GOOS == "windows" {
+		return `C:\fixture-root`
+	}
+	return "/fixture-root"
+}
 
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
@@ -21,7 +38,10 @@ func fixture(t *testing.T, name string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return b
+	if runtime.GOOS != "windows" {
+		return b
+	}
+	return []byte(strings.NewReplacer("file:///fixture-root", rootURI, "/fixture-root", rootSlash).Replace(string(b)))
 }
 
 func lines(in []Import) []string {
@@ -58,7 +78,7 @@ func TestParseGoListReadsRecordedOutput(t *testing.T) {
 }
 
 func TestParseGoListToleratesATruncatedTailAndUnknownFields(t *testing.T) {
-	out := `{"Dir":"/fixture-root/x","ImportPath":"m/x","Weird":{"a":1}}` + "\n" + `{"Dir":"/fixture-root/y","Import`
+	out := `{"Dir":"` + rootSlash + `/x","ImportPath":"m/x","Weird":{"a":1}}` + "\n" + `{"Dir":"` + rootSlash + `/y","Import`
 	pk := ParseGoList([]byte(out), root)
 	if len(pk) != 1 || pk["m/x"] != "x" {
 		t.Errorf("got %v", pk)
@@ -91,7 +111,7 @@ func TestGoImportsMarkWorkspaceAndExternalPackages(t *testing.T) {
 func TestCImportsMarkWorkspaceHeadersAndSystemHeaders(t *testing.T) {
 	links := []Link{
 		{Line: 1, Text: "<stdio.h>", Target: "file:///Applications/Xcode.app/usr/include/stdio.h"},
-		{Line: 2, Text: `"b.h"`, Target: "file:///fixture-root/b.h"},
+		{Line: 2, Text: `"b.h"`, Target: rootURI + "/b.h"},
 		{Line: 3, Text: `"x.h"`, Target: "https://not-a-file"},
 	}
 	same(t, lines(CImports(root, "a.c", links)), "a.c:1 -> stdio.h external", "a.c:2 -> b.h")

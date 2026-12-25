@@ -801,7 +801,7 @@ func docLinks(root, text string) []map[string]any {
 		if !ok || rest == "" {
 			continue
 		}
-		target := "file://" + filepath.ToSlash(filepath.Join(root, rest))
+		target := lsp.PathToURI(filepath.Join(root, rest))
 		if strings.HasPrefix(rest, "/") {
 			target = "file://" + rest
 		}

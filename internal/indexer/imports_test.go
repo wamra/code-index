@@ -14,6 +14,7 @@ import (
 	"github.com/wamra/code-index/internal/config"
 	"github.com/wamra/code-index/internal/imports"
 	"github.com/wamra/code-index/internal/indexer"
+	"github.com/wamra/code-index/internal/lsp"
 	"github.com/wamra/code-index/internal/store"
 )
 
@@ -246,7 +247,7 @@ func TestImportsTypeScriptWithoutTsconfigIsANote(t *testing.T) {
 func TestImportsPythonFromRecordedPyrightOutput(t *testing.T) {
 	root := tree(t, map[string]string{"pkg/a.py": "function A {\n}\n", "pkg/b.py": "function B {\n}\n"})
 	st := openStore(t)
-	rec := "pkg/a.py\n Imports     3 files\n    file://" + root + "/pkg/b.py\n    file:///opt/x/typeshed-fallback/stubs/requests/requests/__init__.pyi\n    file:///opt/x/typeshed-fallback/stdlib/os/__init__.pyi\n Imported by 0 files\n\n" +
+	rec := "pkg/a.py\n Imports     3 files\n    " + lsp.PathToURI(filepath.Join(root, "pkg", "b.py")) + "\n    file:///opt/x/typeshed-fallback/stubs/requests/requests/__init__.pyi\n    file:///opt/x/typeshed-fallback/stdlib/os/__init__.pyi\n Imported by 0 files\n\n" +
 		root + "/pkg/a.py\n  " + root + "/pkg/a.py:5:8 - error: Import \"numpy\" could not be resolved (reportMissingImports)\n"
 	env := imports.Env{Look: present, Cmd: func(context.Context, string, string, ...string) ([]byte, error) {
 		return []byte(rec), errors.New("exit status 1")
