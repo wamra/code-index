@@ -35,6 +35,9 @@ type edgeOut struct {
 	dstID      int64
 	// Risk is set by impact only (see cmd_impact_risk.go).
 	Risk *edgeRisk `json:"risk,omitempty"`
+	// Summary is set by --summaries: the summary of the symbol the text line names
+	// (the calling side for callers and impact, the called one for callees).
+	Summary string `json:"summary,omitempty"`
 }
 
 const edgeSelect = `SELECT COALESCE(e.src_symbol_id,0), COALESCE(e.dst_symbol_id,0), COALESCE(e.dst_name,''), e.kind, f.path, e.line+1, e.col+1,
@@ -197,6 +200,7 @@ func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer)
 	fs := newFlags(name, errw)
 	asJSON := fs.Bool("json", false, "print JSON")
 	exact := fs.Bool("exact", false, "follow only edges with provenance exact (edge provenance, extractors/README.md 1.7)")
+	summaries := fs.Bool("summaries", false, "show the stored summary of each symbol listed (text: an indented line, cut at 120 characters; JSON: a summary field)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil || len(pos) != 1 {
 		fmt.Fprintf(errw, "%s: exactly one SYMBOL is required\n", name)
@@ -243,6 +247,9 @@ func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer)
 		return fail(errw, "%s: %v", name, err)
 	}
 	rec.answer(len(edges), 1, edgePaths(edges))
+	if *summaries {
+		addEdgeSummaries(ctx, st.DB(), edges, callers)
+	}
 	if *asJSON {
 		if edges == nil {
 			edges = []edgeOut{}
@@ -255,6 +262,9 @@ func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer)
 	}
 	for _, e := range edges {
 		fmt.Fprintf(out, "%s:%d  %s  %s\n", e.Path, e.Line, e.name(callers), e.tag())
+		if e.Summary != "" {
+			fmt.Fprintln(out, summaryLine(e.Summary))
+		}
 	}
 	if len(edges) == 0 {
 		noEdgesNote(ctx, st, errw, name+" of "+sym.Qualified, *exact)
@@ -293,7 +303,7 @@ func callerEdges(ctx context.Context, db *sql.DB, id int64, depth int, exact boo
 	return edges, nil
 }
 
-const impactUsage = "impact: usage: impact SYMBOL [--depth N] [--kinds calls,implements,extends,imports] [--exact] [--json]   |   impact --diff [REF] [--depth N] [--kinds calls,implements,extends,imports] [--limit N] [--exact] [--json]   (N >= 1; --limit needs --diff; --kinds default calls)"
+const impactUsage = "impact: usage: impact SYMBOL [--depth N] [--kinds calls,implements,extends,imports] [--exact] [--summaries] [--json]   |   impact --diff [REF] [--depth N] [--kinds calls,implements,extends,imports] [--limit N] [--exact] [--json]   (N >= 1; --summaries needs a SYMBOL, not --diff; --limit needs --diff; --kinds default calls)"
 
 func cmdImpact(args []string, out, errw io.Writer) int {
 	fs := newFlags("impact", errw)
@@ -301,12 +311,13 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 	kindsFlag := fs.String("kinds", "", "edge kinds to follow, comma list of calls, implements, extends, imports (default calls); imports add the files that import the file or package of the symbol")
 	asJSON := fs.Bool("json", false, "print JSON")
 	exact := fs.Bool("exact", false, "follow only edges with provenance exact (edge provenance, extractors/README.md 1.7)")
+	summaries := fs.Bool("summaries", false, "show the stored summary of each caller listed (text: an indented line, cut at 120 characters; JSON: a summary field)")
 	var diff optionalValue
 	fs.Var(&diff, "diff", "impact of the changed symbols of a git diff (against REF, default HEAD)")
 	limit := fs.Int("limit", 0, "with --diff: most call sites listed per changed symbol (0 = all)")
 	pos, err := parseInterspersed(fs, args)
 	kinds, kindsOK := parseImpactKinds(*kindsFlag)
-	if err != nil || *depth < 1 || *limit < 0 || !kindsOK {
+	if err != nil || *depth < 1 || *limit < 0 || !kindsOK || (diff.set && *summaries) {
 		fmt.Fprintln(errw, impactUsage)
 		return 2
 	}
@@ -336,6 +347,9 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 		return fail(errw, "impact: %v", err)
 	}
 	rec.answer(len(edges), maxDepth(edges), edgePaths(edges))
+	if *summaries {
+		addEdgeSummaries(ctx, st.DB(), edges, true)
+	}
 	if *asJSON {
 		if edges == nil {
 			edges = []edgeOut{}
@@ -350,6 +364,9 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 	}
 	for _, e := range edges {
 		fmt.Fprintf(out, "d%d  %s:%d  %s -> %s  %s%s\n", e.Depth, e.Path, e.Line, e.name(true), e.To, e.tag(), e.riskTag())
+		if e.Summary != "" {
+			fmt.Fprintln(out, summaryLine(e.Summary))
+		}
 	}
 	if len(edges) == 0 {
 		noEdgesNote(ctx, st, errw, "callers of "+sym.Qualified, *exact)

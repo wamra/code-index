@@ -24,7 +24,7 @@ import (
 const (
 	graphSchema   = "code-graph/1"
 	graphMaxDepth = 10
-	graphUsage    = "graph: usage: graph TARGET [--dir in|out|both] [--depth N] [--cap N] [--level symbol|file|package] [--kinds calls,implements,extends,uses (imports too with --level file|package)] [--tests] [--exact] [--budget CHARS] [--json]   (N >= 1; depth is at most 10; --kinds needs not --tests; --tests needs --level symbol and not --dir out; CHARS >= 200)"
+	graphUsage    = "graph: usage: graph TARGET [--dir in|out|both] [--depth N] [--cap N] [--level symbol|file|package] [--kinds calls,implements,extends,uses (imports too with --level file|package)] [--tests] [--exact] [--summaries] [--budget CHARS] [--json]   (N >= 1; depth is at most 10; --kinds needs not --tests; --tests needs --level symbol and not --dir out; CHARS >= 200)"
 )
 
 // testFileGlobs name the files that hold tests, matched against the base name
@@ -511,6 +511,7 @@ type graphRun struct {
 	Kinds        []string // edge kinds followed (symbol level; calls only at the other levels)
 	Roll         bool     // file or package level with --kinds: imports can be among them
 	Stale        int
+	Summaries    map[string]string         // node key to summary, set by --summaries
 	DepthClamped bool                      // the requested depth was above graphMaxDepth
 	Notes        []string                  // notes that hold for the whole run
 	Sites        func(key string) []string // inbound call sites, symbol level only
@@ -633,6 +634,9 @@ func (r *graphRun) render(show []bool, budget int) string {
 	for _, n := range nodes {
 		b.WriteString(n.text(!r.Tests))
 		b.WriteByte('\n')
+		if s := r.Summaries[n.Key]; s != "" {
+			b.WriteString(summaryLine(s) + "\n")
+		}
 	}
 	for _, e := range edges {
 		b.WriteString(r.edgeText(e))
@@ -777,6 +781,9 @@ func (r *graphRun) testsText(budget int) string {
 		b.WriteByte('\n')
 		for _, n := range shown {
 			fmt.Fprintf(&b, "%s %s %s d%d\n", n.Kind, n.Name, n.where(), n.Depth)
+			if s := r.Summaries[n.Key]; s != "" {
+				b.WriteString(summaryLine(s) + "\n")
+			}
 		}
 		return b.String()
 	}
@@ -807,9 +814,10 @@ type graphJSONNode struct {
 	MoreIn  int    `json:"more_in"`
 	MoreOut int    `json:"more_out"`
 	// how many of the cut neighbours are test symbols (not counted with --tests)
-	MoreInTests  int `json:"more_in_tests,omitempty"`
-	MoreOutTests int `json:"more_out_tests,omitempty"`
-	Unresolved   int `json:"unresolved"`
+	MoreInTests  int    `json:"more_in_tests,omitempty"`
+	MoreOutTests int    `json:"more_out_tests,omitempty"`
+	Unresolved   int    `json:"unresolved"`
+	Summary      string `json:"summary,omitempty"`
 }
 
 type graphJSONEdge struct {
@@ -857,22 +865,24 @@ type graphJSON struct {
 	} `json:"truncated"`
 }
 
-func jsonNode(n *walkNode) graphJSONNode {
-	return graphJSONNode{n.ID, n.Kind, n.Name, n.Path, n.Line, n.Depth, n.MoreIn, n.MoreOut, n.MoreInTests, n.MoreOutTests, n.Unresolved}
+func (r *graphRun) jsonNode(n *walkNode) graphJSONNode {
+	j := jsonNode(n)
+	j.Summary = r.Summaries[n.Key]
+	return j
 }
 
 func (r *graphRun) json() graphJSON {
 	j := graphJSON{Schema: graphSchema, Dir: r.Dir, Depth: r.Depth, Cap: r.Cap, Level: r.Level, Exact: r.Exact, Kinds: r.kindsOrCalls(), TestsOnly: r.Tests, StaleFiles: r.Stale,
 		Nodes: []graphJSONNode{}, Edges: []graphJSONEdge{}, Notes: []string{}}
-	j.Target = jsonNode(r.Res.Nodes[0])
+	j.Target = r.jsonNode(r.Res.Nodes[0])
 	for _, n := range r.Res.Nodes {
-		j.Nodes = append(j.Nodes, jsonNode(n))
+		j.Nodes = append(j.Nodes, r.jsonNode(n))
 	}
 	for _, e := range r.Res.Edges {
 		j.Edges = append(j.Edges, graphJSONEdge{r.Res.Nodes[e.FromIdx].ID, r.Res.Nodes[e.ToIdx].ID, e.Sites, e.Path, e.Line, e.Confidence, e.Provenance, e.Mixed, e.kindsOrCalls(), e.Depth})
 	}
 	for _, n := range r.TestsFound {
-		j.Tests = append(j.Tests, jsonNode(n))
+		j.Tests = append(j.Tests, r.jsonNode(n))
 	}
 	j.Notes = append(j.Notes, r.notesFor(r.Res.Nodes)...)
 	if r.Level != "symbol" && !r.Roll {
@@ -1038,6 +1048,7 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 	kindsFlag := fs.String("kinds", "", "edge kinds to follow, comma list of calls, implements, extends, uses (default calls, implements, extends; uses are the references that are not calls, see `usages`; symbol level only; --level file|package also accepts imports, rolled up from the import edges, and not uses: see deps). implements,extends is the type hierarchy: supertypes with --dir out, subtypes with --dir in")
 	tests := fs.Bool("tests", false, "list the test symbols that reach TARGET (inbound only)")
 	exact := fs.Bool("exact", false, "follow only edges with provenance exact (edge provenance, extractors/README.md 1.7)")
+	summaries := fs.Bool("summaries", false, "show the stored summary of each symbol node (text: an indented line, cut at 120 characters; JSON: a summary field; symbol level)")
 	budget := fs.Int("budget", 10000, "most characters of text output; the farthest nodes are left out first, and the header says how many")
 	asJSON := fs.Bool("json", false, "print JSON (schema code-graph/1; --budget does not apply: the whole walk is printed, with the cap cuts in more_in/more_out and truncated)")
 	pos, err := parseInterspersed(fs, args)
@@ -1144,6 +1155,9 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 		run.DepthClamped = true
 	}
 	run.Stale = staleCount(ctx, st.DB(), root, *level, res.Nodes)
+	if *summaries && *level == "symbol" {
+		run.Summaries = nodeSummaries(ctx, st.DB(), res.Nodes)
+	}
 	if *tests {
 		for _, n := range res.Nodes[1:] {
 			if isTestPath(n.Path) {

@@ -236,11 +236,11 @@ type SearchInput = {
 
 type ShowInput = { symbol: string; source?: boolean; repo?: string }
 
-type GraphInput = { symbol: string; depth?: number; exact?: boolean; repo?: string }
+type GraphInput = { symbol: string; depth?: number; exact?: boolean; summaries?: boolean; repo?: string }
 
-type ImpactInput = { symbol?: string; diff?: string; depth?: number; kinds?: string; limit?: number; exact?: boolean; repo?: string }
+type ImpactInput = { symbol?: string; diff?: string; depth?: number; kinds?: string; limit?: number; exact?: boolean; summaries?: boolean; repo?: string }
 
-type NeighInput = { target: string; direction?: string; depth?: number; cap?: number; level?: string; kinds?: string; tests?: boolean; exact?: boolean; repo?: string }
+type NeighInput = { target: string; direction?: string; depth?: number; cap?: number; level?: string; kinds?: string; tests?: boolean; exact?: boolean; summaries?: boolean; repo?: string }
 
 type UsagesInput = { target: string; kinds?: string; path?: string; via_implementations?: boolean; repo?: string }
 type DepsInput = { target: string; direction?: string; depth?: number; level?: string; kinds?: string; external?: boolean; cycles?: boolean; cap?: number; exact?: boolean; repo?: string }
@@ -371,6 +371,7 @@ function graphArgv(cmd: 'callers' | 'callees' | 'impact', i: GraphInput): string
   const argv: string[] = [cmd]
   if (cmd === 'impact') argv.push('--depth', String(Math.min(Math.max(Math.trunc(i.depth ?? 3) || 3, 1), 10)))
   if (i.exact === true) argv.push('--exact')
+  if (i.summaries === true) argv.push('--summaries')
   argv.push('--', i.symbol)
   return argv
 }
@@ -392,6 +393,10 @@ export function impactArgv(i: ImpactInput): { argv: string[] } | { refuse: strin
     argv.push('--kinds', ks.join(','))
   }
   if (i.exact === true) argv.push('--exact')
+  if (i.summaries === true) {
+    if (!hasSymbol) return { refuse: 'summaries applies only with symbol, not diff.' }
+    argv.push('--summaries')
+  }
   if (hasSymbol) {
     if (i.limit !== undefined) return { refuse: 'limit applies only with diff.' }
     argv.push('--', i.symbol as string)
@@ -433,6 +438,7 @@ export function neighArgv(i: NeighInput): { argv: string[] } | { refuse: string 
   if (i.kinds !== undefined) argv.push('--kinds', String(i.kinds).split(',').map((k) => k.trim()).join(','))
   if (tests) argv.push('--tests')
   if (i.exact === true) argv.push('--exact')
+  if (i.summaries === true) argv.push('--summaries')
   argv.push('--', i.target)
   return { argv }
 }
@@ -860,19 +866,20 @@ export const register: Register = (on, options) => {
       isDeferred: false,
     })
     const EXACT = { type: 'boolean', description: 'Follow only edges with provenance exact; leave out inferred and unknown ones. Default false: every edge, each tagged.' } as const
+    const SUMMARIES = { type: 'boolean', description: 'Add the stored one-line summary of each symbol listed (empty when none is stored). Default false.' } as const
     const SYMBOL = { type: 'string', description: 'Qualified name, name, or path:line. A file path means the top-level code of that file.' } as const
     await $.tool.register({
       name: 'callers',
       description:
         "Find who calls a symbol instead of grepping its name: returns resolved call edges, one per call site as path:line, the calling function and [source confidence reason]; exact is resolved, alias went through an alias, candidate needs checking, dynamic cannot be resolved statically. Use it before changing a function.",
-      inputSchema: { type: 'object', properties: { symbol: SYMBOL, exact: EXACT, repo: REPO }, required: ['symbol'] },
+      inputSchema: { type: 'object', properties: { symbol: SYMBOL, exact: EXACT, summaries: SUMMARIES, repo: REPO }, required: ['symbol'] },
       isDeferred: false,
     })
     await $.tool.register({
       name: 'callees',
       description:
         "List what a function calls, from the call graph, instead of reading its body: one line per call site with path:line, the callee and [source confidence reason]. Pass a file path for that file's top-level calls. Dynamic calls (& $var, Invoke-Expression) show their expression with confidence dynamic.",
-      inputSchema: { type: 'object', properties: { symbol: SYMBOL, exact: EXACT, repo: REPO }, required: ['symbol'] },
+      inputSchema: { type: 'object', properties: { symbol: SYMBOL, exact: EXACT, summaries: SUMMARIES, repo: REPO }, required: ['symbol'] },
       isDeferred: false,
     })
     await $.tool.register({
@@ -888,6 +895,7 @@ export const register: Register = (on, options) => {
           kinds: { type: 'string', description: 'Comma list of calls, implements, extends, imports (default calls). implements and extends add the implementations of an interface method; imports add the files that import the file or package of the symbol.' },
           limit: { type: 'number', description: 'Only with diff: most call sites listed per changed symbol, 1 to 100.' },
           exact: EXACT,
+          summaries: { ...SUMMARIES, description: SUMMARIES.description + ' Only with symbol.' },
           repo: REPO,
         },
       },
@@ -908,6 +916,7 @@ export const register: Register = (on, options) => {
           kinds: { type: 'string', description: 'Edge kinds to follow, comma list of calls, implements, extends, uses (default calls, implements, extends; at level file or package imports too, rolled up from the import edges, see deps; uses are the references that are not calls, see usages; symbol level, not at file or package). implements,extends is the type hierarchy.' },
           tests: { type: 'boolean', description: 'List the test symbols that reach the target within depth (callers only).' },
           exact: EXACT,
+          summaries: SUMMARIES,
           repo: REPO,
         },
         required: ['target'],

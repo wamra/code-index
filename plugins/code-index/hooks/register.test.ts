@@ -151,6 +151,44 @@ test('exact adds --exact to callers, callees, impact and path, and only when it 
   ])
 })
 
+test('summaries adds --summaries to callers, callees, impact and graph, only when it is true, and impact refuses it with diff', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  const registered: { name: string; inputSchema: { properties: Record<string, { type?: string }> } }[] = []
+  on('process.run', (_, e) => {
+    seen.push(e.argv.slice(4))
+    return OK('lib.ps1:10  Invoke-Helper  [lsp+ast exact] [exact]')
+  })
+  on('tool.register', (_, e) => {
+    registered.push(e as never)
+    return { value: { tool: 'x' } }
+  })
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  for (const n of ['callers', 'callees', 'impact', 'graph']) {
+    expect(registered.find((t) => t.name === n)?.inputSchema.properties.summaries?.type).toBe('boolean')
+  }
+  expect(registered.find((t) => t.name === 'path')?.inputSchema.properties.summaries).toBeUndefined()
+  await $.tool.call({ tool: 'mcp__code-index__callers', symbol: 'Get-Widget', summaries: true })
+  await $.tool.call({ tool: 'mcp__code-index__callees', symbol: 'Get-Widget', exact: true, summaries: true })
+  await $.tool.call({ tool: 'mcp__code-index__impact', symbol: 'Get-Widget', depth: 2, summaries: true })
+  await $.tool.call({ tool: 'mcp__code-index__graph', target: 'Get-Widget', summaries: true })
+  await $.tool.call({ tool: 'mcp__code-index__callers', symbol: 'Get-Widget', summaries: false })
+  await $.tool.call({ tool: 'mcp__code-index__callers', symbol: 'Get-Widget', summaries: 'yes' })
+  expect(seen.length).toBe(6)
+  expect((await call($ as never, 'impact', { diff: 'HEAD', summaries: true })).deny).toContain('summaries applies only with symbol')
+  expect(seen.length).toBe(6)
+  expect(seen).toEqual([
+    ['callers', '--summaries', '--', 'Get-Widget'],
+    ['callees', '--exact', '--summaries', '--', 'Get-Widget'],
+    ['impact', '--depth', '2', '--summaries', '--', 'Get-Widget'],
+    ['graph', '--summaries', '--', 'Get-Widget'],
+    ['callers', '--', 'Get-Widget'],
+    ['callers', '--', 'Get-Widget'],
+  ])
+})
+
 test('graph builds its argv from validated input, with the target after -- and numbers clamped', async ($, on) => {
   const seen: (readonly string[])[] = []
   const registered: { name: string; inputSchema: { properties: Record<string, { type?: string; enum?: string[] }>; required?: string[] } }[] = []
