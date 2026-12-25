@@ -1508,6 +1508,18 @@ test('similar builds its argv with the symbol after -- and clamps k', async ($, 
   ])
 })
 
+test('search with a scope that holds no hit still says how big the scope was', async ($, on) => {
+  on('process.run', () => OK(JSON.stringify({ hits: [], route: 'fts', scope: { symbol: 'Gamma', dir: 'both', depth: 3, symbols: 4, cut: 2, stale_files: 1 } })))
+  on('tool.register', () => ({ value: { tool: 'x' } }))
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const out = await $.tool.call({ tool: 'mcp__code-index__search', query: 'zzz', within: 'Gamma' })
+  const text = String((out as { result?: unknown }).result)
+  expect(text).toContain('scope: 4 symbols within depth 3 (both) of Gamma; the walk was cut: 2 neighbours left out; 1 of its files changed since indexing')
+  expect(text).toContain('No matching symbols, files or text.')
+})
+
 test('deps validates its enums, bounds its numbers and passes the target after --', async ($, on) => {
   const seen: string[][] = []
   const registered: { name: string; inputSchema: { required?: string[]; properties: Record<string, { enum?: string[]; type?: string }> } }[] = []

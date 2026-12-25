@@ -43,12 +43,17 @@ func resolveScope(ctx context.Context, st *store.Store, root, arg, dir string, d
 	if !ok {
 		return nil, false
 	}
-	res, err := walkGraph(newSymGraph(ctx, st.DB(), false, []string{"calls"}), symRowNode(sym), dir, depth, scopeNodeCap)
+	// like graph: a symbol with no call edge (a variable a path:line landed on) stands for its enclosing function
+	target, note := climbToCallable(ctx, st.DB(), symRowNode(sym), []string{"calls"})
+	if note != "" {
+		fmt.Fprintf(errw, "search: %s\n", note)
+	}
+	res, err := walkGraph(newSymGraph(ctx, st.DB(), false, []string{"calls"}), target, dir, depth, scopeNodeCap)
 	if err != nil {
 		fmt.Fprintf(errw, "search: %v\n", err)
 		return nil, false
 	}
-	sc := &searchScope{Symbol: sym.Qualified, Dir: dir, Depth: depth, Cut: res.Cut}
+	sc := &searchScope{Symbol: target.Name, Dir: dir, Depth: depth, Cut: res.Cut}
 	for _, n := range res.Nodes {
 		if len(n.Key) > 1 && n.Key[0] == 's' {
 			if id, err := strconv.ParseInt(n.Key[1:], 10, 64); err == nil {

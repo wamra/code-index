@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wamra/code-index/internal/store"
 )
 
 func TestSearchWithinScopesHitsToTheNeighbourhood(t *testing.T) {
@@ -124,5 +127,34 @@ func TestSearchRankCentralityFlagAndConfig(t *testing.T) {
 	}
 	if out := mustOK(t, "search", "function", "--mode", "fts", "--k", "20", "--rank-centrality=false"); strings.Contains(out, "centrality") {
 		t.Errorf("--rank-centrality=false not honoured:\n%s", out)
+	}
+}
+
+// search.include_peers does not carry a scope over to other repos: the peers' ids differ.
+func TestSearchWithinIgnoresIncludePeers(t *testing.T) {
+	e := newPeerEnv(t)
+	cur, peer := e.repo(t, "cur"), e.repo(t, "peer")
+	seed(t, cur, "", widgets("A", 2), "")
+	seed(t, peer, "", widgets("B", 2), "")
+	e.central["paths"] = map[string]any{"peers": []string{peer}}
+	e.central["search"] = map[string]any{"include_peers": true}
+	e.write(t)
+	if r, _, _ := searchAt(t, cur); len(r.Hits) != 4 {
+		t.Fatalf("include_peers must search the peers: %v", quals(r.Hits))
+	}
+	// the seeded symbols have no line columns, which `show`-style lookups read
+	st, err := store.Open(filepath.Join(cur, ".index", "code.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.DB().Exec(`UPDATE symbols SET start_line = 0, start_col = 0, end_line = 0, end_col = 0`)
+	st.Close()
+	t.Chdir(cur)
+	code, out, errw := cli(t, "search", "widget", "--mode", "fts", "--within", "AWidget1")
+	if code != 0 || strings.Contains(out, "(repo:") || !strings.Contains(out, "scope: 1 symbols within depth 3 (both) of AWidget1") || !strings.Contains(errw, "search.include_peers is ignored") {
+		t.Errorf("within with include_peers: %d\n%s\n%s", code, out, errw)
+	}
+	if strings.Contains(out, "BWidget") {
+		t.Errorf("a peer's hit under a scope:\n%s", out)
 	}
 }

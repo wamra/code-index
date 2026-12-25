@@ -118,6 +118,11 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 	if peersSet {
 		withConfigured = *peers
 	}
+	if scope != nil && withConfigured {
+		// the scope holds symbol ids of this repo; a peer's index has others
+		fmt.Fprintln(errw, "search: --within searches this repo only; search.include_peers is ignored for this call")
+		withConfigured = false
+	}
 	if withConfigured || len(peerDirs) > 0 {
 		roots, err := peerRoots(cfg, withConfigured, peerDirs, root)
 		if err != nil {

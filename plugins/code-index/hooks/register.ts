@@ -343,7 +343,9 @@ function formatHits(stdout: string): string {
     return clip(stdout.trim() || 'No output from code-index.', MAX_TEXT)
   }
   const hits = parsed.hits ?? []
-  if (hits.length === 0) return 'No matching symbols, files or text.'
+  const sc = parsed.scope
+  const scopeLine = sc ? `scope: ${sc.symbols} symbols within depth ${sc.depth} (${sc.dir}) of ${sc.symbol}; ${sc.cut > 0 ? `the walk was cut: ${sc.cut} neighbours left out` : 'the walk was whole'}${sc.stale_files > 0 ? `; ${sc.stale_files} of its files changed since indexing` : ''}\n` : ''
+  if (hits.length === 0) return `${scopeLine}No matching symbols, files or text.`
   const lines = hits.map((h, n) => {
     const where = `${h.path ?? '?'}${h.line ? `:${h.line}` : ''}`
     if (h.target_kind === 'text') {
@@ -359,8 +361,7 @@ function formatHits(stdout: string): string {
     return rows.join('\n')
   })
   const route = parsed.route ? `route: ${parsed.route}\n` : ''
-  const sc = parsed.scope
-  const scope = sc ? `scope: ${sc.symbols} symbols within depth ${sc.depth} (${sc.dir}) of ${sc.symbol}; ${sc.cut > 0 ? `the walk was cut: ${sc.cut} neighbours left out` : 'the walk was whole'}${sc.stale_files > 0 ? `; ${sc.stale_files} of its files changed since indexing` : ''}\n` : ''
+  const scope = scopeLine
   return `${route}${scope}${lines.join('\n')}\n\nRead one with the show tool (qualified name, name or path:line). Paths are relative to the repo root.`
 }
 
