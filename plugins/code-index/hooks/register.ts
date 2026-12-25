@@ -13,6 +13,7 @@ const DEPS = 'mcp__code-index__deps'
 const CHUNKS = 'mcp__code-index__chunks'
 const SUMMARIZE = 'mcp__code-index__summarize'
 const PATH = 'mcp__code-index__path'
+const SIMILAR = 'mcp__code-index__similar'
 const STATUS = 'mcp__code-index__status'
 const MAP = 'mcp__code-index__map'
 const REINDEX = 'mcp__code-index__reindex'
@@ -227,6 +228,9 @@ type SearchInput = {
   path?: string
   k?: number
   peers?: boolean
+  within?: string
+  within_direction?: string
+  within_depth?: number
   repo?: string
 }
 
@@ -248,6 +252,8 @@ type ChunksInput = { target: string; limit?: number; repo?: string }
 type SummarizeInput = { target: string; repo?: string }
 
 type PathInput = { from: string; to: string; exact?: boolean; repo?: string }
+
+type SimilarInput = { symbol: string; k?: number; path?: string; same_file?: boolean; repo?: string }
 
 type RepoInput = { repo?: string }
 
@@ -320,12 +326,17 @@ function searchArgv(i: SearchInput): string[] {
   if (i.lang) argv.push('--lang', i.lang)
   if (i.path) argv.push('--path', i.path)
   if (i.peers === true) argv.push('--peers')
+  if (i.within) {
+    argv.push('--within', i.within)
+    if (i.within_direction) argv.push('--within-dir', i.within_direction)
+    if (i.within_depth !== undefined) argv.push('--within-depth', String(Math.min(Math.max(Math.trunc(i.within_depth) || 3, 1), 10)))
+  }
   argv.push('--', i.query)
   return argv
 }
 
 function formatHits(stdout: string): string {
-  let parsed: { hits?: Hit[]; route?: string }
+  let parsed: { hits?: Hit[]; route?: string; scope?: { symbol: string; dir: string; depth: number; symbols: number; cut: number; stale_files: number } }
   try {
     parsed = JSON.parse(stdout)
   } catch {
@@ -348,7 +359,9 @@ function formatHits(stdout: string): string {
     return rows.join('\n')
   })
   const route = parsed.route ? `route: ${parsed.route}\n` : ''
-  return `${route}${lines.join('\n')}\n\nRead one with the show tool (qualified name, name or path:line). Paths are relative to the repo root.`
+  const sc = parsed.scope
+  const scope = sc ? `scope: ${sc.symbols} symbols within depth ${sc.depth} (${sc.dir}) of ${sc.symbol}; ${sc.cut > 0 ? `the walk was cut: ${sc.cut} neighbours left out` : 'the walk was whole'}${sc.stale_files > 0 ? `; ${sc.stale_files} of its files changed since indexing` : ''}\n` : ''
+  return `${route}${scope}${lines.join('\n')}\n\nRead one with the show tool (qualified name, name or path:line). Paths are relative to the repo root.`
 }
 
 // "callers", "callees" and "impact" print one line per call edge:
@@ -493,6 +506,15 @@ function summarizeArgv(i: SummarizeInput): string[] {
 // "path" prints the shortest call chain from one symbol to another; both go after "--" like the other symbols.
 function pathArgv(i: PathInput): string[] {
   return ['path', ...(i.exact === true ? ['--exact'] : []), '--', i.from, i.to]
+}
+
+// "similar" prints the code nearest to a symbol by stored vector; the symbol goes after "--" like the other tools.
+export function similarArgv(i: SimilarInput): string[] {
+  const argv = ['similar', '--k', String(Math.min(Math.max(Math.trunc(i.k ?? 10) || 10, 1), 30))]
+  if (i.path) argv.push('--path', i.path)
+  if (i.same_file === true) argv.push('--same-file')
+  argv.push('--', i.symbol)
+  return argv
 }
 
 // "status" is stats --brief: counts, summaries, embedder and how many files changed since indexing.
@@ -783,6 +805,9 @@ export const register: Register = (on, options) => {
           path: { type: 'string', description: "Only files whose path matches. Plain text is a substring ('Widgets/'). Text with * ? or [ is a glob on the repo-relative path: no slash matches the base name at any depth ('*_test.go'), a slash anchors at the repo root, ** crosses directories ('internal/**/*.go'). A leading 're:' is a Go regular expression tested unanchored on the path, case-sensitive ('re:^cmd/.*\\.go$')." },
           k: { type: 'number', description: 'Hits to return, 1 to 30 (default 10).' },
           peers: { type: 'boolean', description: 'Also search the peer repos the config lists (read-only). Default false: this repo only.' },
+          within: { type: 'string', description: 'Only hits in the call-graph neighbourhood of this symbol (qualified name, name, or path:line). Not with peers.' },
+          within_direction: { type: 'string', enum: NEIGH_DIRECTIONS, description: 'With within: in = what reaches it, out = what it reaches, both (default).' },
+          within_depth: { type: 'number', description: 'With within: hops to walk, 1 to 10 (default 3).' },
           repo: REPO,
         },
         required: ['query'],
@@ -958,6 +983,23 @@ export const register: Register = (on, options) => {
       isDeferred: false,
     })
     await $.tool.register({
+      name: 'similar',
+      description:
+        "Find code that does what a symbol does, by stored vectors, before a refactor or to spot duplicates: the nearest symbols, other files first (same_file includes its own). Needs embeddings.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          symbol: SYMBOL,
+          k: { type: 'number', description: 'Symbols to return, 1 to 30 (default 10).' },
+          path: { type: 'string', description: 'Only files whose path matches (substring, glob or re: regex, as for search).' },
+          same_file: { type: 'boolean', description: "Also list symbols of the symbol's own file. Default false." },
+          repo: REPO,
+        },
+        required: ['symbol'],
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
       name: 'status',
       description:
         "Check whether the repo's code index exists and is current before trusting or distrusting search results: files, symbols, edges, chunks, summaries, whether semantic search is on, and how many indexed files changed or were deleted on disk (STALE). Read-only, a few lines. The index refreshes itself unless automatic indexing is off.",
@@ -998,6 +1040,8 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: SEARCH }, async ($, e) => {
     const i = e as unknown as SearchInput
     if (typeof i.query !== 'string' || i.query.trim() === '') return { deny: 'query is required.' }
+    if (i.within_direction !== undefined && !NEIGH_DIRECTIONS.includes(i.within_direction)) return { deny: `within_direction must be one of ${NEIGH_DIRECTIONS.join(', ')}.` }
+    if (i.within && i.peers === true) return { deny: 'within does not combine with peers.' }
     const r = await run($, bin, searchArgv(i), i.repo)
     return { result: leadLine() + (r.ok ? formatHits(r.text) : r.text), ...(r.ok ? {} : { isError: true as const }) } as never
   }).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
@@ -1028,6 +1072,13 @@ export const register: Register = (on, options) => {
     if (typeof i.from !== 'string' || i.from.trim() === '' || typeof i.to !== 'string' || i.to.trim() === '') return { deny: 'from and to are required.' }
     const r = await run($, bin, pathArgv(i), i.repo)
     return { result: leadLine() + clip(r.ok ? r.text.trim() || `No call path from ${i.from} to ${i.to}.` : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+  }).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
+
+  on('tool.call', { tool: SIMILAR }, async ($, e) => {
+    const i = e as unknown as SimilarInput
+    if (typeof i.symbol !== 'string' || i.symbol.trim() === '') return { deny: 'symbol is required.' }
+    const r = await run($, bin, similarArgv(i), i.repo)
+    return { result: leadLine() + clip(r.text.trim() || `Nothing similar to ${i.symbol}.`, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
   }).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
 
   on('tool.call', { tool: STATUS }, async ($, e) => {

@@ -366,7 +366,7 @@ test('the summarize tool runs one bounded summarize of the named target, with a 
 
   const tool = registered.find((t) => t.name === 'summarize')
   expect(tool?.description).toContain('CALLS THE CONFIGURED MODEL')
-  expect(registered.map((t) => t.name)).toEqual(['search', 'show', 'chunks', 'summarize', 'callers', 'callees', 'impact', 'graph', 'usages', 'deps', 'map', 'path', 'status', 'reindex'])
+  expect(registered.map((t) => t.name)).toEqual(['search', 'show', 'chunks', 'summarize', 'callers', 'callees', 'impact', 'graph', 'usages', 'deps', 'map', 'path', 'similar', 'status', 'reindex'])
 
   const ok = await $.tool.call({ tool: 'mcp__code-index__summarize', target: 'Get-Widget', repo: '/work/repo' })
   expect(seen).toEqual([['summarize', '--limit', '5', '--quiet', '--', 'Get-Widget']])
@@ -760,7 +760,7 @@ test('every tool description is short, and the lookup tools say what they replac
   } as never)
   on('process.run', () => OK_RESULT('{"state":"none"}'))
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
-  expect(registered.map((t) => t.name).sort()).toEqual(['callees', 'callers', 'chunks', 'deps', 'graph', 'impact', 'map', 'path', 'reindex', 'search', 'show', 'status', 'summarize', 'usages'])
+  expect(registered.map((t) => t.name).sort()).toEqual(['callees', 'callers', 'chunks', 'deps', 'graph', 'impact', 'map', 'path', 'reindex', 'search', 'show', 'similar', 'status', 'summarize', 'usages'])
   for (const t of registered) {
     const words = (t.description ?? '').split(/\s+/).length
     expect(words).toBeLessThanOrEqual(62)
@@ -1442,6 +1442,71 @@ test('S-limit-09 The plugin passes its limit and warm-up options to the binary',
   expect(spawnEnv).toEqual(want)
 })
 
+
+test('search passes within, within_direction and within_depth, and shows the scope line', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  const registered: { name: string; inputSchema: { properties: Record<string, { type?: string; enum?: string[] }> } }[] = []
+  on('process.run', (_, e) => {
+    seen.push(e.argv.slice(4))
+    return OK(
+      JSON.stringify({
+        hits: [{ target_kind: 'symbol', name: 'Beta', qualified_name: 'Beta', kind: 'function', path: 'cycle.ps1', line: 4, score: 0.5 }],
+        route: 'fts',
+        scope: { symbol: 'Gamma', dir: 'in', depth: 1, symbols: 3, cut: 0, stale_files: 0 },
+      }),
+    )
+  })
+  on('tool.register', (_, e) => {
+    registered.push(e as never)
+    return { value: { tool: 'x' } }
+  })
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const props = registered.find((t) => t.name === 'search')?.inputSchema.properties
+  expect(props?.within?.type).toBe('string')
+  expect(props?.within_direction?.enum).toEqual(['in', 'out', 'both'])
+  expect(props?.within_depth?.type).toBe('number')
+  const out = await $.tool.call({ tool: 'mcp__code-index__search', query: 'beta', within: 'Gamma', within_direction: 'in', within_depth: 99 })
+  expect(String((out as { result?: unknown }).result)).toContain('scope: 3 symbols within depth 1 (in) of Gamma; the walk was whole')
+  await $.tool.call({ tool: 'mcp__code-index__search', query: 'beta', within: 'Gamma' })
+  await $.tool.call({ tool: 'mcp__code-index__search', query: 'beta' })
+  const bad = await $.tool.call({ tool: 'mcp__code-index__search', query: 'beta', within: 'Gamma', within_direction: 'sideways' })
+  expect((bad as { deny?: string }).deny).toContain('within_direction')
+  expect(seen).toEqual([
+    ['search', '--json', '--k', '10', '--within', 'Gamma', '--within-dir', 'in', '--within-depth', '10', '--', 'beta'],
+    ['search', '--json', '--k', '10', '--within', 'Gamma', '--', 'beta'],
+    ['search', '--json', '--k', '10', '--', 'beta'],
+  ])
+})
+
+test('similar builds its argv with the symbol after -- and clamps k', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  const registered: { name: string; inputSchema: { properties: Record<string, { type?: string }>; required?: string[] } }[] = []
+  on('process.run', (_, e) => {
+    seen.push(e.argv.slice(4))
+    return OK('[0.912] function Dup  d1.ps1:1\nbasis: 1 chunk(s) of Alpha against 9 stored vectors; score is 1 - L2 distance')
+  })
+  on('tool.register', (_, e) => {
+    registered.push(e as never)
+    return { value: { tool: 'x' } }
+  })
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  expect(registered.find((t) => t.name === 'similar')?.inputSchema.required).toEqual(['symbol'])
+  const out = await $.tool.call({ tool: 'mcp__code-index__similar', symbol: 'Alpha' })
+  expect(String((out as { result?: unknown }).result)).toContain('function Dup  d1.ps1:1')
+  await $.tool.call({ tool: 'mcp__code-index__similar', symbol: '-x', k: 99, path: 'src/', same_file: true })
+  const bad = await $.tool.call({ tool: 'mcp__code-index__similar', symbol: ' ' })
+  expect((bad as { deny?: string }).deny).toBe('symbol is required.')
+  expect(seen).toEqual([
+    ['similar', '--k', '10', '--', 'Alpha'],
+    ['similar', '--k', '30', '--path', 'src/', '--same-file', '--', '-x'],
+  ])
+})
 
 test('deps validates its enums, bounds its numbers and passes the target after --', async ($, on) => {
   const seen: string[][] = []
