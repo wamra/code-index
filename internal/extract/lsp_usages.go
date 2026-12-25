@@ -53,10 +53,14 @@ var usageTypeKinds = map[string]bool{"class": true, "struct": true, "interface":
 // usageTarget is a symbol asked for its references, and what came back.
 type usageTarget struct {
 	target
+	kind     string
 	typeLike bool
 	sites    []lsp.Position // zero-based, in siteFile order
 	siteFile []string
 }
+
+// declared is an indexed symbol whose name sits at a position.
+type declared struct{ name, kind string }
 
 type siteKey struct {
 	file      string
@@ -139,9 +143,9 @@ func (e *edgeRun) usages(ctx context.Context, known []Record) error {
 
 // usageTargets groups the symbols of known that can be referenced by file, in
 // known's order, and collects the position of every symbol's name per file.
-func usageTargets(known []Record) (order []string, byFile map[string][]*usageTarget, decl map[siteKey]bool) {
+func usageTargets(known []Record) (order []string, byFile map[string][]*usageTarget, decl map[siteKey][]declared) {
 	byFile = map[string][]*usageTarget{}
-	decl = map[siteKey]bool{}
+	decl = map[siteKey][]declared{}
 	for _, r := range known {
 		if !r.IsSymbol() || r.Name == "" || r.File == "" {
 			continue
@@ -154,7 +158,8 @@ func usageTargets(known []Record) (order []string, byFile map[string][]*usageTar
 		if line == 0 {
 			line, col = r.Line, r.Col
 		}
-		decl[siteKey{r.File, line - 1, max(col-1, 0)}] = true
+		k := siteKey{r.File, line - 1, max(col-1, 0)}
+		decl[k] = append(decl[k], declared{r.Name, kind})
 		if usageSkipKinds[kind] {
 			continue
 		}
@@ -163,6 +168,7 @@ func usageTargets(known []Record) (order []string, byFile map[string][]*usageTar
 		}
 		byFile[r.File] = append(byFile[r.File], &usageTarget{
 			target:   target{name: r.Name, file: r.File, line: line - 1, col: max(col-1, 0)},
+			kind:     kind,
 			typeLike: usageTypeKinds[kind],
 		})
 	}
@@ -172,7 +178,7 @@ func usageTargets(known []Record) (order []string, byFile map[string][]*usageTar
 // usageRun is the state of the usage stage.
 type usageRun struct {
 	e         *edgeRun
-	decl      map[siteKey]bool
+	decl      map[siteKey][]declared
 	order     []string
 	byFile    map[string][]*usageTarget
 	kinds     map[*usageTarget][]string // per site, parallel to usageTarget.sites
@@ -253,8 +259,8 @@ func (ur *usageRun) references(parent, stage context.Context) (cut bool, err err
 					continue // the declaration itself
 				}
 				k := siteKey{f, p.Line, p.Character}
-				if ur.decl[k] || seen[k] {
-					continue // the name of an indexed symbol is a declaration, not a use
+				if ur.isDeclarationOf(k, t) || seen[k] {
+					continue // the name of an indexed symbol of the same name and kind: a declaration, not a use
 				}
 				seen[k] = true
 				t.sites = append(t.sites, p)
@@ -388,4 +394,17 @@ func (ur *usageRun) emit() {
 			}
 		}
 	}
+}
+
+// isDeclarationOf reports whether the reference at k sits on the name of an indexed
+// symbol that has the target's name and kind: an implementation or an override that
+// a server lists among the references of an interface method, not a use. A symbol of
+// another kind there is a use (an embedded field Base refers to the type Base).
+func (ur *usageRun) isDeclarationOf(k siteKey, t *usageTarget) bool {
+	for _, d := range ur.decl[k] {
+		if d.name == t.name && d.kind == t.kind {
+			return true
+		}
+	}
+	return false
 }

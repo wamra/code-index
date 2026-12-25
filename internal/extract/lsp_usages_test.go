@@ -280,3 +280,31 @@ func TestUsagesCancelledContextIsReturned(t *testing.T) {
 		t.Error("a cancelled context must end Edges with an error")
 	}
 }
+
+// A reference on the name of an indexed symbol with the target's name and kind is the
+// declaration of an implementation (a server lists those among the references of an
+// interface method); with another kind it is a use (an embedded field Base refers to
+// the type Base).
+func TestUsagesDeclarationFilterIsByNameAndKind(t *testing.T) {
+	known := []Record{
+		{T: TypeSymbol, File: "/w/a.go", Name: "Base", Kind: "struct", Line: 1, Col: 6, SelLine: 1, SelCol: 6},
+		{T: TypeSymbol, File: "/w/a.go", Name: "Area", Kind: "method", Line: 2, Col: 2, SelLine: 2, SelCol: 2},
+		{T: TypeSymbol, File: "/w/a.go", Name: "Rect", Kind: "struct", Line: 5, Col: 6, SelLine: 5, SelCol: 6},
+		{T: TypeSymbol, File: "/w/a.go", Name: "Base", Kind: "field", Line: 6, Col: 2, SelLine: 6, SelCol: 2},
+		{T: TypeSymbol, File: "/w/a.go", Name: "Area", Kind: "method", Line: 8, Col: 14, SelLine: 8, SelCol: 14},
+	}
+	_, byFile, decl := usageTargets(known)
+	ur := &usageRun{decl: decl}
+	by := map[string]*usageTarget{}
+	for _, t := range byFile["/w/a.go"] {
+		by[t.name+"/"+t.kind] = t
+	}
+	embedded := siteKey{"/w/a.go", 5, 1} // the field Base of Rect: zero-based position of the name
+	if ur.isDeclarationOf(embedded, by["Base/struct"]) {
+		t.Error("the embedded field Base was dropped as a declaration of the struct Base")
+	}
+	impl := siteKey{"/w/a.go", 7, 13} // another method Area
+	if !ur.isDeclarationOf(impl, by["Area/method"]) {
+		t.Error("an implementing method Area was kept as a use of the interface method")
+	}
+}
