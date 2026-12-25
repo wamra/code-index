@@ -879,6 +879,9 @@ func hydrate(ctx context.Context, db *sql.DB, ranked []cand, q string, o Opts, k
 			if err == nil && !found {
 				err = sql.ErrNoRows
 			}
+			if err == nil && o.scope != nil && !o.matchInScope(ctx, db, h.FileID, h.MatchLine) {
+				continue // the window overlaps the scope but the line that matched lies outside it
+			}
 			if err == nil {
 				// overlapping windows repeat each other: a window whose best line lies in a window
 				// already listed adds nothing, and a file shows at most bodyPerFile windows

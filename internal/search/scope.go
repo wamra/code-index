@@ -171,3 +171,11 @@ GROUP BY e.dst_symbol_id, caller) GROUP BY dst`, string(js))
 	sort.SliceStable(leg, func(i, j int) bool { return leg[i].score > leg[j].score })
 	return rrf(o.Tuning.RRFK, ranked, leg), leg, nil
 }
+
+// matchInScope reports whether line (1-based) of file lies inside a scope symbol.
+func (o Opts) matchInScope(ctx context.Context, db *sql.DB, fileID int64, line int) bool {
+	var one int
+	err := db.QueryRowContext(ctx, `SELECT 1 FROM symbols ss WHERE ss.file_id = ? AND ss.id IN (SELECT value FROM json_each(?))
+AND ss.start_line + 1 <= ? AND ss.end_line + 1 >= ? LIMIT 1`, fileID, o.scope.json, line, line).Scan(&one)
+	return err == nil
+}

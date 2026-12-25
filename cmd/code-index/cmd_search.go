@@ -30,17 +30,27 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 	explain := fs.Bool("explain", false, "with --json: add an explain object (search-explain/1): the route and why, per-stage timing, each leg's rank and own score for the hits and for up to 200 candidates, cosines of the hits to the query, and their position in the `vectors` map when one was made; the run is not written to the statistics log")
 	explainTerms := fs.Bool("explain-terms", false, "with --explain: also embed each query term on its own and give its cosine to the hits")
 	peers := fs.Bool("peers", false, "also search paths.peers (read-only); --peers=false switches search.include_peers off for this call")
+	within := fs.String("within", "", "only hits in the call-graph neighbourhood of SYMBOL (resolved like graph's TARGET)")
+	withinDir := fs.String("within-dir", "both", "with --within: in (everything that reaches SYMBOL), out (everything it reaches) or both")
+	withinDepth := fs.Int("within-depth", scopeDefaultDepth, "with --within: hops to walk (1 to 10)")
+	rankCentrality := fs.Bool("rank-centrality", false, "add a call-graph fan-in leg to the ranking (config: search.rank_centrality); --rank-centrality=false turns the config key off for this call")
 	var peerDirs stringList
 	fs.Var(&peerDirs, "peer", "also search the repo at DIR, read-only (repeatable)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
 	}
-	kSet, peersSet := false, false
+	kSet, peersSet, centralSet, withinOpt := false, false, false, false
 	fs.Visit(func(f *flag.Flag) {
 		kSet = kSet || f.Name == "k"
 		peersSet = peersSet || f.Name == "peers"
+		centralSet = centralSet || f.Name == "rank-centrality"
+		withinOpt = withinOpt || f.Name == "within-dir" || f.Name == "within-depth"
 	})
+	if (*within == "" && withinOpt) || (*within != "" && (*withinDepth < 1 || (*withinDir != "in" && *withinDir != "out" && *withinDir != "both") || *peers || len(peerDirs) > 0)) {
+		fmt.Fprintln(errw, scopeUsage)
+		return 2
+	}
 	if len(pos) == 0 {
 		fmt.Fprintln(errw, "search: QUERY is required")
 		return 2
@@ -88,6 +98,22 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 		ex = &explainReq{rec: &search.Explain{}, terms: *explainTerms, emb: emb, query: query, mode: asked, st: st}
 		opts.Explain = ex.rec
 	}
+	if centralSet {
+		opts.Centrality = *rankCentrality
+	} else {
+		opts.Centrality = cfg.Search.RankCentralityOn()
+	}
+	var scope *searchScope
+	if *within != "" {
+		var ok bool
+		if scope, ok = resolveScope(context.Background(), st, root, *within, *withinDir, min(*withinDepth, graphMaxDepth), errw); !ok {
+			return 1
+		}
+		opts.Scope = scope.IDs
+		if *withinDepth > graphMaxDepth {
+			fmt.Fprintf(errw, "search: --within-depth limited to %d\n", graphMaxDepth)
+		}
+	}
 	withConfigured := cfg.Search.IncludePeersOn()
 	if peersSet {
 		withConfigured = *peers
@@ -106,7 +132,7 @@ func cmdSearch(args []string, out, errw io.Writer) int {
 		return searchFailure(errw, err, cfg)
 	}
 	took := time.Since(started)
-	rc := printHits(hits, route, *asJSON, ex.doc(hits, route, took, ""), out, errw)
+	rc := printHits(hits, route, *asJSON, ex.doc(hits, route, took, ""), scope, out, errw)
 	if ex == nil && rc == 0 { // an explained search is a test query: it stays out of the statistics
 		if rec := metricsFor(st, errw); rec != nil {
 			logSearch(rec, asked, route, limit, took, timing, hits, searchSaving(cw, root, hits))
@@ -162,7 +188,7 @@ func searchFailure(errw io.Writer, err error, cfg config.Config) int {
 }
 
 // printHits prints the hits of one repo.
-func printHits(hits []search.Hit, route string, asJSON bool, explain *search.ExplainDoc, out, errw io.Writer) int {
+func printHits(hits []search.Hit, route string, asJSON bool, explain *search.ExplainDoc, scope *searchScope, out, errw io.Writer) int {
 	if asJSON {
 		if hits == nil {
 			hits = []search.Hit{}
@@ -170,6 +196,9 @@ func printHits(hits []search.Hit, route string, asJSON bool, explain *search.Exp
 		doc := map[string]any{"hits": hits, "route": route}
 		if explain != nil {
 			doc["explain"] = explain
+		}
+		if scope != nil {
+			doc["scope"] = scope
 		}
 		b, err := json.MarshalIndent(doc, "", "  ")
 		if err != nil {
@@ -197,6 +226,9 @@ func printHits(hits []search.Hit, route string, asJSON bool, explain *search.Exp
 		}
 	}
 	fmt.Fprintf(out, "route: %s\n", route)
+	if scope != nil {
+		fmt.Fprintln(out, scope.line())
+	}
 	return 0
 }
 
@@ -225,7 +257,7 @@ func searchMany(cw *metrics.CountingWriter, st *store.Store, root string, roots 
 		}
 	}
 	if len(results) == 1 {
-		rc := printHits(results[0].Hits, results[0].Route, asJSON, ex.doc(results[0].Hits, results[0].Route, took, "no peer could be searched"), out, errw)
+		rc := printHits(results[0].Hits, results[0].Route, asJSON, ex.doc(results[0].Hits, results[0].Route, took, "no peer could be searched"), nil, out, errw)
 		if rc == 0 {
 			logOwn()
 		}

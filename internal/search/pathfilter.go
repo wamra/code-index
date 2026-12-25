@@ -87,3 +87,19 @@ func filterChunks(ctx context.Context, db *sql.DB, chunks []cand, o Opts) ([]can
 	}
 	return out, nil
 }
+
+// PathKeep compiles a --path value the way a search reads it (substring, glob or
+// "re:") into one function on the path, for commands that filter in Go.
+func PathKeep(p string) (func(string) bool, error) {
+	m, err := pathMatcher(p)
+	if err != nil {
+		return nil, err
+	}
+	if m != nil || p == "" {
+		if m == nil {
+			return func(string) bool { return true }, nil
+		}
+		return m, nil
+	}
+	return func(s string) bool { return strings.Contains(s, p) }, nil
+}
