@@ -9,7 +9,7 @@ description: Navigate a codebase through its code index instead of grepping. Use
 
 `code-index` keeps one SQLite index per repo (where it lives is configurable: `code-index config` shows it as `_db`): every symbol with kind, qualified name, `path:line`, signature and doc comment, plus the call graph. It refreshes itself and a git repo with source files gets its first index automatically; nothing has to be set up.
 
-Tools: with the plugin installed the model has `mcp__code-index__search`, `show`, `chunks`, `summarize`, `callers`, `callees`, `graph`, `impact`, `map`, `path`, `status` and `reindex` (same suffixes). Without it, run the same commands with Bash: `code-index search "..."`, `code-index show SYMBOL`, and so on. The recipes use the short names.
+Tools: with the plugin installed the model has `mcp__code-index__search`, `show`, `chunks`, `summarize`, `callers`, `callees`, `graph`, `usages`, `impact`, `map`, `path`, `status` and `reindex` (same suffixes). Without it, run the same commands with Bash: `code-index search "..."`, `code-index show SYMBOL`, and so on. The recipes use the short names.
 
 A query or symbol that starts with a dash goes after `--` on the command line, for example `code-index search -- "-Name widget"`.
 
@@ -48,6 +48,7 @@ A query or symbol that starts with a dash goes after `--` on the command line, f
 - `graph SYMBOL` walks the call graph both ways (`direction` in, out or both; `depth` 1 to 10, default 2) and prints numbered nodes and one deduplicated edge per caller/callee pair, so one call replaces a chain of `callers` and `callees`. `kinds: "implements,extends"` walks the type hierarchy (an interface and its implementations, method by method; `direction: "in"` = subtypes, `"out"` = supertypes); the default follows calls and type relations together. `level: "file"` or `"package"` gives the dependencies between files or directories (call edges only, imports are not included); `tests: true` lists the test symbols that reach SYMBOL. A `path:line` on a parameter or variable climbs to the enclosing function and says so in a note.
 
 **Orient in an unfamiliar repo**
+- `usages SYMBOL` lists every use of a symbol (calls, reads, writes, type uses, others) grouped by kind and file, with a completeness line at the end. Run it before a rename or a signature change and read that line: it says when the answer may miss sites (usage stage cut, files changed or failed, text-only files, dynamic calls). `kinds`, `path` and `via_implementations` narrow or widen it.
 - `map` first: the subsystems of the repo (communities of symbols from the call graph, with their main directory, files and links) and its most-connected symbols (hubs). `limit`, `resolution` (larger gives more, smaller communities) and `exact` tune it. Then `status` for the size of the index, `search` with `kind: file` and a topic word, `chunks` on a file to see its symbols, `callees` on its entry point. For a wide question (blast radius, tracing a flow) hand it to the code-navigator agent, which keeps the tool output out of the main conversation.
 
 **Chunks and summaries**

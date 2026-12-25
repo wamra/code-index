@@ -8,6 +8,7 @@ const CALLERS = 'mcp__code-index__callers'
 const CALLEES = 'mcp__code-index__callees'
 const IMPACT = 'mcp__code-index__impact'
 const GRAPH = 'mcp__code-index__graph'
+const USAGES = 'mcp__code-index__usages'
 const CHUNKS = 'mcp__code-index__chunks'
 const SUMMARIZE = 'mcp__code-index__summarize'
 const PATH = 'mcp__code-index__path'
@@ -19,7 +20,7 @@ const MAX_TEXT = 12000
 // The one section the mod adds to the system prompt, only for a session whose directory is in a repo that has a code
 // index or will get one from the automatic run. It says which tool to reach for, nothing else.
 export const GUIDANCE_ID = 'code-index:guidance'
-export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X (or my uncommitted diff: impact with diff)" and "find code that does Y", use these tools first: ${SEARCH} (kind text: strings, comments, errors), ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH}, ${GRAPH} (neighbourhood, dependencies, tests) (also map, chunks, status, reindex). Fall back to Grep and Read for regexes, or when a tool reports no index or stale results; ${REINDEX} when results look stale.`
+export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X (or my uncommitted diff: impact with diff)" and "find code that does Y", use these tools: ${SEARCH} (kind text: strings, comments, errors), ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH}, ${GRAPH}, ${USAGES} (before a rename) (also map, chunks, status, reindex). Fall back to Grep and Read for regexes, or when a tool reports no index or stale results; ${REINDEX} when results look stale.`
 
 // The nudge: when the model calls Grep or Glob for what looks like one identifier, the call runs unchanged and the model reads
 // one short line after its result (the `context` of the tool.call result). At most NUDGE_CAP_DEFAULT per session unless the
@@ -236,6 +237,8 @@ type ImpactInput = { symbol?: string; diff?: string; depth?: number; limit?: num
 
 type NeighInput = { target: string; direction?: string; depth?: number; cap?: number; level?: string; kinds?: string; tests?: boolean; exact?: boolean; repo?: string }
 
+type UsagesInput = { target: string; kinds?: string; path?: string; via_implementations?: boolean; repo?: string }
+
 type MapInput = { limit?: number; resolution?: number; exact?: boolean; repo?: string }
 
 type ChunksInput = { target: string; limit?: number; repo?: string }
@@ -384,7 +387,7 @@ export function impactArgv(i: ImpactInput): { argv: string[] } | { refuse: strin
 // binary keeps its own output under 10000 characters, so the clip below never cuts it.
 const NEIGH_DIRECTIONS = ['in', 'out', 'both']
 const NEIGH_LEVELS = ['symbol', 'file', 'package']
-const NEIGH_KINDS = ['calls', 'implements', 'extends']
+const NEIGH_KINDS = ['calls', 'implements', 'extends', 'uses']
 export function neighArgv(i: NeighInput): { argv: string[] } | { refuse: string } {
   if (i.direction !== undefined && !NEIGH_DIRECTIONS.includes(i.direction)) return { refuse: `direction must be one of ${NEIGH_DIRECTIONS.join(', ')} (got "${one(String(i.direction), 40)}").` }
   if (i.level !== undefined && !NEIGH_LEVELS.includes(i.level)) return { refuse: `level must be one of ${NEIGH_LEVELS.join(', ')} (got "${one(String(i.level), 40)}").` }
@@ -404,6 +407,22 @@ export function neighArgv(i: NeighInput): { argv: string[] } | { refuse: string 
   if (i.kinds !== undefined) argv.push('--kinds', String(i.kinds).split(',').map((k) => k.trim()).join(','))
   if (tests) argv.push('--tests')
   if (i.exact === true) argv.push('--exact')
+  argv.push('--', i.target)
+  return { argv }
+}
+
+// "usages" lists every site that uses a symbol, grouped by kind (call, read, write, type, other) and file, with a line that says
+// whether the answer is complete for the workspace. Kinds are validated and refused here with a message; the target goes after "--".
+const USAGE_KINDS = ['call', 'read', 'write', 'type', 'other']
+export function usagesArgv(i: UsagesInput): { argv: string[] } | { refuse: string } {
+  if (i.kinds !== undefined) {
+    const ks = String(i.kinds).split(',').map((k) => k.trim())
+    if (ks.some((k) => !USAGE_KINDS.includes(k)) || new Set(ks).size !== ks.length) return { refuse: `kinds must be a comma list of ${USAGE_KINDS.join(', ')}, each once (got "${one(String(i.kinds), 40)}").` }
+  }
+  const argv: string[] = ['usages']
+  if (i.kinds !== undefined) argv.push('--kind', String(i.kinds).split(',').map((k) => k.trim()).join(','))
+  if (i.path !== undefined && i.path.trim() !== '') argv.push('--path', i.path)
+  if (i.via_implementations === true) argv.push('--via-implementations')
   argv.push('--', i.target)
   return { argv }
 }
@@ -609,6 +628,16 @@ async function neighTool($: EngineInterface, bin: string, e: unknown) {
   return { result: leadLine() + clip(r.ok ? r.text.trim() || empty : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
 }
 
+async function usagesTool($: EngineInterface, bin: string, e: unknown) {
+  const i = e as UsagesInput
+  if (typeof i.target !== 'string' || i.target.trim() === '') return { deny: 'target is required.' }
+  const a = usagesArgv(i)
+  if ('refuse' in a) return { deny: a.refuse }
+  const r = await run($, bin, a.argv, i.repo)
+  const empty = `No usages recorded for ${i.target}. The index may not have them yet: run 'code-index index' in the repo.`
+  return { result: leadLine() + clip(r.ok ? r.text.trim() || empty : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+}
+
 async function mapTool($: EngineInterface, bin: string, e: unknown) {
   const i = e as MapInput
   const a = mapArgv(i)
@@ -803,9 +832,26 @@ export const register: Register = (on, options) => {
           depth: { type: 'number', description: 'Hops, 1 to 10 (default 2).' },
           cap: { type: 'number', description: 'Most neighbours kept per node and direction, 1 to 100 (default 25); the rest are counted.' },
           level: { type: 'string', enum: NEIGH_LEVELS, description: 'symbol (default), or roll up to file or package (directory).' },
-          kinds: { type: 'string', description: 'Edge kinds to follow, comma list of calls, implements, extends (default all three; symbol level only). implements,extends is the type hierarchy.' },
+          kinds: { type: 'string', description: 'Edge kinds to follow, comma list of calls, implements, extends, uses (default calls, implements, extends; uses are the references that are not calls, see usages; symbol level only). implements,extends is the type hierarchy.' },
           tests: { type: 'boolean', description: 'List the test symbols that reach the target within depth (callers only).' },
           exact: EXACT,
+          repo: REPO,
+        },
+        required: ['target'],
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: 'usages',
+      description:
+        "Every site that uses a symbol instead of grepping its name: calls, reads, writes and uses as a type, grouped by kind and file with the enclosing symbol, and a line that says whether the answer is complete for the workspace. Use it before a rename and read that line.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: 'Qualified name, name, or path:line.' },
+          kinds: { type: 'string', description: 'Usage kinds to list, comma list of call, read, write, type, other (default all).' },
+          path: { type: 'string', description: 'Only sites in files whose path matches: text, a glob, or re:REGEX.' },
+          via_implementations: { type: 'boolean', description: 'Also list the sites that use the implementations of an interface or interface method.' },
           repo: REPO,
         },
         required: ['target'],
@@ -956,6 +1002,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: CALLERS }, async ($, e) => graph($, bin, 'callers', e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: CALLEES }, async ($, e) => graph($, bin, 'callees', e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: GRAPH }, async ($, e) => neighTool($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
+  on('tool.call', { tool: USAGES }, async ($, e) => usagesTool($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: MAP }, async ($, e) => mapTool($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: IMPACT }, async ($, e) => impact($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
 

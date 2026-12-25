@@ -209,8 +209,8 @@ test('graph refuses a bad enum, a missing target and tests with an outbound walk
   expect((out as { deny?: string }).deny).toContain('tests looks at callers only')
   const lvl = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', tests: true, level: 'file' })
   expect((lvl as { deny?: string }).deny).toContain('tests works on a symbol')
-  const kinds = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', kinds: 'calls,uses' })
-  expect((kinds as { deny?: string }).deny).toContain('kinds must be a comma list of calls, implements, extends')
+  const kinds = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', kinds: 'calls,reads' })
+  expect((kinds as { deny?: string }).deny).toContain('kinds must be a comma list of calls, implements, extends, uses')
   const kl = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', kinds: 'implements', level: 'file' })
   expect((kl as { deny?: string }).deny).toContain('kinds works on a symbol walk')
   expect(runs).toBe(0)
@@ -362,7 +362,7 @@ test('the summarize tool runs one bounded summarize of the named target, with a 
 
   const tool = registered.find((t) => t.name === 'summarize')
   expect(tool?.description).toContain('CALLS THE CONFIGURED MODEL')
-  expect(registered.map((t) => t.name)).toEqual(['search', 'show', 'chunks', 'summarize', 'callers', 'callees', 'impact', 'graph', 'map', 'path', 'status', 'reindex'])
+  expect(registered.map((t) => t.name)).toEqual(['search', 'show', 'chunks', 'summarize', 'callers', 'callees', 'impact', 'graph', 'usages', 'map', 'path', 'status', 'reindex'])
 
   const ok = await $.tool.call({ tool: 'mcp__code-index__summarize', target: 'Get-Widget', repo: '/work/repo' })
   expect(seen).toEqual([['summarize', '--limit', '5', '--quiet', '--', 'Get-Widget']])
@@ -756,7 +756,7 @@ test('every tool description is short, and the lookup tools say what they replac
   } as never)
   on('process.run', () => OK_RESULT('{"state":"none"}'))
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
-  expect(registered.map((t) => t.name).sort()).toEqual(['callees', 'callers', 'chunks', 'graph', 'impact', 'map', 'path', 'reindex', 'search', 'show', 'status', 'summarize'])
+  expect(registered.map((t) => t.name).sort()).toEqual(['callees', 'callers', 'chunks', 'graph', 'impact', 'map', 'path', 'reindex', 'search', 'show', 'status', 'summarize', 'usages'])
   for (const t of registered) {
     const words = (t.description ?? '').split(/\s+/).length
     expect(words).toBeLessThanOrEqual(62)
@@ -1438,3 +1438,28 @@ test('S-limit-09 The plugin passes its limit and warm-up options to the binary',
   expect(spawnEnv).toEqual(want)
 })
 
+
+test('usages builds its argv with the target after --, refuses a bad kind and runs nothing then', async ($, on) => {
+  const seen: (readonly string[])[] = []
+  on('process.run', (_, e) => {
+    seen.push(e.argv.slice(4))
+    return OK('usages Store.Count (field store.go:9) | 3 sites\ncomplete: yes')
+  })
+  on('tool.register', () => ({ value: { tool: 'x' } }))
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const out = await $.tool.call({ tool: 'mcp__code-index__usages', target: 'Store.Count', repo: '/work/repo' })
+  expect(String((out as { result?: unknown }).result)).toContain('complete: yes')
+  await $.tool.call({ tool: 'mcp__code-index__usages', target: '-X', kinds: 'read, write', path: 'internal/', via_implementations: true })
+  expect(seen).toEqual([
+    ['usages', '--', 'Store.Count'],
+    ['usages', '--kind', 'read,write', '--path', 'internal/', '--via-implementations', '--', '-X'],
+  ])
+  const bad = await $.tool.call({ tool: 'mcp__code-index__usages', target: 'A', kinds: 'read,reads' })
+  expect((bad as { deny?: string }).deny).toContain('kinds must be a comma list of call, read, write, type, other')
+  const none = await $.tool.call({ tool: 'mcp__code-index__usages', target: ' ' })
+  expect((none as { deny?: string }).deny).toContain('target is required')
+  expect(seen.length).toBe(2)
+})
