@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"slices"
 	"strconv"
@@ -30,6 +31,10 @@ var PresetNames = []string{PresetAuto, PresetLite, PresetStandard, PresetFull, P
 const (
 	presetEnv       = "CODE_INDEX_PRESET"
 	PluginPresetEnv = "CLAUDE_PLUGIN_OPTION_PRESET"
+	// PluginTimeLimitEnv carries the plugin option auto_time_limit_minutes (minutes,
+	// integer or decimal): the time limit of the embed and summarize stages of an
+	// automatic run, used only while index.auto_model_s is unset in every layer.
+	PluginTimeLimitEnv = "CLAUDE_PLUGIN_OPTION_AUTO_TIME_LIMIT_MINUTES"
 )
 
 // DefaultPreset is what applies when neither the environment nor a config file
@@ -173,7 +178,29 @@ func applyPreset(c *Config, getenv func(string) string) {
 		c.Summarize.BudgetS = &v
 		st.fromKeys = append(st.fromKeys, "summarize.budget_s")
 	}
+	if c.Index.AutoModelS == 0 {
+		if s, ok := ParseTimeLimitMinutes(getenv(PluginTimeLimitEnv)); ok {
+			c.Index.AutoModelS, c.autoModelFromOption = s, true
+		}
+	}
 	c.preset = st
+}
+
+// Bounds of the plugin option auto_time_limit_minutes.
+const (
+	MinTimeLimitMinutes = 1
+	MaxTimeLimitMinutes = 240
+)
+
+// ParseTimeLimitMinutes reads minutes written as an integer or a decimal ("10",
+// "10.0", "2.5") and returns seconds. A value outside MinTimeLimitMinutes to
+// MaxTimeLimitMinutes, or one that is not a number, is not ok.
+func ParseTimeLimitMinutes(s string) (seconds int, ok bool) {
+	m, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || math.IsNaN(m) || m < MinTimeLimitMinutes || m > MaxTimeLimitMinutes {
+		return 0, false
+	}
+	return int(math.Round(m * 60)), true
 }
 
 // PresetLine says which preset applies and how it was chosen, for config,

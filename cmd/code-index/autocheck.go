@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -80,7 +81,23 @@ func modAutoStateFile(path string) (enabled, auto bool) {
 // wins), or "" when none sets one. It reads only. Terminal runs have no
 // CLAUDE_PLUGIN_OPTION_PRESET, so envWithPluginOptions falls back to this.
 func modPresetOption(paths ...string) string {
-	preset := ""
+	v, _ := modPluginOption[string]("preset", paths...)
+	return v
+}
+
+// modTimeLimitOption is the plugin option "auto_time_limit_minutes" saved in
+// the same settings files, as text ("10", "2.5"), or "" when none sets a number.
+func modTimeLimitOption(paths ...string) string {
+	if f, ok := modPluginOption[float64]("auto_time_limit_minutes", paths...); ok {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	return ""
+}
+
+// modPluginOption is the value of one plugin option in the settings files at
+// paths (a later file wins) that has type T, and whether any does; an option of
+// another type is skipped. A string option must not be empty.
+func modPluginOption[T any](name string, paths ...string) (found T, ok bool) {
 	for _, p := range paths {
 		b, err := os.ReadFile(p)
 		if err != nil {
@@ -95,21 +112,24 @@ func modPresetOption(paths ...string) string {
 			continue
 		}
 		for k, c := range s.PluginConfigs {
-			if v, ok := c.Options["preset"].(string); ok && isModPluginKey(k) && v != "" {
-				preset = v
+			if v, isT := c.Options[name].(T); isT && isModPluginKey(k) && any(v) != any("") {
+				found, ok = v, true
 			}
 		}
 	}
-	return preset
+	return found, ok
 }
 
 // envWithPluginOptions is os.Getenv plus the plugin option that has no
-// variable in a terminal: CLAUDE_PLUGIN_OPTION_PRESET falls back to the saved
-// preset option. The variable Claude Code sets for hook processes wins when it exists.
+// variable in a terminal: CLAUDE_PLUGIN_OPTION_PRESET and
+// CLAUDE_PLUGIN_OPTION_AUTO_TIME_LIMIT_MINUTES fall back to the saved options. The variable Claude Code sets for hook processes wins when it exists.
 func envWithPluginOptions(key string) string {
 	v := os.Getenv(key)
 	if v == "" && key == config.PluginPresetEnv {
 		return modPresetOption(pluginSettingsFiles(filepath.Join(claudeDir(), "settings.json"))...)
+	}
+	if v == "" && key == config.PluginTimeLimitEnv {
+		return modTimeLimitOption(pluginSettingsFiles(filepath.Join(claudeDir(), "settings.json"))...)
 	}
 	return v
 }

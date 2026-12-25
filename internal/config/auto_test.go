@@ -12,7 +12,7 @@ func TestSearchAndAutoDefaults(t *testing.T) {
 		t.Errorf("search defaults: %+v", c.Search)
 	}
 	x := c.Index
-	if x.Auto != AutoEdit || x.AutoDebounceMS != DefaultAutoDebounceMS || x.AutoDeadlineS != DefaultAutoDeadlineS ||
+	if x.Auto != AutoEdit || x.AutoDebounceMS != DefaultAutoDebounceMS || x.AutoDeadlineS != DefaultAutoDeadlineS || x.AutoModelS != DefaultAutoModelS ||
 		x.AutoEmbed == nil || *x.AutoEmbed || x.AutoSummarize == nil || *x.AutoSummarize {
 		t.Errorf("index defaults: %+v", x)
 	}
@@ -31,6 +31,7 @@ func TestSearchAndAutoValidation(t *testing.T) {
 		"auto":             {func(c *Config) { c.Index.Auto = "always" }, `index.auto must be "off", "session" or "edit"`},
 		"debounce":         {func(c *Config) { c.Index.AutoDebounceMS = -1 }, "index.auto_debounce_ms must not be negative"},
 		"deadline":         {func(c *Config) { c.Index.AutoDeadlineS = -1 }, "index.auto_deadline_s must not be negative"},
+		"model limit":      {func(c *Config) { c.Index.AutoModelS = -1 }, "index.auto_model_s must not be negative"},
 		"repos entry":      {func(c *Config) { c.Repos = map[string]Config{"/x": {Index: Index{Auto: "x"}}} }, `repos."/x".index.auto`},
 	} {
 		t.Run(name, func(t *testing.T) {

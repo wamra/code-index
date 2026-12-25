@@ -110,13 +110,13 @@ func TestHookSummarizeWaitsForTheBacklogAndSaysSo(t *testing.T) {
 	}
 }
 
-func TestHookSummarizeCutByTheDeadlineIsRecorded(t *testing.T) {
+func TestHookSummarizeCutByTheModelLimitIsRecorded(t *testing.T) {
 	srv := summarizetest.New("sum-model")
 	defer srv.Close()
 	srv.OnCall = func() { time.Sleep(800 * time.Millisecond) }
 	e := setupSummarize(t, srv.URL, nil)
 	mustOK(t, "index", e.root, "--quiet")
-	patchConfig(t, e, map[string]any{"index": map[string]any{"auto_debounce_ms": 1, "auto_summarize": true, "auto_deadline_s": 2}})
+	patchConfig(t, e, map[string]any{"index": map[string]any{"auto_debounce_ms": 1, "auto_summarize": true, "auto_model_s": 2}})
 	addFunc(t, e, "Get-Washer")
 	if code, _, errw, _ := reexec(t, "", "index", "--hook"); code != 0 {
 		t.Fatalf("hook: %d %q", code, errw)

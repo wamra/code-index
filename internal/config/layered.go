@@ -365,6 +365,9 @@ func mergeIndex(base, layer Index, trusted bool) Index {
 	if layer.AutoDeadlineS != 0 {
 		base.AutoDeadlineS = layer.AutoDeadlineS
 	}
+	if layer.AutoModelS != 0 {
+		base.AutoModelS = layer.AutoModelS
+	}
 	if layer.AutoEmbed != nil {
 		base.AutoEmbed = layer.AutoEmbed
 	}

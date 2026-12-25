@@ -73,7 +73,7 @@ type SummarizeConfig struct {
 	MaxItemsPerRun int      `json:"max_items_per_run,omitempty"`
 	// BudgetS is the most seconds one manual `summarize` run takes (0 = no
 	// limit, unset = the capacity preset's default, else 600). Automatic runs
-	// are bounded by index.auto_deadline_s instead.
+	// are bounded by index.auto_model_s instead.
 	BudgetS *int   `json:"budget_s,omitempty"`
 	Region  string `json:"region,omitempty"`
 	Profile string `json:"profile,omitempty"`

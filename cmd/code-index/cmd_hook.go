@@ -288,9 +288,9 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status, probe bool
 	}
 
 	deadline := time.Duration(cfg.Index.AutoDeadlineS) * time.Second
-	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
+	sigCtx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, deadline)
+	ctx, cancel := context.WithTimeout(sigCtx, deadline)
 	defer cancel()
 
 	store1, err := store.Open(dbPath)
@@ -352,24 +352,31 @@ func cmdIndexHook(pos []string, stdinHook bool, event string, status, probe bool
 	if res.Failed > 0 || len(res.LangErrors) > 0 {
 		outcome = "partial"
 	}
+	// The model stages get their own limit (index.auto_model_s), started now: the
+	// re-read above finished inside index.auto_deadline_s and does not use it up.
+	mctx, mcancel := context.WithTimeout(sigCtx, time.Duration(cfg.Index.AutoModelS)*time.Second)
+	defer mcancel()
 	// Embedding (by default with the local embedder, when it is available) and
 	// summarizing (only when config.json says so) come after the index, so a
 	// first index of a big repo has its symbols and full text before any vector.
 	// The daily caps, per-run caps and locks of the manual commands apply unchanged.
-	if clause, cut := autoEmbed(ctx, store1, cfg, event, &st, "index --hook", errw); clause != "" {
+	if clause, cut := autoEmbed(mctx, store1, cfg, event, &st, "index --hook", errw); clause != "" {
 		summary += "; " + clause
 		if cut && outcome == "ok" {
 			outcome = "deadline"
 		}
 	}
 	if *cfg.Index.AutoSummarize {
-		// the automatic run's own deadline bounds it; a cut or skipped summarize is said in the summary
-		if _, _, note := runSummarize(ctx, store1, root, cfg, sumOpts{quiet: true, label: "the whole index"}, io.Discard, errw); note != "" {
+		// the model-stage limit bounds it; a cut or skipped summarize is said in the summary
+		if _, _, note := runSummarize(mctx, store1, root, cfg, sumOpts{quiet: true, label: "the whole index"}, io.Discard, errw); note != "" {
 			summary += "; " + note
-			if ctx.Err() != nil && outcome == "ok" {
+			if mctx.Err() != nil && outcome == "ok" {
 				outcome = "deadline"
 			}
 		}
+	}
+	if outcome == "deadline" && errors.Is(mctx.Err(), context.DeadlineExceeded) {
+		summary += fmt.Sprintf("; the embed and summarize stages reached their limit of %ds (index.auto_model_s)", cfg.Index.AutoModelS)
 	}
 	finish(outcome, summary)
 	say("%s", summary)

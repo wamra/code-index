@@ -32,6 +32,14 @@
       "description": "How many Grep/Glob/Bash search hints one session gets before they stop (0 gives none). Only used when nudge is on.",
       "default": 3
     },
+    "auto_time_limit_minutes": {
+      "type": "number",
+      "title": "Automatic run time limit (minutes)",
+      "description": "How long one automatic background run may spend embedding and summarizing before it stops. Unfinished items stay pending for the next run.",
+      "default": 10,
+      "min": 1,
+      "max": 240
+    },
     "preset": {
       "type": "string",
       "title": "Capacity preset",

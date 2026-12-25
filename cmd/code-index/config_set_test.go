@@ -30,7 +30,7 @@ func TestConfigJSONAndSet(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if doc.Schema != "config/1" || doc.File != e.cfgPath || doc.Effective["index"] == nil || len(doc.Settable) != 17 {
+	if doc.Schema != "config/1" || doc.File != e.cfgPath || doc.Effective["index"] == nil || len(doc.Settable) != 18 {
 		t.Fatalf("doc: schema %q file %q settable %d", doc.Schema, doc.File, len(doc.Settable))
 	}
 	if doc.Preset == "" || doc.Effective["_from_preset"] == nil {

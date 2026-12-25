@@ -80,3 +80,38 @@ func TestPresetOptionRanksBelowEnvironmentAndConfigKey(t *testing.T) {
 		t.Errorf("env: %q", got)
 	}
 }
+
+func TestPluginTimeLimitOptionFromSettingsFiles(t *testing.T) {
+	dir := t.TempDir()
+	user := filepath.Join(dir, "settings.json")
+	proj := filepath.Join(dir, "proj.json")
+	if got := modTimeLimitOption(user, proj); got != "" {
+		t.Errorf("no files: %q", got)
+	}
+	writeSettings(t, user, `{"pluginConfigs":{"code-index":{"options":{"auto_time_limit_minutes":15}}}}`)
+	if got := modTimeLimitOption(user, proj); got != "15" {
+		t.Errorf("user: %q", got)
+	}
+	writeSettings(t, proj, `{"pluginConfigs":{"code-index":{"options":{"auto_time_limit_minutes":2.5}}}}`)
+	if got := modTimeLimitOption(user, proj); got != "2.5" {
+		t.Errorf("project wins: %q", got)
+	}
+	// another plugin's option and a non-number are ignored
+	writeSettings(t, proj, `{"pluginConfigs":{"other":{"options":{"auto_time_limit_minutes":99}},"code-index":{"options":{"auto_time_limit_minutes":"x"}}}}`)
+	if got := modTimeLimitOption(user, proj); got != "15" {
+		t.Errorf("ignored: %q", got)
+	}
+}
+
+func TestEnvWithPluginOptionsFallsBackToTheSavedTimeLimit(t *testing.T) {
+	setup(t, "")
+	writeSettings(t, filepath.Join(claudeDir(), "settings.json"), `{"pluginConfigs":{"code-index":{"options":{"auto_time_limit_minutes":20}}}}`)
+	t.Setenv(config.PluginTimeLimitEnv, "")
+	if got := envWithPluginOptions(config.PluginTimeLimitEnv); got != "20" {
+		t.Errorf("saved option: %q", got)
+	}
+	t.Setenv(config.PluginTimeLimitEnv, "7")
+	if got := envWithPluginOptions(config.PluginTimeLimitEnv); got != "7" {
+		t.Errorf("the variable wins: %q", got)
+	}
+}

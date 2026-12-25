@@ -292,16 +292,13 @@ func TestAutoEmbedDeadlineCutsAndTheNextRunResumes(t *testing.T) {
 	defer srv.Close()
 	e := defaultEnv(t)
 	defaultOn(t, srv.URL)
-	patchConfig(t, e, map[string]any{"index": map[string]any{"auto_debounce_ms": 1, "auto_deadline_s": 1}})
+	patchConfig(t, e, map[string]any{"index": map[string]any{"auto_debounce_ms": 1, "auto_model_s": 1}})
 	mustOK(t, "index", e.root, "--quiet", "--no-embed")
 
-	srv.Delay.Store(int64(5 * time.Second)) // every embed request outlives the 1 s deadline
+	srv.Delay.Store(int64(5 * time.Second)) // every embed request outlives the 1 s model limit
 	code, out, errw, took := reexec(t, "", "index", "--hook", "--status")
-	// a slow machine can spend the whole deadline before embedding starts; the indexer cuts
-	// the run then, and the generic deadline note goes to stderr
 	paused := strings.Contains(out, "embedding paused at the deadline")
-	cutEarly := strings.Contains(out+errw, "deadline of 1s reached")
-	if code != 0 || (!paused && !cutEarly) || (paused && errw != "") || took > 8*time.Second {
+	if code != 0 || !paused || !strings.Contains(out, "index.auto_model_s") || errw != "" || took > 8*time.Second {
 		t.Fatalf("cut run: %d %q %q after %s", code, out, errw, took)
 	}
 	if s, _ := readAutoState(e.dbPath); s.Outcome != "deadline" {
@@ -405,5 +402,48 @@ func TestUntrustedRepoFileCannotChooseTheEmbedder(t *testing.T) {
 	}
 	if cfg := mustOK(t, "config"); !strings.Contains(cfg, `"_embed": "default: ollama embeddinggemma at `) || strings.Contains(cfg, "openai") && strings.Contains(cfg, `"provider": "openai"`) {
 		t.Errorf("effective config:\n%s", cfg)
+	}
+}
+
+func TestAutoModelLimitCutsEmbeddingButTheReReadIsKept(t *testing.T) {
+	srv := embedtest.New(defaultDims, defaultModelTag)
+	defer srv.Close()
+	e := defaultEnv(t)
+	defaultOn(t, srv.URL)
+	patchConfig(t, e, map[string]any{"index": map[string]any{"auto_debounce_ms": 1, "auto_deadline_s": 60, "auto_model_s": 1}})
+	mustOK(t, "index", e.root, "--quiet", "--no-embed")
+	addFunc(t, e, "Get-Gadget")
+
+	srv.Delay.Store(int64(5 * time.Second))
+	code, out, errw, took := reexec(t, "", "index", "--hook", "--status")
+	if code != 0 || !strings.Contains(out, "index.auto_model_s") || strings.Contains(out, "index.auto_deadline_s") || took > 8*time.Second {
+		t.Fatalf("cut run: %d %q %q after %s", code, out, errw, took)
+	}
+	if !isIndexed(t, "Get-Gadget") {
+		t.Error("the file was not indexed although only the model stage was cut")
+	}
+	if s, _ := readAutoState(e.dbPath); s.Outcome != "deadline" {
+		t.Errorf("outcome %q", s.Outcome)
+	}
+}
+
+func TestAutoModelStageIsNotBoundedByTheReReadDeadline(t *testing.T) {
+	srv := embedtest.New(defaultDims, defaultModelTag)
+	defer srv.Close()
+	e := defaultEnv(t)
+	defaultOn(t, srv.URL)
+	patchConfig(t, e, map[string]any{"index": map[string]any{"auto_debounce_ms": 1, "auto_deadline_s": 1, "auto_model_s": 60}})
+	mustOK(t, "index", e.root, "--quiet", "--no-embed")
+
+	srv.Delay.Store(int64(1500 * time.Millisecond)) // longer than auto_deadline_s, far below auto_model_s
+	code, out, errw, took := reexec(t, "", "index", "--hook", "--status")
+	if code != 0 || strings.Contains(out+errw, "deadline") || took > 40*time.Second {
+		t.Fatalf("run: %d %q %q after %s", code, out, errw, took)
+	}
+	if s, _ := readAutoState(e.dbPath); s.Outcome != "ok" {
+		t.Errorf("outcome %q (%s)", s.Outcome, s.Summary)
+	}
+	if out := mustOK(t, "stats"); !strings.Contains(out, "pending 0, failed 0") {
+		t.Errorf("embedding did not finish:\n%s", out)
 	}
 }

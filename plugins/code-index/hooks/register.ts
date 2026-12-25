@@ -664,7 +664,13 @@ export const register: Register = (on, options) => {
   const nudgeCap = Number.isFinite(capOpt) && capOpt >= 0 ? Math.floor(capOpt) : NUDGE_CAP_DEFAULT
   const presetOpt = String((options as { preset?: string } | undefined)?.preset ?? '').trim().toLowerCase()
   // CODE_INDEX_CALLER=agent tells the binary's savings statistics that an agent made the call.
-  binaryEnv = { CODE_INDEX_CALLER: 'agent', ...(PRESETS.includes(presetOpt) ? { CLAUDE_PLUGIN_OPTION_PRESET: presetOpt } : {}) }
+  const limitOpt = (options as { auto_time_limit_minutes?: unknown } | undefined)?.auto_time_limit_minutes
+  const limitMin = typeof limitOpt === 'number' ? limitOpt : typeof limitOpt === 'string' && limitOpt.trim() !== '' ? Number(limitOpt) : NaN
+  binaryEnv = {
+    CODE_INDEX_CALLER: 'agent',
+    ...(PRESETS.includes(presetOpt) ? { CLAUDE_PLUGIN_OPTION_PRESET: presetOpt } : {}),
+    ...(Number.isFinite(limitMin) && limitMin >= 1 ? { CLAUDE_PLUGIN_OPTION_AUTO_TIME_LIMIT_MINUTES: String(limitMin) } : {}),
+  }
   let auto: ReturnType<typeof autoRunner> | undefined
   // Asked once per session, by the first system prompt composed or the first nudge candidate, and answered from the cache afterwards.
   const sess: Session = { probe: undefined, cwd: undefined, nudged: 0 }
