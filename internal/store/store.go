@@ -144,6 +144,7 @@ func migrate(db *sql.DB) error {
 	for _, c := range [][3]string{
 		{"edges", "reason", "TEXT"},
 		{"edges", "provenance", "TEXT NOT NULL DEFAULT 'unknown'"},
+		{"edges", "usage", "TEXT"},
 		{"symbols", "summary_key", "TEXT"},
 		{"chunks", "summary_key", "TEXT"},
 		{"files", "body_sha", "TEXT"},

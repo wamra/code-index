@@ -56,6 +56,7 @@ var Settable = []Setting{
 	{Key: "warmup.mode", Type: TypeEnum, Enum: []string{provider.WarmupAuto, provider.WarmupOn, provider.WarmupOff}, Help: "load a local model before an automatic run uses it: auto (only when installed but not loaded), on (always), off (never)", get: func(c Config) any { return c.Warmup.Mode }},
 	{Key: "warmup.timeout_s", Type: TypeInt, Help: "how long loading the model may take before the run leaves its items pending (s, 10 to 900)", get: func(c Config) any { return c.Warmup.TimeoutS }},
 	{Key: "index.text_fallback", Type: TypeBool, Help: "index source files no language covers as plain text (full-text and vector search, no symbols)", get: func(c Config) any { return c.Index.TextFallbackOn() }},
+	{Key: "index.usages", Type: TypeBool, Help: "also store the non-call references of every symbol (reads, writes, type uses) for the usages command", get: func(c Config) any { return c.Index.UsagesOn() }},
 	{Key: "index.ignore", Type: TypeList, Help: "path patterns skipped in addition to .gitignore (globs or re:REGEX)", get: func(c Config) any { return nonNil(c.Index.Ignore) }},
 	{Key: "index.include", Type: TypeList, Help: "when not empty, only files matching a pattern are indexed (globs or re:REGEX)", get: func(c Config) any { return nonNil(c.Index.Include) }},
 	{Key: "paths.peers", Type: TypeList, Help: "other repo roots that search --peers also searches", get: func(c Config) any { return nonNil(c.Paths.Peers) }},

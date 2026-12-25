@@ -168,7 +168,7 @@ func TestReferencesNotAdvertisedOrFailing(t *testing.T) {
 	}
 	st2 := openStore(t)
 	res = runOpts(t, st2, fakeCfg("refsfail", ".ps1"), indexer.Options{Root: root})
-	if res.Edges != 0 || res.Indexed != 2 || len(res.Notes) != 1 || !strings.Contains(res.Notes[0], "references request(s) failed") {
+	if res.Edges != 0 || res.Indexed != 2 || len(res.Notes) != 2 || !strings.Contains(strings.Join(res.Notes, "\n"), "3 of 3 references request(s) failed") || !strings.Contains(strings.Join(res.Notes, "\n"), "3 usage request(s) failed") {
 		t.Fatalf("failing references: %+v", res)
 	}
 }

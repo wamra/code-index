@@ -50,6 +50,7 @@ type edgeRow struct {
 	reason    string // why the extractor chose the edge; empty when it said nothing
 	prov      string // store.ProvExact or store.ProvInferred: how the destination was found (see provOf)
 	hasTo     bool   // the record named the target file ("to"): authoritative for its call site
+	usage     string // uses edges only: read, write, type or other
 }
 
 func (e *edgeRow) key() string {
@@ -336,6 +337,8 @@ func (s *edgeSet) sorted() []*edgeRow {
 type edgeStats struct {
 	Edges, Aliases int
 	Relations      int // implements and extends rows, not counted in Edges
+	Uses           int // uses rows, not counted in Edges
+	Usage          usageSummary
 	Notes          []string
 }
 
@@ -400,6 +403,9 @@ func computeEdges(ctx context.Context, st *store.Store, o Options, root, lang st
 			return es, fmt.Errorf("extractor %s: %w", ls.ne.Name, err)
 		}
 		ran = append(ran, ls.ne.Name)
+		if ur, ok := ls.sess.(extract.UsageReporter); ok {
+			es.Usage.add(ur.UsageResult())
+		}
 		for _, r := range got {
 			if r.T == extract.TypeError {
 				es.Notes = append(es.Notes, fmt.Sprintf("%s: extractor failed on %s: %s", lang, r.File, r.Message))
@@ -418,7 +424,7 @@ func computeEdges(ctx context.Context, st *store.Store, o Options, root, lang st
 		return es, err
 	}
 	defer tx.Rollback()
-	if err := deleteLangEdges(ctx, tx, lang, hasVec); err != nil {
+	if err := deleteLangEdgesKeeping(ctx, tx, lang, hasVec, !o.usages); err != nil {
 		return es, err
 	}
 	ar, err := astEdges(ctx, tx, idx, recs, set)
@@ -435,7 +441,10 @@ func computeEdges(ctx context.Context, st *store.Store, o Options, root, lang st
 	if ar.relUnmapped > 0 {
 		es.Notes = append(es.Notes, fmt.Sprintf("%s: %d type relation(s) have an end that is not an indexed symbol", lang, ar.relUnmapped))
 	}
-	for _, e := range set.sorted() {
+	if ar.useUnmapped > 0 {
+		es.Notes = append(es.Notes, fmt.Sprintf("%s: %d usage(s) refer to something that is not an indexed symbol", lang, ar.useUnmapped))
+	}
+	for _, e := range dropUsesAtCalls(set.sorted()) {
 		var src, dst any
 		if e.src != 0 {
 			src = e.src
@@ -443,12 +452,14 @@ func computeEdges(ctx context.Context, st *store.Store, o Options, root, lang st
 		if e.dst != 0 {
 			dst = e.dst
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO edges(src_symbol_id, dst_symbol_id, dst_name, kind, file_id, line, col, source, confidence, reason, provenance)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?)`, src, dst, nullIf(e.dstName), e.kind, e.file, e.line, e.col, e.sourceName(), e.conf, nullIf(e.reason), e.provenance()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO edges(src_symbol_id, dst_symbol_id, dst_name, kind, file_id, line, col, source, confidence, reason, provenance, usage)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, src, dst, nullIf(e.dstName), e.kind, e.file, e.line, e.col, e.sourceName(), e.conf, nullIf(e.reason), e.provenance(), nullIf(e.usage)); err != nil {
 			return es, err
 		}
 		if e.kind == EdgeImplements || e.kind == EdgeExtends {
 			es.Relations++
+		} else if e.kind == EdgeUses {
+			es.Uses++
 		} else {
 			es.Edges++
 		}
@@ -459,9 +470,15 @@ func computeEdges(ctx context.Context, st *store.Store, o Options, root, lang st
 // deleteLangEdges removes the edges called from files of lang and the symbols
 // the AST extractor created there (aliases), with their FTS, chunk and vector rows.
 func deleteLangEdges(ctx context.Context, tx *sql.Tx, lang string, hasVec bool) error {
+	return deleteLangEdgesKeeping(ctx, tx, lang, hasVec, false)
+}
+
+// deleteLangEdgesKeeping is deleteLangEdges that leaves the uses rows alone when
+// keepUses is set (index.usages is off: nothing is removed, nothing is refreshed).
+func deleteLangEdgesKeeping(ctx context.Context, tx *sql.Tx, lang string, hasVec, keepUses bool) error {
 	const astSyms = `SELECT s.id FROM symbols s JOIN files f ON f.id = s.file_id WHERE f.lang=?1 AND s.source='ast'`
 	stmts := []string{
-		`DELETE FROM edges WHERE file_id IN (SELECT id FROM files WHERE lang=?1)`,
+		`DELETE FROM edges WHERE file_id IN (SELECT id FROM files WHERE lang=?1)` + map[bool]string{true: ` AND kind <> '` + EdgeUses + `'`}[keepUses],
 		`DELETE FROM name_fts WHERE rowid IN (` + astSyms + `)`,
 		`DELETE FROM chunk_fts WHERE rowid IN (SELECT id FROM chunks WHERE target_kind='symbol' AND target_id IN (` + astSyms + `))`,
 	}
@@ -490,6 +507,7 @@ type astResult struct {
 	noResolution int // call records rejected for lacking a valid resolution
 	notIndexed   int // call records whose "to" file or symbol is not indexed
 	relUnmapped  int // implements and extends records with an end that is not an indexed symbol
+	useUnmapped  int // use records whose symbol is not an indexed one
 }
 
 // astEdges turns the extractor records into alias symbols (inserted in tx)
@@ -641,6 +659,20 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []sourced, se
 			if r.T == extract.TypeExtends {
 				e.kind = EdgeExtends
 			}
+			if r.lsp {
+				def = store.ProvExact
+			}
+		case extract.TypeUse:
+			// The site is the position of the reference, the symbol the one whose name is at "to".
+			var dst *symLoc
+			if tf := idx.fileForAbs(r.To); tf != nil {
+				dst = idx.symbolAt(tf.id, r.ToLine, r.ToCol)
+			}
+			if dst == nil {
+				res.useUnmapped++
+				continue
+			}
+			e.kind, e.src, e.dst, e.conf, e.usage = EdgeUses, srcOf(r.Record, f), dst.id, ConfExact, usageOf(r.Record)
 			if r.lsp {
 				def = store.ProvExact
 			}

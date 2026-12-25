@@ -41,13 +41,14 @@ CREATE TABLE IF NOT EXISTS edges (
   src_symbol_id INTEGER REFERENCES symbols(id) ON DELETE CASCADE,
   dst_symbol_id INTEGER REFERENCES symbols(id) ON DELETE SET NULL,
   dst_name TEXT,
-  kind TEXT NOT NULL,             -- calls | alias_of | imports | dot_sources | invokes | implements | extends (src = implementing type or method, dst = interface or supertype; file_id, line, col = name of src)
+  kind TEXT NOT NULL,             -- calls | alias_of | imports | dot_sources | invokes | implements | extends (src = implementing type or method, dst = interface or supertype; file_id, line, col = name of src) | uses (a reference that is not a call: src = enclosing symbol or NULL, dst = referenced symbol, file_id, line, col = the site, usage says how). Not 'references': databases of the first release can hold that kind with another meaning, and calls rows with reason 'references' are call candidates
   file_id INTEGER REFERENCES files(id) ON DELETE CASCADE,
   line INTEGER, col INTEGER,
   source TEXT NOT NULL,           -- lsp | ast | lsp+ast
   confidence TEXT NOT NULL,       -- exact | alias | candidate | dynamic | unresolved
   reason TEXT,                    -- why the extractor chose this edge (direct, alias, call-hierarchy, ...); NULL when it said nothing
-  provenance TEXT NOT NULL DEFAULT 'unknown'  -- exact | inferred | unknown (an edge written before provenance existed; rewritten when its language's edges are computed again)
+  provenance TEXT NOT NULL DEFAULT 'unknown',  -- exact | inferred | unknown (an edge written before provenance existed; rewritten when its language's edges are computed again)
+  usage TEXT                      -- uses edges only: read | write | type | other; NULL for every other kind
 );
 CREATE INDEX IF NOT EXISTS edges_src ON edges(src_symbol_id);
 CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst_symbol_id);

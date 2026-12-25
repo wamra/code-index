@@ -35,6 +35,11 @@ type Options struct {
 	EmptyRetryDelays []time.Duration
 	// NoEdges skips call-graph edges (LSP references and AST extractors).
 	NoEdges bool
+	// UsageBudget, when not zero, is the longest the usage stage of one language may take
+	// (it never takes more than half of what is left of the run's own deadline).
+	UsageBudget time.Duration
+	// usages is index.usages; Run sets it from the config.
+	usages bool
 	// bodyMax is the largest file size that gets body text (0 = none); Run sets it from the config.
 	bodyMax int64
 	// Extract replaces the subprocess of every exec extractor (a test seam, see
@@ -65,6 +70,8 @@ type Result struct {
 	Edges, Aliases, EdgeLangs int
 	// Relations counts the type relations (implements, extends) written, not included in Edges.
 	Relations int
+	// Uses counts the uses rows (references that are not calls) written, not included in Edges.
+	Uses int
 	// Notes are one-line remarks about skipped optional work (no pwsh, ...).
 	Notes   []string
 	Elapsed time.Duration
@@ -112,6 +119,7 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 	}
 
 	o.bodyMax = bodyLimit(cfg)
+	o.usages = cfg.Index.UsagesOn()
 	cands, ws, err := walk(root, cfg)
 	if err != nil {
 		return res, err
@@ -147,6 +155,7 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 	}
 	storedEdges := map[string]string{}
 	relStored := map[string]string{}
+	usagesStored := map[string]string{}
 	fullStale := map[string]bool{}
 	for l := range candLangs {
 		stored, err := st.Meta(ctx, edgesMetaKey(l))
@@ -155,6 +164,9 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 		}
 		storedEdges[l] = stored
 		if relStored[l], err = st.Meta(ctx, relationsMetaKey(l)); err != nil {
+			return res, err
+		}
+		if usagesStored[l], err = st.Meta(ctx, usagesMetaKey(l)); err != nil {
 			return res, err
 		}
 		fullStale[l] = stored != "" && stored != fingerprint(l)
@@ -216,7 +228,7 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 		edgeLangs[l] = true
 	}
 	for l := range candLangs {
-		if o.Force || storedEdges[l] != fingerprint(l) || relStored[l] != relationsVersion {
+		if o.Force || storedEdges[l] != fingerprint(l) || relStored[l] != relationsVersion || (o.usages && !usagesCurrent(usagesStored[l])) {
 			edgeLangs[l] = true
 		}
 	}
@@ -302,15 +314,20 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 				res.Edges += es.Edges
 				res.Aliases += es.Aliases
 				res.Relations += es.Relations
+				res.Uses += es.Uses
 				res.EdgeLangs++
 				edgesRan = true
 				rel := ""
 				if es.Relations > 0 {
 					rel = fmt.Sprintf(", %d type relation(s)", es.Relations)
 				}
+				if es.Uses > 0 {
+					rel += fmt.Sprintf(", %d usage(s)", es.Uses)
+				}
 				o.logf("  %s: %d edge(s)%s, %d alias(es)", lang, es.Edges, rel, es.Aliases)
 				_ = st.SetMeta(ctx, edgesMetaKey(lang), fingerprint(lang))
 				_ = st.SetMeta(ctx, relationsMetaKey(lang), relationsVersion)
+				_ = st.SetMeta(ctx, usagesMetaKey(lang), es.Usage.metaValue(o.usages))
 			}
 		} else if edgeLangs[lang] {
 			edgesNotDone(lang)

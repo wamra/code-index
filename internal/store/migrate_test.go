@@ -348,3 +348,54 @@ func TestOpenAddsEdgeProvenanceToOldDatabase(t *testing.T) {
 		t.Error("ranks must order exact > inferred > unknown > anything else")
 	}
 }
+
+// A database made before edges.usage existed gets the column on Open, keeps every
+// row (kind, reason, provenance untouched, usage NULL), and a second Open changes
+// nothing. The old kind 'references' of the first release stays a plain row.
+func TestOpenAddsEdgesUsageToOldDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.sqlite")
+	old, err := os.ReadFile("testdata/schema-v1.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openDB(path, url.Values{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(old)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO files(id, path, lang, sha256) VALUES (1, 'a.sh', 'bash', 'x');
+		INSERT INTO edges(kind, file_id, line, col, source, confidence) VALUES ('calls', 1, 3, 4, 'lsp', 'exact'), ('references', 1, 5, 6, 'lsp', 'candidate')`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('edges') WHERE name='usage'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the old schema must not have usage (n=%d err=%v)", n, err)
+	}
+	db.Close()
+
+	for i := 0; i < 2; i++ {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		var got string
+		if err := st.DB().QueryRow(`SELECT group_concat(kind || ':' || line || ':' || col || ':' || source || ':' || confidence || ':' || COALESCE(usage,'NULL'), ',') FROM (SELECT * FROM edges ORDER BY id)`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		want := "calls:3:4:lsp:exact:NULL,references:5:6:lsp:candidate:NULL"
+		if i > 0 {
+			want += ",uses:7:8:lsp:exact:write" // written after the first open: the second open changes nothing
+		}
+		if got != want {
+			t.Fatalf("open %d: rows %q, want %q", i, got, want)
+		}
+		if i == 0 {
+			if _, err := st.DB().Exec(`INSERT INTO edges(kind, file_id, line, col, source, confidence, usage) VALUES ('uses', 1, 7, 8, 'lsp', 'exact', 'write')`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		st.Close()
+	}
+}

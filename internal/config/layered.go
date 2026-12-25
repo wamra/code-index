@@ -386,6 +386,9 @@ func mergeIndex(base, layer Index, trusted bool) Index {
 	if layer.TextFallback != nil {
 		base.TextFallback = layer.TextFallback
 	}
+	if layer.Usages != nil {
+		base.Usages = layer.Usages
+	}
 	if layer.BodyMaxFileSize > 0 {
 		if trusted {
 			base.BodyMaxFileSize = layer.BodyMaxFileSize
@@ -557,6 +560,10 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 		if l.cfg.Index.TextFallback != nil && *l.cfg.Index.TextFallback {
 			drop("index.text_fallback true", "a repo file can only switch the plain-text fallback off")
 			out.cfg.Index.TextFallback = nil
+		}
+		if l.cfg.Index.Usages != nil && *l.cfg.Index.Usages {
+			drop("index.usages true", "a repo file can only switch usages off")
+			out.cfg.Index.Usages = nil
 		}
 		// Likewise body search: a repo file may switch it off, never on over a central false.
 		if l.cfg.Index.BodySearch != nil && *l.cfg.Index.BodySearch {

@@ -48,7 +48,7 @@ func startSessions(ctx context.Context, o Options, root, lang string, nes []conf
 	if len(nes) == 0 {
 		return nil, nil, fmt.Errorf("no extractor configured for language %q", lang)
 	}
-	env := extract.Env{Root: root, OpenLSP: o.Open, Exec: o.Extract, EmptyRetryDelays: o.EmptyRetryDelays, Logf: o.logf}
+	env := extract.Env{Root: root, OpenLSP: o.Open, Exec: o.Extract, EmptyRetryDelays: o.EmptyRetryDelays, Usages: o.usages, UsageBudget: o.UsageBudget, Logf: o.logf}
 	var problems []string // why extractors were left out, for the language error
 	haveSymbols := false
 	for _, ne := range nes {
