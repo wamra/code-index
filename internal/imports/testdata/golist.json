@@ -1,0 +1,197 @@
+{
+	"Dir": "/fixture-root/a",
+	"ImportPath": "example.com/fx/a",
+	"Name": "a",
+	"Root": "/fixture-root",
+	"Module": {
+		"Path": "example.com/fx",
+		"Main": true,
+		"Dir": "/fixture-root",
+		"GoMod": "/fixture-root/go.mod",
+		"GoVersion": "1.22"
+	},
+	"Match": [
+		"./..."
+	],
+	"Incomplete": true,
+	"Stale": true,
+	"StaleReason": "build ID mismatch",
+	"GoFiles": [
+		"a.go"
+	],
+	"Imports": [
+		"example.com/fx/b",
+		"fmt",
+		"golang.org/x/text/language"
+	],
+	"Deps": [
+		"cmp",
+		"errors",
+		"example.com/fx/a",
+		"example.com/fx/b",
+		"example.com/fx/c",
+		"fmt",
+		"golang.org/x/text/language",
+		"internal/abi",
+		"internal/asan",
+		"internal/bisect",
+		"internal/bytealg",
+		"internal/byteorder",
+		"internal/chacha8rand",
+		"internal/coverage/rtcov",
+		"internal/cpu",
+		"internal/filepathlite",
+		"internal/fmtsort",
+		"internal/goarch",
+		"internal/godebug",
+		"internal/godebugs",
+		"internal/goexperiment",
+		"internal/goos",
+		"internal/itoa",
+		"internal/msan",
+		"internal/oserror",
+		"internal/poll",
+		"internal/profilerecord",
+		"internal/race",
+		"internal/reflectlite",
+		"internal/runtime/atomic",
+		"internal/runtime/exithook",
+		"internal/runtime/maps",
+		"internal/runtime/math",
+		"internal/runtime/sys",
+		"internal/stringslite",
+		"internal/sync",
+		"internal/syscall/execenv",
+		"internal/syscall/unix",
+		"internal/testlog",
+		"internal/unsafeheader",
+		"io",
+		"io/fs",
+		"iter",
+		"math",
+		"math/bits",
+		"os",
+		"path",
+		"reflect",
+		"runtime",
+		"slices",
+		"strconv",
+		"sync",
+		"sync/atomic",
+		"syscall",
+		"time",
+		"unicode",
+		"unicode/utf8",
+		"unsafe"
+	],
+	"Error": {
+		"ImportStack": [
+			"example.com/fx/a",
+			"example.com/fx/b",
+			"example.com/fx/c",
+			"example.com/fx/a"
+		],
+		"Pos": "",
+		"Err": "import cycle not allowed"
+	},
+	"DepsErrors": [
+		{
+			"ImportStack": [
+				"example.com/fx/a",
+				"example.com/fx/b",
+				"example.com/fx/c",
+				"example.com/fx/a"
+			],
+			"Pos": "",
+			"Err": "import cycle not allowed"
+		},
+		{
+			"ImportStack": [
+				"example.com/fx/a"
+			],
+			"Pos": "a/a.go:7:2",
+			"Err": "no required module provides package golang.org/x/text/language; to add it:\n\tgo get golang.org/x/text/language"
+		}
+	]
+}
+{
+	"Dir": "/fixture-root/b",
+	"ImportPath": "example.com/fx/b",
+	"Name": "b",
+	"Root": "/fixture-root",
+	"Module": {
+		"Path": "example.com/fx",
+		"Main": true,
+		"Dir": "/fixture-root",
+		"GoMod": "/fixture-root/go.mod",
+		"GoVersion": "1.22"
+	},
+	"Match": [
+		"./..."
+	],
+	"Incomplete": true,
+	"Stale": true,
+	"StaleReason": "stale dependency: example.com/fx/a",
+	"GoFiles": [
+		"b.go"
+	],
+	"Imports": [
+		"example.com/fx/c"
+	],
+	"Deps": [
+		"example.com/fx/a",
+		"example.com/fx/c"
+	],
+	"DepsErrors": [
+		{
+			"ImportStack": [
+				"example.com/fx/a",
+				"example.com/fx/b",
+				"example.com/fx/c",
+				"example.com/fx/a"
+			],
+			"Pos": "",
+			"Err": "import cycle not allowed"
+		}
+	]
+}
+{
+	"Dir": "/fixture-root/c",
+	"ImportPath": "example.com/fx/c",
+	"Name": "c",
+	"Root": "/fixture-root",
+	"Module": {
+		"Path": "example.com/fx",
+		"Main": true,
+		"Dir": "/fixture-root",
+		"GoMod": "/fixture-root/go.mod",
+		"GoVersion": "1.22"
+	},
+	"Match": [
+		"./..."
+	],
+	"Incomplete": true,
+	"Stale": true,
+	"StaleReason": "stale dependency: example.com/fx/a",
+	"GoFiles": [
+		"c.go"
+	],
+	"Imports": [
+		"example.com/fx/a"
+	],
+	"Deps": [
+		"example.com/fx/a"
+	],
+	"DepsErrors": [
+		{
+			"ImportStack": [
+				"example.com/fx/a",
+				"example.com/fx/b",
+				"example.com/fx/c",
+				"example.com/fx/a"
+			],
+			"Pos": "",
+			"Err": "import cycle not allowed"
+		}
+	]
+}

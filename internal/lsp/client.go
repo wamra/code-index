@@ -40,6 +40,7 @@ type Capabilities struct {
 	Implementation bool // implementationProvider
 	TypeHierarchy  bool // typeHierarchyProvider
 	Highlight      bool // documentHighlightProvider
+	DocumentLink   bool // documentLinkProvider
 }
 
 // Client talks to one language server process.
@@ -312,6 +313,7 @@ func (cl *Client) Initialize(ctx context.Context, root string) error {
 				"implementation":    map[string]any{"linkSupport": true},
 				"typeHierarchy":     map[string]any{},
 				"documentHighlight": map[string]any{},
+				"documentLink":      map[string]any{},
 			},
 		},
 	}
@@ -330,6 +332,7 @@ func (cl *Client) Initialize(ctx context.Context, root string) error {
 			ImplementationProvider json.RawMessage `json:"implementationProvider"`
 			TypeHierarchyProvider  json.RawMessage `json:"typeHierarchyProvider"`
 			HighlightProvider      json.RawMessage `json:"documentHighlightProvider"`
+			DocumentLinkProvider   json.RawMessage `json:"documentLinkProvider"`
 		} `json:"capabilities"`
 		ServerInfo struct {
 			Name    string `json:"name"`
@@ -347,6 +350,7 @@ func (cl *Client) Initialize(ctx context.Context, root string) error {
 		Implementation: provided(res.Capabilities.ImplementationProvider),
 		TypeHierarchy:  provided(res.Capabilities.TypeHierarchyProvider),
 		Highlight:      provided(res.Capabilities.HighlightProvider),
+		DocumentLink:   provided(res.Capabilities.DocumentLinkProvider),
 	}
 	cl.ServerName, cl.ServerVersion = res.ServerInfo.Name, res.ServerInfo.Version
 	return cl.Notify("initialized", map[string]any{})

@@ -224,6 +224,9 @@ type Index struct {
 	// `usages` command. false stops refreshing them and removes nothing. A repo file
 	// can only switch it off.
 	Usages *bool `json:"usages,omitempty"`
+	// Imports (default true) runs the import providers (go list and gopls, tsc, pyright, clangd, swiftc) after the
+	// symbols and stores the imports of each file as `imports` edges. A repo file can only switch it off.
+	Imports *bool `json:"imports,omitempty"`
 }
 
 // UsagesOn reports whether usages are collected (default true).
@@ -234,6 +237,9 @@ func (x Index) BodySearchOn() bool { return x.BodySearch == nil || *x.BodySearch
 
 // TextFallbackOn reports whether uncovered source files are indexed as plain text (default true).
 func (x Index) TextFallbackOn() bool { return x.TextFallback == nil || *x.TextFallback }
+
+// ImportsOn reports whether the import providers run (default true).
+func (x Index) ImportsOn() bool { return x.Imports == nil || *x.Imports }
 
 // resolved fills the defaults of the index section.
 func (x Index) resolved() Index {
@@ -251,6 +257,10 @@ func (x Index) resolved() Index {
 	if x.Usages == nil {
 		t := true
 		x.Usages = &t
+	}
+	if x.Imports == nil {
+		t := true
+		x.Imports = &t
 	}
 	if x.Ignore == nil {
 		x.Ignore = append([]string(nil), DefaultIgnore...)

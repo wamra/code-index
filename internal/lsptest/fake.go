@@ -42,6 +42,7 @@ type Options struct {
 	HighlightFail  bool      // textDocument/documentHighlight answers an error (implies Highlight)
 	CallStrict     bool      // incomingCalls lists only the occurrences that start a line and are not assigned to: "x = NAME" is a reference, not a call
 	RefDelayMS     int       // wait this long before answering textDocument/references
+	Links          bool      // advertise documentLinkProvider; a line "use TARGET" has one link on TARGET: pkg:PATH points to https://pkg.go.dev/PATH, anything else to the file TARGET under the root
 	ReqLog         string    // append the method of every request after initialize to this file, one per line
 	DiePath        string    // the server exits when documentSymbol, prepareCallHierarchy or references arrive for a URI containing this text
 	InitDelayMS    int       // wait this long before answering initialize
@@ -91,6 +92,8 @@ func ParseOptions(s string) Options {
 			o.CallStrict = true
 		case "refdelay":
 			o.RefDelayMS, _ = strconv.Atoi(v)
+		case "links":
+			o.Links = true
 		case "reqlog":
 			o.ReqLog = v
 		case "diepath":
@@ -284,6 +287,9 @@ outer:
 			if o.Highlight {
 				caps["documentHighlightProvider"] = true
 			}
+			if o.Links {
+				caps["documentLinkProvider"] = map[string]any{}
+			}
 			var ip struct {
 				RootPath string `json:"rootPath"`
 			}
@@ -465,6 +471,12 @@ outer:
 				continue
 			}
 			reply(implementations(root, p.TextDocument.URI, text, p.Position))
+		case "textDocument/documentLink":
+			var p struct {
+				TextDocument struct{ URI string } `json:"textDocument"`
+			}
+			json.Unmarshal(m.Params, &p)
+			reply(docLinks(root, docs[p.TextDocument.URI]))
 		case "textDocument/prepareTypeHierarchy":
 			var p struct {
 				TextDocument struct{ URI string } `json:"textDocument"`
@@ -777,6 +789,29 @@ func highlights(text string, at pos) []map[string]any {
 			}
 			out = append(out, map[string]any{"range": rng{pos{i, m[0]}, pos{i, m[1]}}, "kind": kind})
 		}
+	}
+	return out
+}
+
+// docLinks answers documentLink for the "links" option: one link per line "use TARGET".
+func docLinks(root, text string) []map[string]any {
+	out := []map[string]any{}
+	for i, line := range strings.Split(text, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "use ")
+		if !ok || rest == "" {
+			continue
+		}
+		target := "file://" + filepath.ToSlash(filepath.Join(root, rest))
+		if strings.HasPrefix(rest, "/") {
+			target = "file://" + rest
+		}
+		if p, ok := strings.CutPrefix(rest, "pkg:"); ok {
+			target = "https://pkg.go.dev/" + p
+		}
+		out = append(out, map[string]any{
+			"range":  map[string]any{"start": map[string]any{"line": i, "character": 4}, "end": map[string]any{"line": i, "character": len(line)}},
+			"target": target,
+		})
 	}
 	return out
 }

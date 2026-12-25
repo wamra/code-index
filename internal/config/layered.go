@@ -389,6 +389,9 @@ func mergeIndex(base, layer Index, trusted bool) Index {
 	if layer.Usages != nil {
 		base.Usages = layer.Usages
 	}
+	if layer.Imports != nil {
+		base.Imports = layer.Imports
+	}
 	if layer.BodyMaxFileSize > 0 {
 		if trusted {
 			base.BodyMaxFileSize = layer.BodyMaxFileSize
@@ -564,6 +567,10 @@ func gateLayer(l layer, fix string) (layer, []string, map[string]string) {
 		if l.cfg.Index.Usages != nil && *l.cfg.Index.Usages {
 			drop("index.usages true", "a repo file can only switch usages off")
 			out.cfg.Index.Usages = nil
+		}
+		if l.cfg.Index.Imports != nil && *l.cfg.Index.Imports {
+			drop("index.imports true", "a repo file can only switch the import providers off")
+			out.cfg.Index.Imports = nil
 		}
 		// Likewise body search: a repo file may switch it off, never on over a central false.
 		if l.cfg.Index.BodySearch != nil && *l.cfg.Index.BodySearch {

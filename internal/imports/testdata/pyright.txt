@@ -1,0 +1,92 @@
+Auto-excluding **/node_modules
+Auto-excluding **/__pycache__
+Auto-excluding **/.*
+Auto-excluding **/__editable__.*
+Assuming Python version 3.15.3.final.0
+Execution environment: python
+  Extra paths:
+    (none)
+  Python version: 3.15.3.final.0
+  Python platform: Darwin
+  Search paths:
+    /opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stdlib
+    /fixture-root
+    /fixture-root/typings
+    /opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/...
+    /opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15
+    /opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/lib-dynload
+    /opt/homebrew/lib/python3.15/site-packages
+Found 3 source files
+Could not resolve source for 'requests' in file '/fixture-root/pkg/a.py'
+Could not import 'numpy' in file '/fixture-root/pkg/b.py'
+pyright 1.1.414
+/fixture-root/pkg/a.py
+  /fixture-root/pkg/a.py:5:8 - warning: Import "requests" could not be resolved from source (reportMissingModuleSource)
+/fixture-root/pkg/b.py
+  /fixture-root/pkg/b.py:2:8 - error: Import "numpy" could not be resolved (reportMissingImports)
+1 error, 1 warning, 0 informations
+Completed in 0.442sec
+
+pkg/b.py
+ Imports     2 files
+ Imported by 1 file
+    file:///fixture-root/pkg/a.py
+
+pkg/a.py
+ Imports     6 files
+    file:///fixture-root/pkg/b.py
+    file:///fixture-root/pkg/__init__.py
+    file:///opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/__init__.pyi
+ Imported by 0 files
+
+pkg/__init__.py
+ Imports     2 files
+ Imported by 1 file
+    file:///fixture-root/pkg/a.py
+
+../../../../../../../../../opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/utils.pyi
+ Imports     0 files
+ Imported by 1 file
+    file:///opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/__init__.pyi
+
+../../../../../../../../../opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/status_codes.pyi
+ Imports     0 files
+ Imported by 1 file
+    file:///opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/__init__.pyi
+
+../../../../../../../../../opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/sessions.pyi
+ Imports     0 files
+ Imported by 1 file
+    file:///opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/__init__.pyi
+
+../../../../../../../../../opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/packages.pyi
+ Imports     0 files
+ Imported by 1 file
+    file:///opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/__init__.pyi
+
+../../../../../../../../../opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/models.pyi
+ Imports     0 files
+ Imported by 1 file
+    file:///opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/__init__.pyi
+
+../../../../../../../../../opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/exceptions.pyi
+ Imports     0 files
+ Imported by 1 file
+    file:///opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/__init__.pyi
+
+../../../../../../../../../opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/api.pyi
+ Imports     0 files
+ Imported by 1 file
+    file:///opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/__init__.pyi
+
+../../../../../../../../../opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/__version__.pyi
+ Imports     0 files
+ Imported by 1 file
+    file:///opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stubs/requests/requests/__init__.pyi
+
+../../../../../../../../../opt/homebrew/lib/node_modules/pyright/dist/typeshed-fallback/stdlib/os/path.pyi
+ Imports     0 files
+ Imported by 1 file
+
+1 file not explicitly imported
+    file:///fixture-root/pkg/a.py

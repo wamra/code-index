@@ -76,6 +76,7 @@ func TestEverySettableKeyExistsAndReadsBack(t *testing.T) {
 		"warmup.timeout_s":       {"300", 300},
 		"index.text_fallback":    {"false", false},
 		"index.usages":           {"false", false},
+		"index.imports":          {"false", false},
 		"index.ignore":           {"gen, re:^third_party/", []string{"gen", "re:^third_party/"}},
 		"index.include":          {"src/**", []string{"src/**"}},
 		"paths.peers":            {peer, []string{peer}},

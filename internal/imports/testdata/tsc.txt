@@ -1,0 +1,16 @@
+src/server.ts(4,19): error TS2307: Cannot find module 'missing-pkg' or its corresponding type declarations.
+   File is CommonJS module because 'package.json' was not found
+   File is CommonJS module because 'package.json' was not found
+src/store.ts
+   Imported via './store.ts' from file 'src/server.ts'
+   Matched by include pattern 'src' in 'tsconfig.json'
+   File is ECMAScript module because 'package.json' has field "type" with value "module"
+node_modules/foo/index.d.ts
+   Imported via 'foo' from file 'src/server.ts' with packageId 'foo/index.d.ts@1.0.0'
+   File is CommonJS module because 'node_modules/foo/package.json' does not have field "type"
+node_modules/@types/bar/index.d.ts
+   Imported via 'bar' from file 'src/server.ts' with packageId '@types/bar/index.d.ts@1.0.0'
+   File is CommonJS module because 'node_modules/@types/bar/package.json' does not have field "type"
+src/server.ts
+   Matched by include pattern 'src' in 'tsconfig.json'
+   File is ECMAScript module because 'package.json' has field "type" with value "module"

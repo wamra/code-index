@@ -16,6 +16,7 @@ import (
 	"github.com/wamra/code-index/internal/config"
 	"github.com/wamra/code-index/internal/extract"
 	"github.com/wamra/code-index/internal/filelock"
+	"github.com/wamra/code-index/internal/imports"
 	"github.com/wamra/code-index/internal/lsp"
 	"github.com/wamra/code-index/internal/store"
 )
@@ -45,6 +46,10 @@ type Options struct {
 	// Extract replaces the subprocess of every exec extractor (a test seam, see
 	// extract.ExecFunc); nil means each exec extractor runs its configured command.
 	Extract ExtractFunc
+	// ImportEnv is how the import providers run commands and find tools (a test seam; the zero value
+	// runs the real commands). ImportTimeout bounds one provider when set (default DefaultImportTimeout).
+	ImportEnv     imports.Env
+	ImportTimeout time.Duration
 }
 
 // Result summarizes a run.
@@ -72,6 +77,9 @@ type Result struct {
 	Relations int
 	// Uses counts the uses rows (references that are not calls) written, not included in Edges.
 	Uses int
+	// ImportEdges counts the import edges written by the import providers (ImportExternal of them to
+	// modules outside the workspace), ImportLangs the languages they ran for.
+	ImportEdges, ImportExternal, ImportLangs int
 	// Notes are one-line remarks about skipped optional work (no pwsh, ...).
 	Notes   []string
 	Elapsed time.Duration
@@ -339,6 +347,9 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 	}
 	if err := ctx.Err(); err != nil {
 		res.Elapsed = time.Since(start)
+		return res, err
+	}
+	if err := runImports(ctx, st, o, cfg, root, langSet, &res); err != nil {
 		return res, err
 	}
 	if edgesRan {
