@@ -9,6 +9,7 @@ const CALLEES = 'mcp__code-index__callees'
 const IMPACT = 'mcp__code-index__impact'
 const GRAPH = 'mcp__code-index__graph'
 const USAGES = 'mcp__code-index__usages'
+const DEPS = 'mcp__code-index__deps'
 const CHUNKS = 'mcp__code-index__chunks'
 const SUMMARIZE = 'mcp__code-index__summarize'
 const PATH = 'mcp__code-index__path'
@@ -20,7 +21,7 @@ const MAX_TEXT = 12000
 // The one section the mod adds to the system prompt, only for a session whose directory is in a repo that has a code
 // index or will get one from the automatic run. It says which tool to reach for, nothing else.
 export const GUIDANCE_ID = 'code-index:guidance'
-export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X (or my uncommitted diff: impact with diff)" and "find code that does Y", use these tools: ${SEARCH} (kind text: strings, comments, errors), ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH}, ${GRAPH}, ${USAGES} (before a rename) (also map, chunks, status, reindex). Fall back to Grep and Read for regexes, or when a tool reports no index or stale results; ${REINDEX} when results look stale.`
+export const GUIDANCE_TEXT = `This repository has a code index (symbols, signatures, call graph). For "where is X defined", "who calls X / what does X call", "what breaks if I change X (or my uncommitted diff: impact with diff)" and "find code that does Y", use these tools: ${SEARCH} (kind text: strings, comments, errors), ${SHOW}, ${CALLERS}, ${CALLEES}, ${IMPACT}, ${PATH}, ${GRAPH}, ${USAGES} (renames), ${DEPS} (imports) (also map, chunks, status, reindex). Fall back to Grep and Read for regexes, or when a tool reports no index or stale results; ${REINDEX} when results look stale.`
 
 // The nudge: when the model calls Grep or Glob for what looks like one identifier, the call runs unchanged and the model reads
 // one short line after its result (the `context` of the tool.call result). At most NUDGE_CAP_DEFAULT per session unless the
@@ -233,11 +234,12 @@ type ShowInput = { symbol: string; source?: boolean; repo?: string }
 
 type GraphInput = { symbol: string; depth?: number; exact?: boolean; repo?: string }
 
-type ImpactInput = { symbol?: string; diff?: string; depth?: number; limit?: number; exact?: boolean; repo?: string }
+type ImpactInput = { symbol?: string; diff?: string; depth?: number; kinds?: string; limit?: number; exact?: boolean; repo?: string }
 
 type NeighInput = { target: string; direction?: string; depth?: number; cap?: number; level?: string; kinds?: string; tests?: boolean; exact?: boolean; repo?: string }
 
 type UsagesInput = { target: string; kinds?: string; path?: string; via_implementations?: boolean; repo?: string }
+type DepsInput = { target: string; direction?: string; depth?: number; level?: string; kinds?: string; external?: boolean; cycles?: boolean; cap?: number; exact?: boolean; repo?: string }
 
 type MapInput = { limit?: number; resolution?: number; exact?: boolean; repo?: string }
 
@@ -363,12 +365,18 @@ function graphArgv(cmd: 'callers' | 'callees' | 'impact', i: GraphInput): string
 // The CLI spells the diff forms --diff=REF and rejects a SYMBOL beside them and --limit without them; the tool refuses those
 // here with a message instead of running them. A ref is passed attached (--diff=REF), never as a separate word, and may not
 // start with a dash, so it cannot be read as an option by the CLI or by git.
+const IMPACT_KINDS = ['calls', 'implements', 'extends', 'imports']
 export function impactArgv(i: ImpactInput): { argv: string[] } | { refuse: string } {
   const hasSymbol = typeof i.symbol === 'string' && i.symbol.trim() !== ''
   const hasDiff = typeof i.diff === 'string' && i.diff.trim() !== ''
   if (hasSymbol && hasDiff) return { refuse: 'Pass either symbol (callers of one symbol) or diff (callers of the changed symbols of a git diff), not both.' }
   if (!hasSymbol && !hasDiff) return { refuse: 'Pass symbol, or diff: "HEAD" for the uncommitted changes, or a git ref such as "main" for everything since it.' }
   const argv: string[] = ['impact', '--depth', String(Math.min(Math.max(Math.trunc(i.depth ?? 3) || 3, 1), 10))]
+  if (i.kinds !== undefined) {
+    const ks = String(i.kinds).split(',').map((k) => k.trim())
+    if (ks.some((k) => !IMPACT_KINDS.includes(k)) || new Set(ks).size !== ks.length) return { refuse: `kinds must be a comma list of ${IMPACT_KINDS.join(', ')}, each once (got "${one(String(i.kinds), 40)}").` }
+    argv.push('--kinds', ks.join(','))
+  }
   if (i.exact === true) argv.push('--exact')
   if (hasSymbol) {
     if (i.limit !== undefined) return { refuse: 'limit applies only with diff.' }
@@ -388,13 +396,17 @@ export function impactArgv(i: ImpactInput): { argv: string[] } | { refuse: strin
 const NEIGH_DIRECTIONS = ['in', 'out', 'both']
 const NEIGH_LEVELS = ['symbol', 'file', 'package']
 const NEIGH_KINDS = ['calls', 'implements', 'extends', 'uses']
+// at level file or package the walk is rolled up from the import edges too
+const NEIGH_ROLL_KINDS = ['calls', 'imports', 'implements', 'extends']
 export function neighArgv(i: NeighInput): { argv: string[] } | { refuse: string } {
   if (i.direction !== undefined && !NEIGH_DIRECTIONS.includes(i.direction)) return { refuse: `direction must be one of ${NEIGH_DIRECTIONS.join(', ')} (got "${one(String(i.direction), 40)}").` }
   if (i.level !== undefined && !NEIGH_LEVELS.includes(i.level)) return { refuse: `level must be one of ${NEIGH_LEVELS.join(', ')} (got "${one(String(i.level), 40)}").` }
   if (i.kinds !== undefined) {
+    const roll = i.level === 'file' || i.level === 'package'
+    const allowed = roll ? NEIGH_ROLL_KINDS : NEIGH_KINDS
     const ks = String(i.kinds).split(',').map((k) => k.trim())
-    if (ks.some((k) => !NEIGH_KINDS.includes(k)) || new Set(ks).size !== ks.length) return { refuse: `kinds must be a comma list of ${NEIGH_KINDS.join(', ')}, each once (got "${one(String(i.kinds), 40)}").` }
-    if ((i.level !== undefined && i.level !== 'symbol') || i.tests === true) return { refuse: 'kinds works on a symbol walk: leave level and tests out.' }
+    if (ks.some((k) => !allowed.includes(k)) || new Set(ks).size !== ks.length) return { refuse: `kinds must be a comma list of ${allowed.join(', ')}, each once (got "${one(String(i.kinds), 40)}")${roll ? '' : '; imports needs level file or package'}.` }
+    if (i.tests === true) return { refuse: 'kinds works on a walk: leave tests out.' }
   }
   const tests = i.tests === true
   if (tests && i.level !== undefined && i.level !== 'symbol') return { refuse: 'tests works on a symbol: leave level out or use "symbol".' }
@@ -423,6 +435,30 @@ export function usagesArgv(i: UsagesInput): { argv: string[] } | { refuse: strin
   if (i.kinds !== undefined) argv.push('--kind', String(i.kinds).split(',').map((k) => k.trim()).join(','))
   if (i.path !== undefined && i.path.trim() !== '') argv.push('--path', i.path)
   if (i.via_implementations === true) argv.push('--via-implementations')
+  argv.push('--', i.target)
+  return { argv }
+}
+
+// "deps" rolls the import edges and the symbol edges up to files or packages: what TARGET depends on and who depends on it, each
+// dependency with the kinds that make it, external modules apart, cycles between packages. Enums are validated here like graph's.
+const DEPS_LEVELS = ['file', 'package']
+const DEPS_KINDS = ['imports', 'calls', 'implements', 'extends']
+export function depsArgv(i: DepsInput): { argv: string[] } | { refuse: string } {
+  if (i.direction !== undefined && !NEIGH_DIRECTIONS.includes(i.direction)) return { refuse: `direction must be one of ${NEIGH_DIRECTIONS.join(', ')} (got "${one(String(i.direction), 40)}").` }
+  if (i.level !== undefined && !DEPS_LEVELS.includes(i.level)) return { refuse: `level must be one of ${DEPS_LEVELS.join(', ')} (got "${one(String(i.level), 40)}").` }
+  if (i.kinds !== undefined) {
+    const ks = String(i.kinds).split(',').map((k) => k.trim())
+    if (ks.some((k) => !DEPS_KINDS.includes(k)) || new Set(ks).size !== ks.length) return { refuse: `kinds must be a comma list of ${DEPS_KINDS.join(', ')}, each once (got "${one(String(i.kinds), 40)}").` }
+  }
+  const argv: string[] = ['deps']
+  if (i.direction !== undefined) argv.push('--dir', i.direction)
+  if (i.depth !== undefined) argv.push('--depth', String(Math.min(Math.max(Math.trunc(i.depth) || 2, 1), 10)))
+  if (i.cap !== undefined) argv.push('--cap', String(Math.min(Math.max(Math.trunc(i.cap) || 25, 1), 100)))
+  if (i.level !== undefined) argv.push('--level', i.level)
+  if (i.kinds !== undefined) argv.push('--kinds', String(i.kinds).split(',').map((k) => k.trim()).join(','))
+  if (i.external === true) argv.push('--external')
+  if (i.cycles === true) argv.push('--cycles')
+  if (i.exact === true) argv.push('--exact')
   argv.push('--', i.target)
   return { argv }
 }
@@ -638,6 +674,16 @@ async function usagesTool($: EngineInterface, bin: string, e: unknown) {
   return { result: leadLine() + clip(r.ok ? r.text.trim() || empty : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
 }
 
+async function depsTool($: EngineInterface, bin: string, e: unknown) {
+  const i = e as DepsInput
+  if (typeof i.target !== 'string' || i.target.trim() === '') return { deny: 'target is required.' }
+  const a = depsArgv(i)
+  if ('refuse' in a) return { deny: a.refuse }
+  const r = await run($, bin, a.argv, i.repo)
+  const empty = `No dependencies found for ${i.target}. The index may have no import edges: see 'code-index doctor' for the tools each language needs, or run 'code-index index' in the repo.`
+  return { result: leadLine() + clip(r.ok ? r.text.trim() || empty : r.text, MAX_TEXT), ...(r.ok ? {} : { isError: true as const }) } as never
+}
+
 async function mapTool($: EngineInterface, bin: string, e: unknown) {
   const i = e as MapInput
   const a = mapArgv(i)
@@ -813,6 +859,7 @@ export const register: Register = (on, options) => {
           symbol: { ...SYMBOL, description: SYMBOL.description + ' Not with diff.' },
           diff: { type: 'string', description: 'Instead of symbol: a git ref. "HEAD" = uncommitted changes; "main" = everything since main. Not with symbol.' },
           depth: { type: 'number', description: 'Caller levels to follow, 1 to 10 (default 3).' },
+          kinds: { type: 'string', description: 'Comma list of calls, implements, extends, imports (default calls). implements and extends add the implementations of an interface method; imports add the files that import the file or package of the symbol.' },
           limit: { type: 'number', description: 'Only with diff: most call sites listed per changed symbol, 1 to 100.' },
           exact: EXACT,
           repo: REPO,
@@ -832,7 +879,7 @@ export const register: Register = (on, options) => {
           depth: { type: 'number', description: 'Hops, 1 to 10 (default 2).' },
           cap: { type: 'number', description: 'Most neighbours kept per node and direction, 1 to 100 (default 25); the rest are counted.' },
           level: { type: 'string', enum: NEIGH_LEVELS, description: 'symbol (default), or roll up to file or package (directory).' },
-          kinds: { type: 'string', description: 'Edge kinds to follow, comma list of calls, implements, extends, uses (default calls, implements, extends; uses are the references that are not calls, see usages; symbol level only). implements,extends is the type hierarchy.' },
+          kinds: { type: 'string', description: 'Edge kinds to follow, comma list of calls, implements, extends, uses (default calls, implements, extends; at level file or package imports too, rolled up from the import edges, see deps; uses are the references that are not calls, see usages; symbol level, not at file or package). implements,extends is the type hierarchy.' },
           tests: { type: 'boolean', description: 'List the test symbols that reach the target within depth (callers only).' },
           exact: EXACT,
           repo: REPO,
@@ -852,6 +899,27 @@ export const register: Register = (on, options) => {
           kinds: { type: 'string', description: 'Usage kinds to list, comma list of call, read, write, type, other (default all).' },
           path: { type: 'string', description: 'Only sites in files whose path matches: text, a glob, or re:REGEX.' },
           via_implementations: { type: 'boolean', description: 'Also list the sites that use the implementations of an interface or interface method.' },
+        },
+        required: ['target'],
+      },
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: 'deps',
+      description:
+        "What a file or package depends on and who depends on it, instead of reading import lines: import edges (go list, tsc, pyright, clangd, swiftc) with call and type edges, each dependency listing its kinds and counts (imports x1, calls x7). cycles=true finds package cycles under a directory; external=true lists modules outside the repo.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: 'A symbol, a file path, a directory (a package) or . for the whole repo with cycles.' },
+          direction: { type: 'string', enum: NEIGH_DIRECTIONS, description: 'out = what it depends on, in = who depends on it, both (default).' },
+          depth: { type: 'number', description: 'Hops, 1 to 10 (default 2).' },
+          level: { type: 'string', enum: DEPS_LEVELS, description: 'package (default: a directory is a package) or file.' },
+          kinds: { type: 'string', description: 'Comma list of imports, calls, implements, extends (default all four).' },
+          external: { type: 'boolean', description: 'Also list the modules outside the workspace that the nodes import.' },
+          cycles: { type: 'boolean', description: 'Report the cycles between packages under the target directory instead of the neighbourhood.' },
+          cap: { type: 'number', description: 'Most neighbours kept per node and direction, 1 to 100 (default 25).' },
+          exact: EXACT,
           repo: REPO,
         },
         required: ['target'],
@@ -1003,6 +1071,7 @@ export const register: Register = (on, options) => {
   on('tool.call', { tool: CALLEES }, async ($, e) => graph($, bin, 'callees', e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: GRAPH }, async ($, e) => neighTool($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: USAGES }, async ($, e) => usagesTool($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
+  on('tool.call', { tool: DEPS }, async ($, e) => depsTool($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: MAP }, async ($, e) => mapTool($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
   on('tool.call', { tool: IMPACT }, async ($, e) => impact($, bin, e)).catch(() => ({ deny: 'code-index failed unexpectedly; try the code-index command in Bash.' }))
 

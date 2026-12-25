@@ -179,12 +179,14 @@ test('graph builds its argv from validated input, with the target after -- and n
   await $.tool.call({ tool: 'mcp__code-index__graph', target: 'internal/store', level: 'package', depth: -3, cap: 1000 })
   await $.tool.call({ tool: 'mcp__code-index__graph', target: 'buildExplain', tests: true, depth: 3.9, exact: false })
   await $.tool.call({ tool: 'mcp__code-index__graph', target: 'Shape', kinds: 'implements, extends', direction: 'in' })
+  await $.tool.call({ tool: 'mcp__code-index__graph', target: 'internal/store', level: 'package', kinds: 'imports, calls' })
   expect(seen).toEqual([
     ['graph', '--', 'Get-Widget'],
     ['graph', '--dir', 'in', '--depth', '10', '--cap', '25', '--level', 'file', '--exact', '--', '-Name'],
     ['graph', '--depth', '1', '--cap', '100', '--level', 'package', '--', 'internal/store'],
     ['graph', '--depth', '3', '--tests', '--', 'buildExplain'],
     ['graph', '--dir', 'in', '--kinds', 'implements,extends', '--', 'Shape'],
+    ['graph', '--level', 'package', '--kinds', 'imports,calls', '--', 'internal/store'],
   ])
 })
 
@@ -211,8 +213,10 @@ test('graph refuses a bad enum, a missing target and tests with an outbound walk
   expect((lvl as { deny?: string }).deny).toContain('tests works on a symbol')
   const kinds = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', kinds: 'calls,reads' })
   expect((kinds as { deny?: string }).deny).toContain('kinds must be a comma list of calls, implements, extends, uses')
-  const kl = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', kinds: 'implements', level: 'file' })
-  expect((kl as { deny?: string }).deny).toContain('kinds works on a symbol walk')
+  const kl = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', kinds: 'imports' })
+  expect((kl as { deny?: string }).deny).toContain('imports needs level file or package')
+  const kt = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', kinds: 'calls', tests: true })
+  expect((kt as { deny?: string }).deny).toContain('leave tests out')
   expect(runs).toBe(0)
 })
 
@@ -362,7 +366,7 @@ test('the summarize tool runs one bounded summarize of the named target, with a 
 
   const tool = registered.find((t) => t.name === 'summarize')
   expect(tool?.description).toContain('CALLS THE CONFIGURED MODEL')
-  expect(registered.map((t) => t.name)).toEqual(['search', 'show', 'chunks', 'summarize', 'callers', 'callees', 'impact', 'graph', 'usages', 'map', 'path', 'status', 'reindex'])
+  expect(registered.map((t) => t.name)).toEqual(['search', 'show', 'chunks', 'summarize', 'callers', 'callees', 'impact', 'graph', 'usages', 'deps', 'map', 'path', 'status', 'reindex'])
 
   const ok = await $.tool.call({ tool: 'mcp__code-index__summarize', target: 'Get-Widget', repo: '/work/repo' })
   expect(seen).toEqual([['summarize', '--limit', '5', '--quiet', '--', 'Get-Widget']])
@@ -756,12 +760,12 @@ test('every tool description is short, and the lookup tools say what they replac
   } as never)
   on('process.run', () => OK_RESULT('{"state":"none"}'))
   await $.session.start({ cwd: '/work/repo', surface: 'desktop', isInteractive: true })
-  expect(registered.map((t) => t.name).sort()).toEqual(['callees', 'callers', 'chunks', 'graph', 'impact', 'map', 'path', 'reindex', 'search', 'show', 'status', 'summarize', 'usages'])
+  expect(registered.map((t) => t.name).sort()).toEqual(['callees', 'callers', 'chunks', 'deps', 'graph', 'impact', 'map', 'path', 'reindex', 'search', 'show', 'status', 'summarize', 'usages'])
   for (const t of registered) {
     const words = (t.description ?? '').split(/\s+/).length
     expect(words).toBeLessThanOrEqual(62)
   }
-  for (const n of ['search', 'show', 'callers', 'callees', 'impact', 'graph', 'path']) {
+  for (const n of ['search', 'show', 'callers', 'callees', 'impact', 'graph', 'deps', 'path']) {
     const first = (registered.find((t) => t.name === n)?.description ?? '').split(/[.:] /)[0] ?? ''
     expect(first).toMatch(/instead of/)
   }
@@ -1438,6 +1442,69 @@ test('S-limit-09 The plugin passes its limit and warm-up options to the binary',
   expect(spawnEnv).toEqual(want)
 })
 
+
+test('deps validates its enums, bounds its numbers and passes the target after --', async ($, on) => {
+  const seen: string[][] = []
+  const registered: { name: string; inputSchema: { required?: string[]; properties: Record<string, { enum?: string[]; type?: string }> } }[] = []
+  on('process.run', (_, e) => {
+    seen.push((e as { argv: string[] }).argv.slice(4))
+    return OK('deps internal/store (package) dir=both depth=2 level=package kinds=imports,calls,implements,extends | 1 nodes, 0 edges | changed since index: 0 files')
+  })
+  on('tool.register', (_, e) => {
+    registered.push(e as never)
+    return { value: { tool: 'x' } }
+  })
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const tool = registered.find((t) => t.name === 'deps')
+  expect(tool?.inputSchema.required).toEqual(['target'])
+  expect(tool?.inputSchema.properties.level?.enum).toEqual(['file', 'package'])
+  expect(tool?.inputSchema.properties.cycles?.type).toBe('boolean')
+  expect(tool?.inputSchema.properties.external?.type).toBe('boolean')
+  const out = await $.tool.call({ tool: 'mcp__code-index__deps', target: 'internal/store', repo: '/work/repo' })
+  expect(String((out as { result?: unknown }).result)).toContain('deps internal/store (package)')
+  await $.tool.call({ tool: 'mcp__code-index__deps', target: '-x', direction: 'out', depth: 99, cap: 0.4, level: 'file', kinds: 'imports, calls', external: true, exact: true })
+  await $.tool.call({ tool: 'mcp__code-index__deps', target: '.', cycles: true, kinds: 'imports' })
+  expect(seen).toEqual([
+    ['deps', '--', 'internal/store'],
+    ['deps', '--dir', 'out', '--depth', '10', '--cap', '25', '--level', 'file', '--kinds', 'imports,calls', '--external', '--exact', '--', '-x'],
+    ['deps', '--kinds', 'imports', '--cycles', '--', '.'],
+  ])
+  const none = await $.tool.call({ tool: 'mcp__code-index__deps', target: ' ' })
+  expect((none as { deny?: string }).deny).toContain('target is required')
+  const lvl = await $.tool.call({ tool: 'mcp__code-index__deps', target: 'a', level: 'symbol' })
+  expect((lvl as { deny?: string }).deny).toContain('level must be one of file, package')
+  const kinds = await $.tool.call({ tool: 'mcp__code-index__deps', target: 'a', kinds: 'imports,uses' })
+  expect((kinds as { deny?: string }).deny).toContain('kinds must be a comma list of imports, calls, implements, extends')
+  const dir = await $.tool.call({ tool: 'mcp__code-index__deps', target: 'a', direction: 'up' })
+  expect((dir as { deny?: string }).deny).toContain('direction must be one of in, out, both')
+  expect(seen.length).toBe(3)
+})
+
+test('impact passes kinds only when given and refuses a bad list', async ($, on) => {
+  const seen: string[][] = []
+  on('process.run', (_, e) => {
+    seen.push((e as { argv: string[] }).argv.slice(4))
+    return OK('d1  a.go:3  X -> Y')
+  })
+  on('tool.register', () => ({ value: { tool: 'x' } }))
+  on('command.register', () => ({ value: { command: 'code' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__code-index__impact', symbol: 'Y' })
+  await $.tool.call({ tool: 'mcp__code-index__impact', symbol: 'Y', kinds: 'calls, imports' })
+  await $.tool.call({ tool: 'mcp__code-index__impact', diff: 'HEAD', kinds: 'implements' })
+  expect(seen).toEqual([
+    ['impact', '--depth', '3', '--', 'Y'],
+    ['impact', '--depth', '3', '--kinds', 'calls,imports', '--', 'Y'],
+    ['impact', '--depth', '3', '--kinds', 'implements', '--diff=HEAD'],
+  ])
+  const bad = await $.tool.call({ tool: 'mcp__code-index__impact', symbol: 'Y', kinds: 'calls,nope' })
+  expect((bad as { deny?: string }).deny).toContain('kinds must be a comma list of calls, implements, extends, imports')
+  expect(seen.length).toBe(3)
+})
 
 test('usages builds its argv with the target after --, refuses a bad kind and runs nothing then', async ($, on) => {
   const seen: (readonly string[])[] = []
