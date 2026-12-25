@@ -100,11 +100,10 @@ type relRun struct {
 // implementationProvider it asks for the implementations of every interface and
 // of each interface method (an implements record: the implementing type or
 // method is the source); where it advertises typeHierarchyProvider it asks for
-// the supertypes of every class, struct and interface (an extends record). A
-// server with implementation but no type hierarchy is asked for the
-// implementations of its classes too, which are their subclasses (extends,
-// reason implementation). A pair already written as implements is not written
-// again as extends. Locations in files that were not requested are dropped.
+// the supertypes of every class, struct and interface (an extends record). The
+// implementation request is never read as a subclass question: tsc answers it
+// for a type alias with the places that use it. A pair already written as
+// implements is not written again as extends. Locations in files that were not requested are dropped.
 // Requests the server did not advertise are never sent.
 func (e *edgeRun) typeRelations(ctx context.Context, known []Record) error {
 	s := e.s
@@ -134,15 +133,9 @@ func (e *edgeRun) typeRelations(ctx context.Context, known []Record) error {
 			return err
 		}
 	}
-	if hier || impl {
+	if hier {
 		err := rr.eachFile(ctx, func(uri string, t typeTarget) error {
-			switch {
-			case hier:
-				return rr.supertypes(ctx, uri, t)
-			case t.kind == "class":
-				return rr.implementations(ctx, uri, t.target, TypeExtends)
-			}
-			return nil
+			return rr.supertypes(ctx, uri, t)
 		})
 		if err != nil {
 			return err

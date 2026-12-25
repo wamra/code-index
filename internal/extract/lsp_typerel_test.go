@@ -141,19 +141,16 @@ func TestLSPTypeRelationsTypeHierarchyAloneGivesExtendsForEverySupertype(t *test
 	}
 }
 
-func TestLSPTypeRelationsImplementationOnlyReadsClassesAsSubclasses(t *testing.T) {
-	// no typeHierarchyProvider: the implementations of a class are its subclasses
+func TestLSPTypeRelationsImplementationIsNotReadAsASubclassQuestion(t *testing.T) {
+	// no typeHierarchyProvider: classes are not asked, so no extends record
 	got, _, _ := relRecords(t, "refs,impl", map[string]string{"a.ps1": relSrc})
-	want := []string{
-		"extends Square -> Rect implementation exact",
-		"implements Circle -> Shape implementation exact",
-		"implements Circle.Area -> Shape.Area implementation exact",
-		"implements Rect -> Shape implementation exact",
-		"implements Rect.Area -> Shape.Area implementation exact",
-		"implements Rect.Name -> Shape.Name implementation exact",
+	for _, l := range got {
+		if strings.HasPrefix(l, "extends") {
+			t.Errorf("extends record without a type hierarchy: %q", l)
+		}
 	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("records\n got %q\nwant %q", got, want)
+	if len(got) != 5 {
+		t.Errorf("%d records, want the 5 implements ones: %q", len(got), got)
 	}
 }
 

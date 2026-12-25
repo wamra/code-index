@@ -236,12 +236,11 @@ How the lsp adapter finds them:
 |---|---|---|
 | `textDocument/implementation` (when advertised) | each `interface` symbol and each `method`/`function` child of an interface | `implements`: each returned location is the implementing type or method; reason `implementation` |
 | `prepareTypeHierarchy` + `supertypes` (when advertised) | each `class`, `struct` and `interface` symbol | `extends`: source is the type asked, destination each supertype; reason `type-hierarchy` |
-| `textDocument/implementation`, only when `typeHierarchyProvider` is not advertised | each `class` symbol | `extends`: each returned location is a subclass; reason `implementation` |
 
 A pair already written as `implements` is never written again as `extends` (gopls answers
 both requests for a struct and its interface). Locations in files that were not requested
 are dropped; a failing request is counted and skipped like a failing call request. gopls
-answers the implementation request in both directions, so it is asked of interfaces only.
+answers the implementation request in both directions, and tsc answers it for a type alias with the places that use it, so only interfaces and their methods are asked.
 
 An index made before type relations exist gets them on the next run: `meta` key
 `relations_lang:<lang>` (value `indexer.relationsVersion`) is compared like the edges

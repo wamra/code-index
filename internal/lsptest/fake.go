@@ -643,9 +643,8 @@ func locationOf(uri string, s sym) map[string]any {
 }
 
 // implementations answers textDocument/implementation for an interface (the
-// classes whose header says "implements NAME"), an interface method (the
-// same-named methods of those classes) or a class (the classes whose header says
-// "extends NAME"). Anything else has no implementation.
+// classes whose header says "implements NAME"), or an interface method (the
+// same-named methods of those classes). Anything else has no implementation.
 func implementations(root, uri, text string, at pos) []map[string]any {
 	out := []map[string]any{}
 	cur := parse(text)
@@ -659,17 +658,14 @@ func implementations(root, uri, text string, at pos) []map[string]any {
 		return out
 	}
 	iface, method := s.name, ""
-	verb := "implements"
 	switch {
 	case s.kind == 11:
-	case s.kind == 5:
-		verb = "extends" // the subclasses of a class
 	case s.childrenOf >= 0 && cur[s.childrenOf].kind == 11:
 		iface, method = cur[s.childrenOf].name, s.name
 	default:
 		return out
 	}
-	implRe := regexp.MustCompile(`\b` + verb + `\s+` + regexp.QuoteMeta(iface) + `\b`)
+	implRe := regexp.MustCompile(`\bimplements\s+` + regexp.QuoteMeta(iface) + `\b`)
 	for _, f := range workspaceSyms(root) {
 		for i, c := range f.syms {
 			if c.kind != 5 || !implRe.MatchString(f.header(c)) {
