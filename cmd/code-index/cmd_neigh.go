@@ -8,6 +8,7 @@ import (
 	"io"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,7 +24,7 @@ import (
 const (
 	graphSchema   = "code-graph/1"
 	graphMaxDepth = 10
-	graphUsage    = "graph: usage: graph TARGET [--dir in|out|both] [--depth N] [--cap N] [--level symbol|file|package] [--tests] [--exact] [--budget CHARS] [--json]   (N >= 1; depth is at most 10; --tests needs --level symbol and not --dir out; CHARS >= 200)"
+	graphUsage    = "graph: usage: graph TARGET [--dir in|out|both] [--depth N] [--cap N] [--level symbol|file|package] [--kinds calls,implements,extends] [--tests] [--exact] [--budget CHARS] [--json]   (N >= 1; depth is at most 10; --kinds needs --level symbol and not --tests; --tests needs --level symbol and not --dir out; CHARS >= 200)"
 )
 
 // testFileGlobs name the files that hold tests, matched against the base name
@@ -63,6 +64,8 @@ type gEdge struct {
 	Line                   int
 	Confidence, Provenance string
 	Mixed                  bool
+	// Kinds are the edge kinds of the pair, in graphKindOrder; empty means calls only.
+	Kinds []string
 }
 
 type gNbr struct {
@@ -83,6 +86,17 @@ type edgeAgg struct {
 	gEdge
 	rank             int
 	firstConf, first string
+}
+
+// addKind notes that an edge of this kind is part of the pair.
+func (a *edgeAgg) addKind(kind string) {
+	for _, k := range a.Kinds {
+		if k == kind {
+			return
+		}
+	}
+	a.Kinds = append(a.Kinds, kind)
+	sort.SliceStable(a.Kinds, func(i, j int) bool { return graphKindRank(a.Kinds[i]) < graphKindRank(a.Kinds[j]) })
 }
 
 func (a *edgeAgg) add(p string, line int, conf, prov string) {
@@ -273,11 +287,12 @@ type symGraph struct {
 	ctx   context.Context
 	db    *sql.DB
 	exact bool
+	kinds []string // edge kinds followed, from parseGraphKinds
 	syms  map[int64]symRow
 }
 
-func newSymGraph(ctx context.Context, db *sql.DB, exact bool) *symGraph {
-	return &symGraph{ctx: ctx, db: db, exact: exact, syms: map[int64]symRow{}}
+func newSymGraph(ctx context.Context, db *sql.DB, exact bool, kinds []string) *symGraph {
+	return &symGraph{ctx: ctx, db: db, exact: exact, kinds: kinds, syms: map[int64]symRow{}}
 }
 
 func symKey(id int64) string { return "s" + strconv.FormatInt(id, 10) }
@@ -319,7 +334,7 @@ func (g *symGraph) Neighbours(key, dir string) ([]gNbr, int, error) {
 	if dir == "out" {
 		col = "src_symbol_id"
 	}
-	es, err := queryEdges(g.ctx, g.db, `WHERE e.kind='calls' AND e.`+col+`=?`+exactOnly(g.exact), id)
+	es, err := queryEdges(g.ctx, g.db, `WHERE e.kind IN (`+kindList(g.kinds)+`) AND e.`+col+`=?`+exactOnly(g.exact), id)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -362,6 +377,7 @@ func (g *symGraph) Neighbours(key, dir string) ([]gNbr, int, error) {
 			order = append(order, k)
 		}
 		a.add(e.Path, e.Line, e.Confidence, e.Provenance)
+		a.addKind(e.Kind)
 	}
 	out := make([]gNbr, 0, len(order))
 	for _, k := range order {
@@ -479,6 +495,7 @@ type graphRun struct {
 	Tests        bool
 	Exact        bool
 	Res          *walkResult
+	Kinds        []string // edge kinds followed (symbol level; calls only at the other levels)
 	Stale        int
 	DepthClamped bool                      // the requested depth was above graphMaxDepth
 	Notes        []string                  // notes that hold for the whole run
@@ -519,7 +536,18 @@ func (n *walkNode) text(withTests bool) string {
 }
 
 func (r *graphRun) edgeText(e walkEdge) string {
-	s := fmt.Sprintf("%s -> %s x%d %s:%d [%s %s]", r.Res.Nodes[e.FromIdx].ID, r.Res.Nodes[e.ToIdx].ID, e.Sites, e.Path, e.Line, e.Confidence, e.Provenance)
+	from, to := r.Res.Nodes[e.FromIdx].ID, r.Res.Nodes[e.ToIdx].ID
+	var s string
+	if e.hasRelation() {
+		// a type relation is named by its kind; a call keeps its count of sites
+		s = fmt.Sprintf("%s -> %s %s", from, to, strings.Join(e.Kinds, "+"))
+		if e.hasCalls() {
+			s += fmt.Sprintf(" x%d", e.Sites)
+		}
+		s += fmt.Sprintf(" %s:%d [%s %s]", e.Path, e.Line, e.Confidence, e.Provenance)
+	} else {
+		s = fmt.Sprintf("%s -> %s x%d %s:%d [%s %s]", from, to, e.Sites, e.Path, e.Line, e.Confidence, e.Provenance)
+	}
 	if e.Mixed {
 		s += " mixed"
 	}
@@ -548,6 +576,9 @@ func (r *graphRun) header(nNodes, nEdges int, drop string) string {
 		s = "graph tests of " + s[len("graph "):]
 	}
 	s += fmt.Sprintf(" dir=%s depth=%d level=%s", r.Dir, r.Depth, r.Level)
+	if r.Level == "symbol" && !r.Tests && !sameKinds(r.Kinds, graphKindOrder) {
+		s += " kinds=" + strings.Join(r.Kinds, ",")
+	}
 	if r.Tests {
 		s += fmt.Sprintf(" | %d tests", len(r.TestsFound))
 	} else {
@@ -788,6 +819,7 @@ type graphJSON struct {
 	Cap        int             `json:"cap"`
 	Level      string          `json:"level"`
 	Exact      bool            `json:"exact"`
+	Kinds      []string        `json:"kinds"`
 	TestsOnly  bool            `json:"tests_only"`
 	StaleFiles int             `json:"stale_files"`
 	Nodes      []graphJSONNode `json:"nodes"`
@@ -816,14 +848,14 @@ func jsonNode(n *walkNode) graphJSONNode {
 }
 
 func (r *graphRun) json() graphJSON {
-	j := graphJSON{Schema: graphSchema, Dir: r.Dir, Depth: r.Depth, Cap: r.Cap, Level: r.Level, Exact: r.Exact, TestsOnly: r.Tests, StaleFiles: r.Stale,
+	j := graphJSON{Schema: graphSchema, Dir: r.Dir, Depth: r.Depth, Cap: r.Cap, Level: r.Level, Exact: r.Exact, Kinds: r.kindsOrCalls(), TestsOnly: r.Tests, StaleFiles: r.Stale,
 		Nodes: []graphJSONNode{}, Edges: []graphJSONEdge{}, Notes: []string{}}
 	j.Target = jsonNode(r.Res.Nodes[0])
 	for _, n := range r.Res.Nodes {
 		j.Nodes = append(j.Nodes, jsonNode(n))
 	}
 	for _, e := range r.Res.Edges {
-		j.Edges = append(j.Edges, graphJSONEdge{r.Res.Nodes[e.FromIdx].ID, r.Res.Nodes[e.ToIdx].ID, e.Sites, e.Path, e.Line, e.Confidence, e.Provenance, e.Mixed, []string{"calls"}, e.Depth})
+		j.Edges = append(j.Edges, graphJSONEdge{r.Res.Nodes[e.FromIdx].ID, r.Res.Nodes[e.ToIdx].ID, e.Sites, e.Path, e.Line, e.Confidence, e.Provenance, e.Mixed, e.kindsOrCalls(), e.Depth})
 	}
 	for _, n := range r.TestsFound {
 		j.Tests = append(j.Tests, jsonNode(n))
@@ -923,7 +955,7 @@ var callableSymbolKinds = map[string]bool{"function": true, "method": true, "con
 // call edge (a parameter or variable a path:line landed on): it returns the
 // nearest enclosing function, method or constructor (by parent_id) and a note
 // saying so. Otherwise it returns n unchanged and no note.
-func climbToCallable(ctx context.Context, db *sql.DB, n gNode) (gNode, string) {
+func climbToCallable(ctx context.Context, db *sql.DB, n gNode, kinds []string) (gNode, string) {
 	if callableSymbolKinds[n.Kind] || !strings.HasPrefix(n.Key, "s") {
 		return n, ""
 	}
@@ -932,7 +964,7 @@ func climbToCallable(ctx context.Context, db *sql.DB, n gNode) (gNode, string) {
 		return n, ""
 	}
 	var edges int
-	if db.QueryRowContext(ctx, `SELECT count(*) FROM edges WHERE kind='calls' AND (src_symbol_id=?1 OR dst_symbol_id=?1)`, id).Scan(&edges) != nil || edges > 0 {
+	if db.QueryRowContext(ctx, `SELECT count(*) FROM edges WHERE kind IN (`+kindList(kinds)+`) AND (src_symbol_id=?1 OR dst_symbol_id=?1)`, id).Scan(&edges) != nil || edges > 0 {
 		return n, ""
 	}
 	cur := id
@@ -989,21 +1021,27 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 	depth := fs.Int("depth", 2, "hops to walk (1 to 10)")
 	capN := fs.Int("cap", 25, "most neighbours kept per node and direction")
 	level := fs.String("level", "symbol", "symbol, file or package")
+	kindsFlag := fs.String("kinds", "", "edge kinds to follow, comma list of calls, implements, extends (default all three; symbol level only). implements,extends is the type hierarchy: supertypes with --dir out, subtypes with --dir in")
 	tests := fs.Bool("tests", false, "list the test symbols that reach TARGET (inbound only)")
 	exact := fs.Bool("exact", false, "follow only edges with provenance exact (edge provenance, extractors/README.md 1.7)")
 	budget := fs.Int("budget", 10000, "most characters of text output; the farthest nodes are left out first, and the header says how many")
 	asJSON := fs.Bool("json", false, "print JSON (schema code-graph/1; --budget does not apply: the whole walk is printed, with the cap cuts in more_in/more_out and truncated)")
 	pos, err := parseInterspersed(fs, args)
-	dirSet := false
+	dirSet, kindsSet := false, false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "dir" {
+		switch f.Name {
+		case "dir":
 			dirSet = true
+		case "kinds":
+			kindsSet = true
 		}
 	})
+	kinds, kindsOK := parseGraphKinds(*kindsFlag)
 	switch {
 	case err != nil, len(pos) != 1, *depth < 1, *capN < 1, *budget < 200,
 		*dir != "in" && *dir != "out" && *dir != "both",
 		*level != "symbol" && *level != "file" && *level != "package",
+		!kindsOK, kindsSet && (*level != "symbol" || *tests),
 		*tests && (*level != "symbol" || (dirSet && *dir == "out")):
 		fmt.Fprintln(errw, graphUsage)
 		return 2
@@ -1011,6 +1049,9 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 	d := min(*depth, graphMaxDepth)
 	if *tests {
 		*dir = "in"
+	}
+	if *level != "symbol" || *tests {
+		kinds = []string{"calls"} // file, package and tests answers are call graphs
 	}
 	st, root, err := openExistingReadOnly(errw)
 	if err != nil {
@@ -1027,12 +1068,12 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 	}
 	climbNote := ""
 	if *level == "symbol" {
-		target, climbNote = climbToCallable(ctx, st.DB(), target)
+		target, climbNote = climbToCallable(ctx, st.DB(), target, kinds)
 	}
 	var src gSource
 	var sg *symGraph
 	if *level == "symbol" {
-		sg = newSymGraph(ctx, st.DB(), *exact)
+		sg = newSymGraph(ctx, st.DB(), *exact, kinds)
 		src = sg
 	} else {
 		rg, err := loadRollGraph(ctx, st.DB(), *level, *exact)
@@ -1057,8 +1098,8 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 			n.MoreInTests, n.MoreOutTests = 0, 0
 		}
 	}
-	run := &graphRun{Target: target, Dir: *dir, Depth: d, Cap: *capN, Level: *level, Tests: *tests, Exact: *exact, Res: res}
-	if sg != nil {
+	run := &graphRun{Target: target, Dir: *dir, Depth: d, Cap: *capN, Level: *level, Tests: *tests, Exact: *exact, Kinds: kinds, Res: res}
+	if sg != nil && slices.Contains(kinds, "calls") { // twin notes compare call sites
 		memo := map[string][]string{}
 		run.Sites = func(k string) []string {
 			if s, ok := memo[k]; ok {
@@ -1105,11 +1146,19 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 	}
 	if empty {
 		what := "call edges around " + target.Name
+		relOnly := !slices.Contains(kinds, "calls")
+		if relOnly {
+			what = "type relations around " + target.Name
+		}
 		if *tests {
 			what = "tests reaching " + target.Name + " within depth " + strconv.Itoa(d)
 		}
 		if climbNote != "" {
 			fmt.Fprintf(errw, "graph: %s\n", climbNote)
+		}
+		if relOnly {
+			noRelationsNote(ctx, st, errw, what, kinds)
+			return 0
 		}
 		noEdgesNote(ctx, st, errw, what, *exact)
 		return 0
@@ -1117,3 +1166,117 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 	fmt.Fprint(out, run.text(*budget))
 	return 0
 }
+
+// ---- edge kinds -----------------------------------------------------------------
+
+// graphKindOrder are the edge kinds graph can follow at symbol level, in the order
+// they are listed and printed. calls are call sites; implements and extends are the
+// type relations (src is the implementing type or method, or the subtype, dst the
+// interface or supertype; supertypes are the "out" direction, subtypes "in").
+var graphKindOrder = []string{"calls", "implements", "extends"}
+
+func graphKindRank(k string) int {
+	for i, o := range graphKindOrder {
+		if o == k {
+			return i
+		}
+	}
+	return len(graphKindOrder)
+}
+
+// parseGraphKinds reads a --kinds value: a comma list of graph kinds, each once.
+// The empty string is every kind.
+func parseGraphKinds(s string) ([]string, bool) {
+	if strings.TrimSpace(s) == "" {
+		return append([]string(nil), graphKindOrder...), true
+	}
+	seen := map[string]bool{}
+	for _, p := range strings.Split(s, ",") {
+		p = strings.TrimSpace(p)
+		if graphKindRank(p) == len(graphKindOrder) || seen[p] {
+			return nil, false
+		}
+		seen[p] = true
+	}
+	var out []string
+	for _, k := range graphKindOrder {
+		if seen[k] {
+			out = append(out, k)
+		}
+	}
+	return out, true
+}
+
+func sameKinds(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// kindList is the SQL list of quoted kinds; the values come from graphKindOrder only.
+func kindList(kinds []string) string {
+	q := make([]string, len(kinds))
+	for i, k := range kinds {
+		q[i] = "'" + k + "'"
+	}
+	return strings.Join(q, ",")
+}
+
+func (e gEdge) hasCalls() bool {
+	if len(e.Kinds) == 0 {
+		return true
+	}
+	for _, k := range e.Kinds {
+		if k == "calls" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasRelation says the edge stands for at least one type relation.
+func (e gEdge) hasRelation() bool {
+	for _, k := range e.Kinds {
+		if k != "calls" {
+			return true
+		}
+	}
+	return false
+}
+
+func (e gEdge) kindsOrCalls() []string {
+	if len(e.Kinds) == 0 {
+		return []string{"calls"}
+	}
+	return e.Kinds
+}
+
+func (r *graphRun) kindsOrCalls() []string {
+	if len(r.Kinds) == 0 {
+		return []string{"calls"}
+	}
+	return r.Kinds
+}
+
+// noRelationsNote explains an empty answer of a walk that follows type relations only.
+func noRelationsNote(ctx context.Context, st *store.Store, errw io.Writer, what string, kinds []string) {
+	n := count(ctx, st.DB(), `SELECT count(*) FROM edges WHERE kind IN (`+kindList(kinds)+`)`)
+	if n == 0 {
+		fmt.Fprintf(errw, "no %s found; the index has no %s edges (the language server must advertise implementation or type hierarchy; run `code-index index` without --no-edges)\n", what, strings.Join(kinds, "/"))
+		return
+	}
+	fmt.Fprintf(errw, "no %s found (the index has %d %s edge(s))\n", what, n, strings.Join(kinds, "/"))
+}
+
+// Edge kind filters for the counts of status and stats: type relations
+// (implements, extends) are counted apart, so the call-graph numbers keep their meaning.
+const (
+	relationEdgeKinds = `kind IN ('implements','extends')`
+	callEdgeKinds     = `kind NOT IN ('implements','extends')`
+)

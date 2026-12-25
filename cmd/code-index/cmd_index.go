@@ -161,7 +161,11 @@ func runIndex(st *store.Store, root string, force, doEmbed, noEmbed, doSummarize
 	}
 	fmt.Fprintf(out, " (%s)\n", res.Elapsed.Round(1e6))
 	if res.EdgeLangs > 0 {
-		fmt.Fprintf(out, "edges: %d written, %d alias symbol(s)\n", res.Edges, res.Aliases)
+		fmt.Fprintf(out, "edges: %d written, %d alias symbol(s)", res.Edges, res.Aliases)
+		if res.Relations > 0 {
+			fmt.Fprintf(out, ", %d type relation(s)", res.Relations)
+		}
+		fmt.Fprintln(out)
 	}
 	for _, n := range res.Notes {
 		fmt.Fprintf(errw, "index: note: %s\n", n)

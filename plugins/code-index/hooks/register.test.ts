@@ -171,17 +171,20 @@ test('graph builds its argv from validated input, with the target after -- and n
   expect(tool?.inputSchema.properties.direction?.enum).toEqual(['in', 'out', 'both'])
   expect(tool?.inputSchema.properties.level?.enum).toEqual(['symbol', 'file', 'package'])
   expect(tool?.inputSchema.properties.tests?.type).toBe('boolean')
+  expect(tool?.inputSchema.properties.kinds?.type).toBe('string')
 
   const out = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'Get-Widget', repo: '/work/repo' })
   expect(String((out as { result?: unknown }).result)).toContain('n1 function Get-Widget lib.ps1:3 d0')
   await $.tool.call({ tool: 'mcp__code-index__graph', target: '-Name', direction: 'in', depth: 99, cap: 0.4, level: 'file', exact: true })
   await $.tool.call({ tool: 'mcp__code-index__graph', target: 'internal/store', level: 'package', depth: -3, cap: 1000 })
   await $.tool.call({ tool: 'mcp__code-index__graph', target: 'buildExplain', tests: true, depth: 3.9, exact: false })
+  await $.tool.call({ tool: 'mcp__code-index__graph', target: 'Shape', kinds: 'implements, extends', direction: 'in' })
   expect(seen).toEqual([
     ['graph', '--', 'Get-Widget'],
     ['graph', '--dir', 'in', '--depth', '10', '--cap', '25', '--level', 'file', '--exact', '--', '-Name'],
     ['graph', '--depth', '1', '--cap', '100', '--level', 'package', '--', 'internal/store'],
     ['graph', '--depth', '3', '--tests', '--', 'buildExplain'],
+    ['graph', '--dir', 'in', '--kinds', 'implements,extends', '--', 'Shape'],
   ])
 })
 
@@ -206,6 +209,10 @@ test('graph refuses a bad enum, a missing target and tests with an outbound walk
   expect((out as { deny?: string }).deny).toContain('tests looks at callers only')
   const lvl = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', tests: true, level: 'file' })
   expect((lvl as { deny?: string }).deny).toContain('tests works on a symbol')
+  const kinds = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', kinds: 'calls,uses' })
+  expect((kinds as { deny?: string }).deny).toContain('kinds must be a comma list of calls, implements, extends')
+  const kl = await $.tool.call({ tool: 'mcp__code-index__graph', target: 'A', kinds: 'implements', level: 'file' })
+  expect((kl as { deny?: string }).deny).toContain('kinds works on a symbol walk')
   expect(runs).toBe(0)
 })
 

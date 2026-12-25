@@ -86,11 +86,15 @@ func cmdStats(args []string, out, errw io.Writer) int {
 	failed := count(ctx, db, `SELECT count(*) FROM chunks WHERE embedded_at = 'failed'`)
 	fmt.Fprintf(out, "chunks:      %d (embedded %d, pending %d, failed %d)\n", total, done, total-done-failed, failed)
 	fmt.Fprintf(out, "body text:   %d window(s) in %d file(s)\n", count(ctx, db, `SELECT count(*) FROM body_chunks`), count(ctx, db, `SELECT count(DISTINCT file_id) FROM body_chunks`))
-	fmt.Fprintf(out, "edges:       %d\n", count(ctx, db, `SELECT count(*) FROM edges`))
-	fmt.Fprintf(out, "  by kind:   %s\n", breakdown(ctx, db, `SELECT kind, count(*) FROM edges GROUP BY kind ORDER BY count(*) DESC, kind`))
-	fmt.Fprintf(out, "  by source: %s\n", breakdown(ctx, db, `SELECT source, count(*) FROM edges GROUP BY source ORDER BY count(*) DESC, source`))
-	fmt.Fprintf(out, "  by conf:   %s\n", breakdown(ctx, db, `SELECT confidence, count(*) FROM edges GROUP BY confidence ORDER BY count(*) DESC, confidence`))
-	fmt.Fprintf(out, "  by prov:   %s\n", breakdown(ctx, db, `SELECT provenance, count(*) FROM edges GROUP BY provenance ORDER BY count(*) DESC, provenance`))
+	fmt.Fprintf(out, "edges:       %d\n", count(ctx, db, `SELECT count(*) FROM edges WHERE `+callEdgeKinds))
+	fmt.Fprintf(out, "  by kind:   %s\n", breakdown(ctx, db, `SELECT kind, count(*) FROM edges WHERE `+callEdgeKinds+` GROUP BY kind ORDER BY count(*) DESC, kind`))
+	fmt.Fprintf(out, "  by source: %s\n", breakdown(ctx, db, `SELECT source, count(*) FROM edges WHERE `+callEdgeKinds+` GROUP BY source ORDER BY count(*) DESC, source`))
+	fmt.Fprintf(out, "  by conf:   %s\n", breakdown(ctx, db, `SELECT confidence, count(*) FROM edges WHERE `+callEdgeKinds+` GROUP BY confidence ORDER BY count(*) DESC, confidence`))
+	fmt.Fprintf(out, "  by prov:   %s\n", breakdown(ctx, db, `SELECT provenance, count(*) FROM edges WHERE `+callEdgeKinds+` GROUP BY provenance ORDER BY count(*) DESC, provenance`))
+	if n := count(ctx, db, `SELECT count(*) FROM edges WHERE `+relationEdgeKinds); n > 0 {
+		fmt.Fprintf(out, "type relations: %d\n", n)
+		fmt.Fprintf(out, "  by kind:   %s\n", breakdown(ctx, db, `SELECT kind, count(*) FROM edges WHERE `+relationEdgeKinds+` GROUP BY kind ORDER BY count(*) DESC, kind`))
+	}
 	fp := ""
 	if cfg, _, _, err := loadConfig(root); err == nil {
 		fp = summarize.Fingerprint(cfg.Summarize)
@@ -135,8 +139,11 @@ func statsBrief(ctx context.Context, st *store.Store, root string, out io.Writer
 	}
 	fmt.Fprintf(out, "workspace:  %s\nlast index: %s\n", root, last)
 	fmt.Fprintf(out, "files:      %d; symbols %d; edges %d; chunks %d (embedded %d)\n",
-		count(ctx, db, `SELECT count(*) FROM files`), count(ctx, db, `SELECT count(*) FROM symbols`), count(ctx, db, `SELECT count(*) FROM edges`),
+		count(ctx, db, `SELECT count(*) FROM files`), count(ctx, db, `SELECT count(*) FROM symbols`), count(ctx, db, `SELECT count(*) FROM edges WHERE `+callEdgeKinds),
 		count(ctx, db, `SELECT count(*) FROM chunks`), count(ctx, db, `SELECT count(*) FROM chunks WHERE embedded_at IS NOT NULL AND embedded_at <> 'failed'`))
+	if n := count(ctx, db, `SELECT count(*) FROM edges WHERE `+relationEdgeKinds); n > 0 {
+		fmt.Fprintf(out, "relations:  %d type relation(s) (implements, extends)\n", n)
+	}
 	if failed := count(ctx, db, `SELECT count(*) FROM files WHERE status='failed'`); failed > 0 {
 		fmt.Fprintf(out, "failed:     %d file(s) failed to index\n", failed)
 	}

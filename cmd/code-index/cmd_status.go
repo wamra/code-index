@@ -185,11 +185,15 @@ func repoStatus(ctx context.Context, errw io.Writer, detail bool) (statusIndex, 
 	ix.LastIndex, _ = st.Meta(ctx, "last_index_at")
 	n := func(q string) int64 { return int64(count(ctx, db, q)) }
 	files, failedFiles := n(`SELECT count(*) FROM files`), n(`SELECT count(*) FROM files WHERE status='failed'`)
-	symbols, edges := n(`SELECT count(*) FROM symbols`), n(`SELECT count(*) FROM edges`)
+	symbols, edges := n(`SELECT count(*) FROM symbols`), n(`SELECT count(*) FROM edges WHERE `+callEdgeKinds)
+	relations := n(`SELECT count(*) FROM edges WHERE ` + relationEdgeKinds)
 	chunks := n(`SELECT count(*) FROM chunks`)
 	embedded := n(`SELECT count(*) FROM chunks WHERE embedded_at IS NOT NULL AND embedded_at <> 'failed'`)
 	embFailed := n(`SELECT count(*) FROM chunks WHERE embedded_at = 'failed'`)
 	ix.Counts = map[string]int64{"files": files, "symbols": symbols, "edges": edges, "chunks": chunks, "chunks_embedded": embedded}
+	if relations > 0 {
+		ix.Counts["type_relations"] = relations // implements and extends; not part of "edges"
+	}
 
 	cfg, _, _, cerr := loadConfig(root)
 	fp := ""
@@ -289,11 +293,12 @@ func repoStatus(ctx context.Context, errw io.Writer, detail bool) (statusIndex, 
 	}
 	if detail {
 		ix.Detail = map[string]any{
-			"langs":        split(ctx, db, `SELECT lang, count(*) FROM files GROUP BY lang`),
-			"symbol_kinds": split(ctx, db, `SELECT kind, count(*) FROM symbols GROUP BY kind`),
-			"edge_conf":    split(ctx, db, `SELECT confidence, count(*) FROM edges GROUP BY confidence`),
-			"edge_source":  split(ctx, db, `SELECT source, count(*) FROM edges GROUP BY source`),
-			"changed":      changed[:min(len(changed), 20)],
+			"langs":          split(ctx, db, `SELECT lang, count(*) FROM files GROUP BY lang`),
+			"symbol_kinds":   split(ctx, db, `SELECT kind, count(*) FROM symbols GROUP BY kind`),
+			"edge_conf":      split(ctx, db, `SELECT confidence, count(*) FROM edges WHERE `+callEdgeKinds+` GROUP BY confidence`),
+			"edge_source":    split(ctx, db, `SELECT source, count(*) FROM edges WHERE `+callEdgeKinds+` GROUP BY source`),
+			"relation_kinds": split(ctx, db, `SELECT kind, count(*) FROM edges WHERE `+relationEdgeKinds+` GROUP BY kind`),
+			"changed":        changed[:min(len(changed), 20)],
 		}
 		if cerr == nil {
 			if u, _, err := uncovered(cfg, root); err == nil {

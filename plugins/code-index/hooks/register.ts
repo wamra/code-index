@@ -234,7 +234,7 @@ type GraphInput = { symbol: string; depth?: number; exact?: boolean; repo?: stri
 
 type ImpactInput = { symbol?: string; diff?: string; depth?: number; limit?: number; exact?: boolean; repo?: string }
 
-type NeighInput = { target: string; direction?: string; depth?: number; cap?: number; level?: string; tests?: boolean; exact?: boolean; repo?: string }
+type NeighInput = { target: string; direction?: string; depth?: number; cap?: number; level?: string; kinds?: string; tests?: boolean; exact?: boolean; repo?: string }
 
 type MapInput = { limit?: number; resolution?: number; exact?: boolean; repo?: string }
 
@@ -384,9 +384,15 @@ export function impactArgv(i: ImpactInput): { argv: string[] } | { refuse: strin
 // binary keeps its own output under 10000 characters, so the clip below never cuts it.
 const NEIGH_DIRECTIONS = ['in', 'out', 'both']
 const NEIGH_LEVELS = ['symbol', 'file', 'package']
+const NEIGH_KINDS = ['calls', 'implements', 'extends']
 export function neighArgv(i: NeighInput): { argv: string[] } | { refuse: string } {
   if (i.direction !== undefined && !NEIGH_DIRECTIONS.includes(i.direction)) return { refuse: `direction must be one of ${NEIGH_DIRECTIONS.join(', ')} (got "${one(String(i.direction), 40)}").` }
   if (i.level !== undefined && !NEIGH_LEVELS.includes(i.level)) return { refuse: `level must be one of ${NEIGH_LEVELS.join(', ')} (got "${one(String(i.level), 40)}").` }
+  if (i.kinds !== undefined) {
+    const ks = String(i.kinds).split(',').map((k) => k.trim())
+    if (ks.some((k) => !NEIGH_KINDS.includes(k)) || new Set(ks).size !== ks.length) return { refuse: `kinds must be a comma list of ${NEIGH_KINDS.join(', ')}, each once (got "${one(String(i.kinds), 40)}").` }
+    if ((i.level !== undefined && i.level !== 'symbol') || i.tests === true) return { refuse: 'kinds works on a symbol walk: leave level and tests out.' }
+  }
   const tests = i.tests === true
   if (tests && i.level !== undefined && i.level !== 'symbol') return { refuse: 'tests works on a symbol: leave level out or use "symbol".' }
   if (tests && i.direction === 'out') return { refuse: 'tests looks at callers only: leave direction out or use "in".' }
@@ -395,6 +401,7 @@ export function neighArgv(i: NeighInput): { argv: string[] } | { refuse: string 
   if (i.depth !== undefined) argv.push('--depth', String(Math.min(Math.max(Math.trunc(i.depth) || 2, 1), 10)))
   if (i.cap !== undefined) argv.push('--cap', String(Math.min(Math.max(Math.trunc(i.cap) || 25, 1), 100)))
   if (i.level !== undefined) argv.push('--level', i.level)
+  if (i.kinds !== undefined) argv.push('--kinds', String(i.kinds).split(',').map((k) => k.trim()).join(','))
   if (tests) argv.push('--tests')
   if (i.exact === true) argv.push('--exact')
   argv.push('--', i.target)
@@ -787,7 +794,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({
       name: 'graph',
       description:
-        "Neighbourhood of a symbol instead of chasing callers and callees by hand: both directions, N hops, one deduplicated edge per pair with its call-site count, in one call. level file or package gives dependencies between files or directories (from call edges, not imports); tests=true lists the tests that reach it.",
+        "Neighbourhood of a symbol instead of chasing callers and callees by hand: both directions, N hops, one deduplicated edge per pair, in one call. Calls and type relations are followed; kinds=implements,extends is the type hierarchy (in = subtypes, out = supertypes). level file or package gives dependencies between files or directories; tests=true lists the tests that reach it.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -796,6 +803,7 @@ export const register: Register = (on, options) => {
           depth: { type: 'number', description: 'Hops, 1 to 10 (default 2).' },
           cap: { type: 'number', description: 'Most neighbours kept per node and direction, 1 to 100 (default 25); the rest are counted.' },
           level: { type: 'string', enum: NEIGH_LEVELS, description: 'symbol (default), or roll up to file or package (directory).' },
+          kinds: { type: 'string', description: 'Edge kinds to follow, comma list of calls, implements, extends (default all three; symbol level only). implements,extends is the type hierarchy.' },
           tests: { type: 'boolean', description: 'List the test symbols that reach the target within depth (callers only).' },
           exact: EXACT,
           repo: REPO,

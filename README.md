@@ -9,7 +9,7 @@
 
 <sub>Estimated tokens. 31-question code benchmark; 558 queries on a real daily-use archive.</sub>
 
-- 🎯 **Answers, not file dumps.** Definitions, callers and the impact of a change.
+- 🎯 **Answers, not file dumps.** Definitions, callers, the impact of a change, and which types implement an interface.
 - ⚡ **Zero setup.** Indexes and refreshes itself in the background.
 - 🌍 **Any language.** Language servers or your own extractors.
 - 🔒 **Private.** One file in your repo; nothing leaves your machine by default.
