@@ -512,7 +512,16 @@ func (s *stub) serve(rw http.ResponseWriter, r *http.Request) {
 	folderName, path, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	chat, openai := path == "api/chat", path == "v1/chat/completions"
 	if !chat && !openai {
-		json.NewEncoder(rw).Encode(map[string]any{"models": []map[string]string{{"name": "m1", "model": "m1"}, {"name": "m2", "model": "m2"}}})
+		// the model lists a run reads before it sends anything: Ollama's tags, an
+		// OpenAI-compatible list, and no LM Studio list (this stub is not one)
+		switch path {
+		case "api/v1/models":
+			http.NotFound(rw, r)
+		case "v1/models":
+			json.NewEncoder(rw).Encode(map[string]any{"data": []map[string]string{{"id": "m1"}, {"id": "m2"}}})
+		default:
+			json.NewEncoder(rw).Encode(map[string]any{"models": []map[string]string{{"name": "m1", "model": "m1"}, {"name": "m2", "model": "m2"}}})
+		}
 		return
 	}
 	_, _ = io.Copy(io.Discard, r.Body)
