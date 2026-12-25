@@ -9,7 +9,7 @@ description: Navigate a codebase through its code index instead of grepping. Use
 
 `code-index` keeps one SQLite index per repo (where it lives is configurable: `code-index config` shows it as `_db`): every symbol with kind, qualified name, `path:line`, signature and doc comment, plus the call graph. It refreshes itself and a git repo with source files gets its first index automatically; nothing has to be set up.
 
-Tools: with the plugin installed the model has `mcp__code-index__search`, `show`, `chunks`, `summarize`, `callers`, `callees`, `graph`, `usages`, `deps`, `impact`, `map`, `path`, `status` and `reindex` (same suffixes). Without it, run the same commands with Bash: `code-index search "..."`, `code-index show SYMBOL`, and so on. The recipes use the short names.
+Tools: with the plugin installed the model has `mcp__code-index__search`, `show`, `chunks`, `summarize`, `callers`, `callees`, `graph`, `usages`, `deps`, `impact`, `map`, `path`, `similar`, `status` and `reindex` (same suffixes). Without it, run the same commands with Bash: `code-index search "..."`, `code-index show SYMBOL`, and so on. The recipes use the short names.
 
 A query or symbol that starts with a dash goes after `--` on the command line, for example `code-index search -- "-Name widget"`.
 
@@ -45,6 +45,7 @@ A query or symbol that starts with a dash goes after `--` on the command line, f
 - `path FROM TO` prints the shortest call chain, one hop per line, or says there is none. A dynamic call can hide a real path, so a "no path" answer is a lead, not proof.
 
 **The neighbourhood of X in one call**
+- `search ... within SYMBOL` keeps only hits in the call-graph neighbourhood of SYMBOL (`within_direction`, `within_depth`); the answer says how many symbols the scope held and whether the walk was cut. `similar SYMBOL` lists the nearest symbols by stored vector (own file left out unless `same_file`), for duplicate checks before a refactor; it needs embeddings. `impact` lists exact edges first, then the callers with most callers, then the untested ones, each with a short risk tag.
 - `graph SYMBOL` walks the call graph both ways (`direction` in, out or both; `depth` 1 to 10, default 2) and prints numbered nodes and one deduplicated edge per caller/callee pair, so one call replaces a chain of `callers` and `callees`. `kinds: "implements,extends"` walks the type hierarchy (an interface and its implementations, method by method; `direction: "in"` = subtypes, `"out"` = supertypes); the default follows calls and type relations together. `level: "file"` or `"package"` gives the dependencies between files or directories (call edges only, imports are not included); `tests: true` lists the test symbols that reach SYMBOL. A `path:line` on a parameter or variable climbs to the enclosing function and says so in a note.
 - `deps TARGET` answers "what does this file or package depend on, who depends on it, are there cycles": import edges from the toolchain (go list, tsc, pyright, clangd, swiftc) rolled up with call and type edges, each line showing its kinds and counts. `kinds`, `level` (file or package), `direction`, `depth`, `external`, `cycles`.
 
