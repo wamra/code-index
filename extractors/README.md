@@ -84,6 +84,8 @@ R = required, o = optional, - = not read.
 | `dotsource` | a `dot_sources` edge | `file`, `line`, `col`, `path` | `resolution`, `reason`, `in`, `expr` |
 | `import` | an `imports` edge (PowerShell modules) | `file`, `line`, `col`, `path` | `resolution`, `reason`, `in`, `expr` |
 | `invoke` | an `invokes` edge: another workspace file executed as a child process | `file`, `line`, `col`, `path` (absolute) | `resolution`, `reason`, `in`, `expr` |
+| `implements` | an `implements` edge: the type or method at `file`:`line`:`col` implements the interface or interface method at `to`:`toLine`:`toCol` | `file`, `line`, `col`, `to`, `toLine`, `toCol` | `resolution`, `reason`, `target` |
+| `extends` | an `extends` edge: the type at `file`:`line`:`col` extends the type at `to`:`toLine`:`toCol` | `file`, `line`, `col`, `to`, `toLine`, `toCol` | `resolution`, `reason`, `target` |
 | `parse_error` | nothing (informational; never fails the file) | `file` | `count`, `first` |
 | `error` | the extractor failed on `file`: the file is marked failed (phase 1) or a note is added (phase 2) | `file`, `message` | - |
 
@@ -212,6 +214,38 @@ site, so it is never `hasTo`.
 
 So a PowerShell call site found by both the language server (references,
 `candidate`) and the name-only AST extractor (`exact`) reads `[lsp+ast exact]`.
+
+### 1.6a Type relations (`implements`, `extends`)
+
+A language server that advertises `implementationProvider` or `typeHierarchyProvider`
+adds type relations in phase 2 (`internal/extract/lsp_typerel.go`); a server that does
+not is never asked. `file`, `line`, `col` are the position of the name of the source
+(the implementing type or method, the subtype) and `to`, `toLine`, `toCol` the position of
+the name of the destination (the interface or interface method, the supertype); `target`
+is the destination's name, for reading. The indexer maps both positions to indexed
+symbols (any kind, by the position of the name only); a record with an end that is not an
+indexed symbol is dropped and counted in the note `<lang>: N type relation(s) have an end
+that is not an indexed symbol`. The stored edge has kind `implements` or `extends`,
+confidence `exact`, provenance `exact` for an lsp record, and sits at the name of the
+source (`file_id`, `line`, `col`). They are not call edges: callers, callees, impact,
+path and map ignore them; `graph --kinds` follows them.
+
+How the lsp adapter finds them:
+
+| request | asked of | writes |
+|---|---|---|
+| `textDocument/implementation` (when advertised) | each `interface` symbol and each `method`/`function` child of an interface | `implements`: each returned location is the implementing type or method; reason `implementation` |
+| `prepareTypeHierarchy` + `supertypes` (when advertised) | each `class`, `struct` and `interface` symbol | `extends`: source is the type asked, destination each supertype; reason `type-hierarchy` |
+| `textDocument/implementation`, only when `typeHierarchyProvider` is not advertised | each `class` symbol | `extends`: each returned location is a subclass; reason `implementation` |
+
+A pair already written as `implements` is never written again as `extends` (gopls answers
+both requests for a struct and its interface). Locations in files that were not requested
+are dropped; a failing request is counted and skipped like a failing call request. gopls
+answers the implementation request in both directions, so it is asked of interfaces only.
+
+An index made before type relations exist gets them on the next run: `meta` key
+`relations_lang:<lang>` (value `indexer.relationsVersion`) is compared like the edges
+fingerprint, but a mismatch recomputes the language's edges only; no file is indexed again.
 
 ### 1.7 `provenance`
 

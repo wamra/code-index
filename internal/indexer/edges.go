@@ -23,6 +23,11 @@ const (
 	EdgeImports    = "imports"
 	EdgeDotSources = "dot_sources"
 	EdgeInvokes    = "invokes" // a workspace file executed as a child process
+	// Type relations, written from the implements and extends records of a language server
+	// (extractors/README.md 1.8): src is the implementing type or method (the subtype), dst the
+	// interface or interface method (the supertype). file, line and col are the name of src.
+	EdgeImplements = "implements"
+	EdgeExtends    = "extends"
 
 	ConfExact      = extract.ResExact
 	ConfAlias      = extract.ResAlias
@@ -330,6 +335,7 @@ func (s *edgeSet) sorted() []*edgeRow {
 
 type edgeStats struct {
 	Edges, Aliases int
+	Relations      int // implements and extends rows, not counted in Edges
 	Notes          []string
 }
 
@@ -426,6 +432,9 @@ func computeEdges(ctx context.Context, st *store.Store, o Options, root, lang st
 	if ar.notIndexed > 0 {
 		es.Notes = append(es.Notes, fmt.Sprintf("%s: %d call record(s) point to a definition that is not indexed", lang, ar.notIndexed))
 	}
+	if ar.relUnmapped > 0 {
+		es.Notes = append(es.Notes, fmt.Sprintf("%s: %d type relation(s) have an end that is not an indexed symbol", lang, ar.relUnmapped))
+	}
 	for _, e := range set.sorted() {
 		var src, dst any
 		if e.src != 0 {
@@ -438,7 +447,11 @@ func computeEdges(ctx context.Context, st *store.Store, o Options, root, lang st
 			VALUES (?,?,?,?,?,?,?,?,?,?,?)`, src, dst, nullIf(e.dstName), e.kind, e.file, e.line, e.col, e.sourceName(), e.conf, nullIf(e.reason), e.provenance()); err != nil {
 			return es, err
 		}
-		es.Edges++
+		if e.kind == EdgeImplements || e.kind == EdgeExtends {
+			es.Relations++
+		} else {
+			es.Edges++
+		}
 	}
 	return es, tx.Commit()
 }
@@ -476,6 +489,7 @@ type astResult struct {
 	aliases      int // alias symbols created
 	noResolution int // call records rejected for lacking a valid resolution
 	notIndexed   int // call records whose "to" file or symbol is not indexed
+	relUnmapped  int // implements and extends records with an end that is not an indexed symbol
 }
 
 // astEdges turns the extractor records into alias symbols (inserted in tx)
@@ -609,6 +623,24 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []sourced, se
 			if rres == ConfCandidate && (e.conf == ConfExact || e.conf == ConfAlias) {
 				e.conf = ConfCandidate
 			}
+		case extract.TypeImplements, extract.TypeExtends:
+			// Both ends are named by the position of their name; no name lookup, never a guess.
+			src := idx.symbolAt(f.id, r.Line, r.Col)
+			var dst *symLoc
+			if tf := idx.fileForAbs(r.To); tf != nil {
+				dst = idx.symbolAt(tf.id, r.ToLine, r.ToCol)
+			}
+			if src == nil || dst == nil || src.id == dst.id {
+				res.relUnmapped++
+				continue
+			}
+			e.kind, e.src, e.dst, e.conf = EdgeImplements, src.id, dst.id, ConfExact
+			if r.T == extract.TypeExtends {
+				e.kind = EdgeExtends
+			}
+			if r.lsp {
+				def = store.ProvExact
+			}
 		case extract.TypeDynamic:
 			e.kind, e.src, e.dstName, e.conf = EdgeCalls, srcOf(r.Record, f), r.Expr, ConfDynamic
 		case extract.TypeDotSource, extract.TypeImport:
@@ -652,6 +684,25 @@ func astEdges(ctx context.Context, tx *sql.Tx, idx *symIndex, recs []sourced, se
 		set.add(e)
 	}
 	return res, nil
+}
+
+// symbolAt returns the symbol whose name is at the 1-based position (line, col) of
+// the file, of any kind; where several share the position a type or callable
+// wins. nil when none is there.
+func (x *symIndex) symbolAt(fileID int64, line, col int) *symLoc {
+	var best *symLoc
+	for _, s := range x.byFile[fileID] {
+		if s.selLine != line-1 || s.selCol != max(col-1, 0) || s.kind == "alias" {
+			continue
+		}
+		if containerKinds[s.kind] {
+			return s
+		}
+		if best == nil {
+			best = s
+		}
+	}
+	return best
 }
 
 // symbolIn returns the callable symbol called name in the file: with a 1-based

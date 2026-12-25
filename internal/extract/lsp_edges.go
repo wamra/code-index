@@ -72,6 +72,9 @@ func (s *lspSession) Edges(ctx context.Context, files []string, known []Record, 
 	if err := run.collect(ctx, known); err != nil {
 		return err
 	}
+	if err := run.typeRelations(ctx, known); err != nil {
+		return err
+	}
 	for _, recs := range run.records {
 		sortRecords(recs)
 	}

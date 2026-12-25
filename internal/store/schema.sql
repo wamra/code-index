@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS edges (
   src_symbol_id INTEGER REFERENCES symbols(id) ON DELETE CASCADE,
   dst_symbol_id INTEGER REFERENCES symbols(id) ON DELETE SET NULL,
   dst_name TEXT,
-  kind TEXT NOT NULL,             -- calls | alias_of | imports | dot_sources | invokes
+  kind TEXT NOT NULL,             -- calls | alias_of | imports | dot_sources | invokes | implements | extends (src = implementing type or method, dst = interface or supertype; file_id, line, col = name of src)
   file_id INTEGER REFERENCES files(id) ON DELETE CASCADE,
   line INTEGER, col INTEGER,
   source TEXT NOT NULL,           -- lsp | ast | lsp+ast

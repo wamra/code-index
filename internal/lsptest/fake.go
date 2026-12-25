@@ -35,6 +35,10 @@ type Options struct {
 	RefsFail       bool      // textDocument/references answers an error
 	CallHier       bool      // advertise callHierarchyProvider; prepareCallHierarchy and incomingCalls scan the workspace like references, minus every declaration
 	CallHierFail   bool      // callHierarchy/incomingCalls answers an error (implies CallHier)
+	Impl           bool      // advertise implementationProvider; textDocument/implementation answers the classes that say "implements NAME" (an interface), or their same-named methods (an interface method)
+	ImplFail       bool      // textDocument/implementation answers an error (implies Impl)
+	TypeHier       bool      // advertise typeHierarchyProvider; prepareTypeHierarchy answers a class or interface at the position, supertypes the names after its "extends" and "implements"
+	ReqLog         string    // append the method of every request after initialize to this file, one per line
 	DiePath        string    // the server exits when documentSymbol, prepareCallHierarchy or references arrive for a URI containing this text
 	InitDelayMS    int       // wait this long before answering initialize
 	OpenCalls      *[]string // records didOpen URIs
@@ -69,6 +73,14 @@ func ParseOptions(s string) Options {
 			o.CallHier = true
 		case "callhierfail":
 			o.CallHier, o.CallHierFail = true, true
+		case "impl":
+			o.Impl = true
+		case "implfail":
+			o.Impl, o.ImplFail = true, true
+		case "typehier":
+			o.TypeHier = true
+		case "reqlog":
+			o.ReqLog = v
 		case "diepath":
 			o.DiePath = v
 		case "failpath":
@@ -108,6 +120,7 @@ var (
 	fnRe    = regexp.MustCompile(`^(\s*)function\s+([\w-]+)`)
 	shRe    = regexp.MustCompile(`^(\s*)([A-Za-z_][\w-]*)\s*\(\)\s*\{`)
 	classRe = regexp.MustCompile(`^(\s*)class\s+([\w-]+)`)
+	ifaceRe = regexp.MustCompile(`^(\s*)interface\s+([\w-]+)`)
 )
 
 func parse(text string) []sym {
@@ -117,6 +130,8 @@ func parse(text string) []sym {
 		var m []string
 		kind := 12
 		switch {
+		case ifaceRe.MatchString(l):
+			m, kind = ifaceRe.FindStringSubmatch(l), 11
 		case classRe.MatchString(l):
 			m, kind = classRe.FindStringSubmatch(l), 5
 		case fnRe.MatchString(l):
@@ -223,6 +238,12 @@ outer:
 			}
 			continue
 		}
+		if o.ReqLog != "" && m.Method != "initialize" && m.Method != "initialized" && m.Method != "shutdown" && m.Method != "exit" && !strings.HasPrefix(m.Method, "textDocument/did") {
+			if f, err := os.OpenFile(o.ReqLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+				fmt.Fprintln(f, m.Method)
+				f.Close()
+			}
+		}
 		reply := func(result any) { send(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result}) }
 		fail := func(code int, msg string) {
 			send(map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": code, "message": msg}})
@@ -241,6 +262,12 @@ outer:
 			}
 			if o.CallHier {
 				caps["callHierarchyProvider"] = true
+			}
+			if o.Impl {
+				caps["implementationProvider"] = true
+			}
+			if o.TypeHier {
+				caps["typeHierarchyProvider"] = true
 			}
 			var ip struct {
 				RootPath string `json:"rootPath"`
@@ -388,6 +415,53 @@ outer:
 				continue
 			}
 			reply(references(root, p.TextDocument.URI, text, p.Position))
+		case "textDocument/implementation":
+			if o.ImplFail {
+				fail(-32603, "implementation failed in fake server")
+				continue
+			}
+			var p struct {
+				TextDocument struct{ URI string } `json:"textDocument"`
+				Position     pos                  `json:"position"`
+			}
+			json.Unmarshal(m.Params, &p)
+			text, open := docs[p.TextDocument.URI]
+			if !open {
+				fail(-32602, "document not open")
+				continue
+			}
+			reply(implementations(root, p.TextDocument.URI, text, p.Position))
+		case "textDocument/prepareTypeHierarchy":
+			var p struct {
+				TextDocument struct{ URI string } `json:"textDocument"`
+				Position     pos                  `json:"position"`
+			}
+			json.Unmarshal(m.Params, &p)
+			text, open := docs[p.TextDocument.URI]
+			if !open {
+				fail(-32602, "document not open")
+				continue
+			}
+			items := []map[string]any{}
+			for _, s := range parse(text) {
+				if s.sel.Start == p.Position && (s.kind == 5 || s.kind == 11) {
+					items = append(items, callItem(p.TextDocument.URI, s))
+				}
+			}
+			if len(items) == 0 {
+				reply(nil)
+				continue
+			}
+			reply(items)
+		case "typeHierarchy/supertypes":
+			var p struct {
+				Item struct {
+					Name string `json:"name"`
+					URI  string `json:"uri"`
+				} `json:"item"`
+			}
+			json.Unmarshal(m.Params, &p)
+			reply(supertypes(root, p.Item.URI, p.Item.Name))
 		case "shutdown":
 			reply(nil)
 		case "exit":
@@ -523,6 +597,121 @@ func incomingCalls(root, uri, name string, at pos) []map[string]any {
 	out := []map[string]any{}
 	for _, k := range order {
 		out = append(out, map[string]any{"from": groups[k].item, "fromRanges": groups[k].ranges})
+	}
+	return out
+}
+
+// fileSyms reads every file under root and returns its symbols with the URI.
+type fileSyms struct {
+	uri   string
+	lines []string
+	syms  []sym
+}
+
+func workspaceSyms(root string) []fileSyms {
+	var out []fileSyms
+	if root == "" {
+		return out
+	}
+	filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if n := d.Name(); n == ".index" || n == ".Wammy" || n == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil
+		}
+		out = append(out, fileSyms{uri: lsp.PathToURI(p), lines: strings.Split(string(b), "\n"), syms: parse(string(b))})
+		return nil
+	})
+	return out
+}
+
+var supersRe = regexp.MustCompile(`\b(?:extends|implements)\s+([\w-]+)`)
+
+// header is the declaration line of a symbol.
+func (f fileSyms) header(s sym) string { return f.lines[s.sel.Start.Line] }
+
+func locationOf(uri string, s sym) map[string]any {
+	return map[string]any{"uri": uri, "range": s.sel}
+}
+
+// implementations answers textDocument/implementation for an interface (the
+// classes whose header says "implements NAME"), an interface method (the
+// same-named methods of those classes) or a class (the classes whose header says
+// "extends NAME"). Anything else has no implementation.
+func implementations(root, uri, text string, at pos) []map[string]any {
+	out := []map[string]any{}
+	cur := parse(text)
+	var s *sym
+	for i := range cur {
+		if cur[i].sel.Start == at {
+			s = &cur[i]
+		}
+	}
+	if s == nil {
+		return out
+	}
+	iface, method := s.name, ""
+	verb := "implements"
+	switch {
+	case s.kind == 11:
+	case s.kind == 5:
+		verb = "extends" // the subclasses of a class
+	case s.childrenOf >= 0 && cur[s.childrenOf].kind == 11:
+		iface, method = cur[s.childrenOf].name, s.name
+	default:
+		return out
+	}
+	implRe := regexp.MustCompile(`\b` + verb + `\s+` + regexp.QuoteMeta(iface) + `\b`)
+	for _, f := range workspaceSyms(root) {
+		for i, c := range f.syms {
+			if c.kind != 5 || !implRe.MatchString(f.header(c)) {
+				continue
+			}
+			if method == "" {
+				out = append(out, locationOf(f.uri, c))
+				continue
+			}
+			for _, m := range f.syms {
+				if m.childrenOf >= 0 && f.syms[m.childrenOf].name == f.syms[i].name && m.name == method {
+					out = append(out, locationOf(f.uri, m))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// supertypes answers typeHierarchy/supertypes: the classes and interfaces named
+// after "extends" and "implements" in the header of the type.
+func supertypes(root, uri, name string) []map[string]any {
+	out := []map[string]any{}
+	ws := workspaceSyms(root)
+	for _, f := range ws {
+		if f.uri != uri {
+			continue
+		}
+		for _, c := range f.syms {
+			if c.name != name || (c.kind != 5 && c.kind != 11) {
+				continue
+			}
+			for _, m := range supersRe.FindAllStringSubmatch(f.header(c), -1) {
+				for _, g := range ws {
+					for _, t := range g.syms {
+						if t.name == m[1] && (t.kind == 5 || t.kind == 11) {
+							out = append(out, callItem(g.uri, t))
+						}
+					}
+				}
+			}
+		}
 	}
 	return out
 }

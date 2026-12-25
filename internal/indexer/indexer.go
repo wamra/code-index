@@ -63,6 +63,8 @@ type Result struct {
 	// Edges counts the edges written, Aliases the alias symbols the AST
 	// extractor created, in the languages whose edges were recomputed.
 	Edges, Aliases, EdgeLangs int
+	// Relations counts the type relations (implements, extends) written, not included in Edges.
+	Relations int
 	// Notes are one-line remarks about skipped optional work (no pwsh, ...).
 	Notes   []string
 	Elapsed time.Duration
@@ -144,6 +146,7 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 		}
 	}
 	storedEdges := map[string]string{}
+	relStored := map[string]string{}
 	fullStale := map[string]bool{}
 	for l := range candLangs {
 		stored, err := st.Meta(ctx, edgesMetaKey(l))
@@ -151,6 +154,9 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 			return res, err
 		}
 		storedEdges[l] = stored
+		if relStored[l], err = st.Meta(ctx, relationsMetaKey(l)); err != nil {
+			return res, err
+		}
 		fullStale[l] = stored != "" && stored != fingerprint(l)
 	}
 
@@ -210,7 +216,7 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 		edgeLangs[l] = true
 	}
 	for l := range candLangs {
-		if o.Force || storedEdges[l] != fingerprint(l) {
+		if o.Force || storedEdges[l] != fingerprint(l) || relStored[l] != relationsVersion {
 			edgeLangs[l] = true
 		}
 	}
@@ -295,10 +301,16 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 			} else {
 				res.Edges += es.Edges
 				res.Aliases += es.Aliases
+				res.Relations += es.Relations
 				res.EdgeLangs++
 				edgesRan = true
-				o.logf("  %s: %d edge(s), %d alias(es)", lang, es.Edges, es.Aliases)
+				rel := ""
+				if es.Relations > 0 {
+					rel = fmt.Sprintf(", %d type relation(s)", es.Relations)
+				}
+				o.logf("  %s: %d edge(s)%s, %d alias(es)", lang, es.Edges, rel, es.Aliases)
 				_ = st.SetMeta(ctx, edgesMetaKey(lang), fingerprint(lang))
+				_ = st.SetMeta(ctx, relationsMetaKey(lang), relationsVersion)
 			}
 		} else if edgeLangs[lang] {
 			edgesNotDone(lang)
@@ -348,6 +360,14 @@ func Run(ctx context.Context, st *store.Store, cfg config.Config, o Options) (Re
 }
 
 func edgesMetaKey(lang string) string { return "edges_lang:" + lang }
+
+// relationsVersion is the version of the type-relation (implements, extends) extraction. A
+// language whose meta["relations_lang:<lang>"] differs from it has its edges computed
+// once more, for the relations only: the files are not indexed again (the language
+// fingerprint, which does that, is not changed). Raise it when the extraction changes.
+const relationsVersion = "1"
+
+func relationsMetaKey(lang string) string { return "relations_lang:" + lang }
 
 func loadFiles(ctx context.Context, db *sql.DB) (map[string]fileRow, error) {
 	rows, err := db.QueryContext(ctx, `SELECT id, path, sha256, COALESCE(mtime,0), COALESCE(size,0), status, lang FROM files`)

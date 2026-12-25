@@ -21,6 +21,8 @@ const (
 	TypeAlias      = "alias"       // an alias definition
 	TypeCall       = "call"        // a call site
 	TypeDynamic    = "dynamic"     // a call whose target is only known at run time
+	TypeImplements = "implements"  // a type or method implements an interface or interface method (see Record.To)
+	TypeExtends    = "extends"     // a type extends or inherits from another type (see Record.To)
 	TypeDotSource  = "dotsource"   // the file's definitions are loaded into the caller's scope
 	TypeImport     = "import"      // a module import (PowerShell)
 	TypeInvoke     = "invoke"      // another workspace file executed as a child process
@@ -52,6 +54,9 @@ type Record struct {
 
 	// To is the file that holds the definition a call goes to; ToLine and
 	// ToCol, when set, are the position of that definition's name.
+	// On an implements or extends record File, Line and Col are the position of
+	// the name of the implementing (sub) type or method, and To, ToLine, ToCol
+	// the position of the name of the interface or supertype.
 	To         string `json:"to,omitempty"`
 	ToLine     int    `json:"toLine,omitempty"`
 	ToCol      int    `json:"toCol,omitempty"`
