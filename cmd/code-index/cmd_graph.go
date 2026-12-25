@@ -250,14 +250,16 @@ func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer)
 	if *summaries {
 		addEdgeSummaries(ctx, st.DB(), edges, callers)
 	}
+	stale := staleAmong(ctx, st.DB(), root, append(edgePaths(edges), sym.Path)...)
 	if *asJSON {
 		if edges == nil {
 			edges = []edgeOut{}
 		}
 		printJSON(out, struct {
-			Symbol symRef    `json:"symbol"`
-			Edges  []edgeOut `json:"edges"`
-		}{ref(sym), edges})
+			Symbol     symRef    `json:"symbol"`
+			Edges      []edgeOut `json:"edges"`
+			StaleFiles int       `json:"stale_files,omitempty"`
+		}{ref(sym), edges, stale})
 		return 0
 	}
 	for _, e := range edges {
@@ -269,6 +271,7 @@ func cmdNeighbors(name string, callers bool, args []string, out, errw io.Writer)
 	if len(edges) == 0 {
 		noEdgesNote(ctx, st, errw, name+" of "+sym.Qualified, *exact)
 	}
+	printStaleNote(out, stale)
 	return 0
 }
 
@@ -350,16 +353,18 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 	if *summaries {
 		addEdgeSummaries(ctx, st.DB(), edges, true)
 	}
+	stale := staleAmong(ctx, st.DB(), root, append(edgePaths(edges), sym.Path)...)
 	if *asJSON {
 		if edges == nil {
 			edges = []edgeOut{}
 		}
 		printJSON(out, struct {
-			Symbol symRef    `json:"symbol"`
-			Depth  int       `json:"depth"`
-			Kinds  []string  `json:"kinds,omitempty"`
-			Edges  []edgeOut `json:"edges"`
-		}{ref(sym), d, jsonKinds(kinds), edges})
+			Symbol     symRef    `json:"symbol"`
+			Depth      int       `json:"depth"`
+			Kinds      []string  `json:"kinds,omitempty"`
+			Edges      []edgeOut `json:"edges"`
+			StaleFiles int       `json:"stale_files,omitempty"`
+		}{ref(sym), d, jsonKinds(kinds), edges, stale})
 		return 0
 	}
 	for _, e := range edges {
@@ -371,6 +376,7 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 	if len(edges) == 0 {
 		noEdgesNote(ctx, st, errw, "callers of "+sym.Qualified, *exact)
 	}
+	printStaleNote(out, stale)
 	return 0
 }
 
@@ -470,6 +476,7 @@ func cmdPath(args []string, out, errw io.Writer) int {
 		}
 	}
 	rec.answer(len(edges), len(edges), edgePaths(edges))
+	stale := staleAmong(ctx, st.DB(), root, append(edgePaths(edges), from.Path, to.Path)...)
 	if *asJSON {
 		printJSON(out, struct {
 			From              symRef    `json:"from"`
@@ -477,7 +484,8 @@ func cmdPath(args []string, out, errw io.Writer) int {
 			Edges             []edgeOut `json:"edges"`
 			WeakestProvenance string    `json:"weakest_provenance"`
 			WeakestHop        int       `json:"weakest_hop"`
-		}{ref(from), ref(to), edges, edges[weakest].Provenance, weakest + 1})
+			StaleFiles        int       `json:"stale_files,omitempty"`
+		}{ref(from), ref(to), edges, edges[weakest].Provenance, weakest + 1, stale})
 		return 0
 	}
 	for _, e := range edges {
@@ -485,5 +493,6 @@ func cmdPath(args []string, out, errw io.Writer) int {
 	}
 	w := edges[weakest]
 	fmt.Fprintf(out, "weakest hop: [%s] hop %d of %d, %s -> %s (%s:%d)\n", w.Provenance, weakest+1, len(edges), w.From, w.name(false), w.Path, w.Line)
+	printStaleNote(out, stale)
 	return 0
 }
