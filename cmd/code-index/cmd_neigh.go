@@ -576,7 +576,7 @@ func (r *graphRun) header(nNodes, nEdges int, drop string) string {
 		s = "graph tests of " + s[len("graph "):]
 	}
 	s += fmt.Sprintf(" dir=%s depth=%d level=%s", r.Dir, r.Depth, r.Level)
-	if r.Level == "symbol" && !r.Tests && !sameKinds(r.Kinds, graphKindOrder) {
+	if r.Level == "symbol" && !r.Tests && len(r.Kinds) > 0 && !sameKinds(r.Kinds, graphKindOrder) {
 		s += " kinds=" + strings.Join(r.Kinds, ",")
 	}
 	if r.Tests {
