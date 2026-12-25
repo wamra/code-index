@@ -24,7 +24,7 @@ import (
 const (
 	graphSchema   = "code-graph/1"
 	graphMaxDepth = 10
-	graphUsage    = "graph: usage: graph TARGET [--dir in|out|both] [--depth N] [--cap N] [--level symbol|file|package] [--kinds calls,implements,extends,uses] [--tests] [--exact] [--budget CHARS] [--json]   (N >= 1; depth is at most 10; --kinds needs --level symbol and not --tests; --tests needs --level symbol and not --dir out; CHARS >= 200)"
+	graphUsage    = "graph: usage: graph TARGET [--dir in|out|both] [--depth N] [--cap N] [--level symbol|file|package] [--kinds calls,implements,extends,uses (imports too with --level file|package)] [--tests] [--exact] [--budget CHARS] [--json]   (N >= 1; depth is at most 10; --kinds needs not --tests; --tests needs --level symbol and not --dir out; CHARS >= 200)"
 )
 
 // testFileGlobs name the files that hold tests, matched against the base name
@@ -509,6 +509,7 @@ type graphRun struct {
 	Exact        bool
 	Res          *walkResult
 	Kinds        []string // edge kinds followed (symbol level; calls only at the other levels)
+	Roll         bool     // file or package level with --kinds: imports can be among them
 	Stale        int
 	DepthClamped bool                      // the requested depth was above graphMaxDepth
 	Notes        []string                  // notes that hold for the whole run
@@ -589,7 +590,7 @@ func (r *graphRun) header(nNodes, nEdges int, drop string) string {
 		s = "graph tests of " + s[len("graph "):]
 	}
 	s += fmt.Sprintf(" dir=%s depth=%d level=%s", r.Dir, r.Depth, r.Level)
-	if r.Level == "symbol" && !r.Tests && len(r.Kinds) > 0 && !sameKinds(r.Kinds, graphDefaultKinds) {
+	if (r.Level == "symbol" && !r.Tests && len(r.Kinds) > 0 && !sameKinds(r.Kinds, graphDefaultKinds)) || r.Roll {
 		s += " kinds=" + strings.Join(r.Kinds, ",")
 	}
 	if r.Tests {
@@ -604,7 +605,7 @@ func (r *graphRun) header(nNodes, nEdges int, drop string) string {
 	if drop != "" {
 		s += " | " + drop
 	}
-	if r.Level != "symbol" {
+	if r.Level != "symbol" && !r.Roll {
 		s += "\ndependencies are from call edges only (kinds: calls); imports are not included"
 	}
 	return s
@@ -874,7 +875,7 @@ func (r *graphRun) json() graphJSON {
 		j.Tests = append(j.Tests, jsonNode(n))
 	}
 	j.Notes = append(j.Notes, r.notesFor(r.Res.Nodes)...)
-	if r.Level != "symbol" {
+	if r.Level != "symbol" && !r.Roll {
 		j.Notes = append(j.Notes, "dependencies are from call edges only (kinds: calls); imports are not included")
 	}
 	j.Truncation.Cap, j.Truncation.Cut, j.Truncation.DepthLimit = r.Cap, r.Res.Cut, r.Depth
@@ -1034,7 +1035,7 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 	depth := fs.Int("depth", 2, "hops to walk (1 to 10)")
 	capN := fs.Int("cap", 25, "most neighbours kept per node and direction")
 	level := fs.String("level", "symbol", "symbol, file or package")
-	kindsFlag := fs.String("kinds", "", "edge kinds to follow, comma list of calls, implements, extends, uses (default calls, implements, extends; uses are the references that are not calls, see `usages`; symbol level only). implements,extends is the type hierarchy: supertypes with --dir out, subtypes with --dir in")
+	kindsFlag := fs.String("kinds", "", "edge kinds to follow, comma list of calls, implements, extends, uses (default calls, implements, extends; uses are the references that are not calls, see `usages`; symbol level only; --level file|package also accepts imports, rolled up from the import edges, and not uses: see deps). implements,extends is the type hierarchy: supertypes with --dir out, subtypes with --dir in")
 	tests := fs.Bool("tests", false, "list the test symbols that reach TARGET (inbound only)")
 	exact := fs.Bool("exact", false, "follow only edges with provenance exact (edge provenance, extractors/README.md 1.7)")
 	budget := fs.Int("budget", 10000, "most characters of text output; the farthest nodes are left out first, and the header says how many")
@@ -1050,11 +1051,15 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 		}
 	})
 	kinds, kindsOK := parseGraphKinds(*kindsFlag)
+	rollKinds := kindsSet && *level != "symbol" && !*tests // file and package levels follow imports too (see deps)
+	if rollKinds {
+		kinds, kindsOK = parseDepKinds(*kindsFlag)
+	}
 	switch {
 	case err != nil, len(pos) != 1, *depth < 1, *capN < 1, *budget < 200,
 		*dir != "in" && *dir != "out" && *dir != "both",
 		*level != "symbol" && *level != "file" && *level != "package",
-		!kindsOK, kindsSet && (*level != "symbol" || *tests),
+		!kindsOK, kindsSet && (*tests || (*level != "symbol" && !rollKinds)),
 		*tests && (*level != "symbol" || (dirSet && *dir == "out")):
 		fmt.Fprintln(errw, graphUsage)
 		return 2
@@ -1063,7 +1068,7 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 	if *tests {
 		*dir = "in"
 	}
-	if *level != "symbol" || *tests {
+	if (*level != "symbol" && !rollKinds) || *tests {
 		kinds = []string{"calls"} // file, package and tests answers are call graphs
 	}
 	st, root, err := openExistingReadOnly(errw)
@@ -1089,11 +1094,19 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 		sg = newSymGraph(ctx, st.DB(), *exact, kinds)
 		src = sg
 	} else {
-		rg, err := loadRollGraph(ctx, st.DB(), *level, *exact)
-		if err != nil {
-			return fail(errw, "graph: %v", err)
+		if rollKinds {
+			dg, err := loadDepGraph(ctx, st.DB(), *level, kinds, *exact)
+			if err != nil {
+				return fail(errw, "graph: %v", err)
+			}
+			src = dg
+		} else {
+			rg, err := loadRollGraph(ctx, st.DB(), *level, *exact)
+			if err != nil {
+				return fail(errw, "graph: %v", err)
+			}
+			src = rg
 		}
-		src = rg
 	}
 	// when the cap cuts: --tests keeps the test symbols, otherwise the production
 	// symbols stay, since callers from production code matter more for impact
@@ -1111,7 +1124,7 @@ func cmdGraph(args []string, out, errw io.Writer) int {
 			n.MoreInTests, n.MoreOutTests = 0, 0
 		}
 	}
-	run := &graphRun{Target: target, Dir: *dir, Depth: d, Cap: *capN, Level: *level, Tests: *tests, Exact: *exact, Kinds: kinds, Res: res}
+	run := &graphRun{Target: target, Dir: *dir, Depth: d, Cap: *capN, Level: *level, Tests: *tests, Exact: *exact, Kinds: kinds, Roll: rollKinds, Res: res}
 	if sg != nil && slices.Contains(kinds, "calls") { // twin notes compare call sites
 		memo := map[string][]string{}
 		run.Sites = func(k string) []string {
@@ -1294,5 +1307,8 @@ func noRelationsNote(ctx context.Context, st *store.Store, errw io.Writer, what 
 // (implements, extends) are counted apart, so the call-graph numbers keep their meaning.
 const (
 	relationEdgeKinds = `kind IN ('implements','extends')`
-	callEdgeKinds     = `kind NOT IN ('implements','extends','uses')`
+	callEdgeKinds     = `kind NOT IN ('implements','extends','uses') AND NOT (kind='imports' AND source='tool')`
+	// the imports a provider read from the toolchain (source tool) are counted apart too; the imports
+	// of the bash and PowerShell extractors stay among the edges, as before
+	importEdgeKinds = `kind='imports' AND source='tool'`
 )

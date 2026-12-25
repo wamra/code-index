@@ -101,7 +101,7 @@ func TestImportsToolMissingIsANoteNotAnError(t *testing.T) {
 	if !found {
 		t.Errorf("notes %q", res.Notes)
 	}
-	if got := scalar(t, st, `SELECT count(*) FROM meta WHERE key='imports_lang:go'`); got != "0" {
+	if got := scalar(t, st, `SELECT count(*) FROM meta WHERE key='imports_lang:go' AND value<>''`); got != "0" {
 		t.Errorf("a language without its tool must stay unmarked, got %q", got)
 	}
 }

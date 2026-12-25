@@ -136,7 +136,7 @@ func TestGraphKindsUsageAndEmptyAnswers(t *testing.T) {
 	for _, args := range [][]string{
 		{"graph", "Shape", "--kinds", "nope"},
 		{"graph", "Shape", "--kinds", "calls,calls"},
-		{"graph", "shape.ps1", "--level", "file", "--kinds", "calls"},
+		{"graph", "shape.ps1", "--level", "file", "--kinds", "nope"}, // file and package levels take calls, imports, implements, extends
 		{"graph", "Total", "--tests", "--kinds", "calls"},
 	} {
 		if code, _, errw := cli(t, args...); code != 2 || !strings.Contains(errw, "usage") {

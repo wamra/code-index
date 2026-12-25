@@ -291,24 +291,26 @@ func callerEdges(ctx context.Context, db *sql.DB, id int64, depth int, exact boo
 	return edges, nil
 }
 
-const impactUsage = "impact: usage: impact SYMBOL [--depth N] [--exact] [--json]   |   impact --diff [REF] [--depth N] [--limit N] [--exact] [--json]   (N >= 1; --limit needs --diff)"
+const impactUsage = "impact: usage: impact SYMBOL [--depth N] [--kinds calls,implements,extends,imports] [--exact] [--json]   |   impact --diff [REF] [--depth N] [--kinds calls,implements,extends,imports] [--limit N] [--exact] [--json]   (N >= 1; --limit needs --diff; --kinds default calls)"
 
 func cmdImpact(args []string, out, errw io.Writer) int {
 	fs := newFlags("impact", errw)
 	depth := fs.Int("depth", 3, "how many caller levels to follow")
+	kindsFlag := fs.String("kinds", "", "edge kinds to follow, comma list of calls, implements, extends, imports (default calls); imports add the files that import the file or package of the symbol")
 	asJSON := fs.Bool("json", false, "print JSON")
 	exact := fs.Bool("exact", false, "follow only edges with provenance exact (edge provenance, extractors/README.md 1.7)")
 	var diff optionalValue
 	fs.Var(&diff, "diff", "impact of the changed symbols of a git diff (against REF, default HEAD)")
 	limit := fs.Int("limit", 0, "with --diff: most call sites listed per changed symbol (0 = all)")
 	pos, err := parseInterspersed(fs, args)
-	if err != nil || *depth < 1 || *limit < 0 {
+	kinds, kindsOK := parseImpactKinds(*kindsFlag)
+	if err != nil || *depth < 1 || *limit < 0 || !kindsOK {
 		fmt.Fprintln(errw, impactUsage)
 		return 2
 	}
 	d := min(*depth, 25)
 	if diff.set {
-		return cmdImpactDiff(diff, pos, d, *limit, *exact, *asJSON, out, errw)
+		return cmdImpactDiff(diff, pos, d, *limit, kinds, *exact, *asJSON, out, errw)
 	}
 	if len(pos) != 1 || *limit != 0 {
 		fmt.Fprintln(errw, impactUsage)
@@ -327,7 +329,7 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 	if !ok {
 		return 1
 	}
-	edges, err := callerEdges(ctx, st.DB(), sym.ID, d, *exact)
+	edges, err := callerEdgesKinds(ctx, st.DB(), sym.ID, sym.Path, d, *exact, kinds)
 	if err != nil {
 		return fail(errw, "impact: %v", err)
 	}
@@ -339,8 +341,9 @@ func cmdImpact(args []string, out, errw io.Writer) int {
 		printJSON(out, struct {
 			Symbol symRef    `json:"symbol"`
 			Depth  int       `json:"depth"`
+			Kinds  []string  `json:"kinds,omitempty"`
 			Edges  []edgeOut `json:"edges"`
-		}{ref(sym), d, edges})
+		}{ref(sym), d, jsonKinds(kinds), edges})
 		return 0
 	}
 	for _, e := range edges {

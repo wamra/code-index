@@ -198,6 +198,10 @@ func repoStatus(ctx context.Context, errw io.Writer, detail bool) (statusIndex, 
 	if uses := n(`SELECT count(*) FROM edges WHERE ` + useEdgeKinds + ` AND dst_symbol_id IS NOT NULL`); uses > 0 {
 		ix.Counts["usages"] = uses // references that are not calls; not part of "edges"
 	}
+	if imps := n(`SELECT count(*) FROM edges WHERE ` + importEdgeKinds); imps > 0 {
+		ix.Counts["import_edges"] = imps // read from the toolchain; not part of "edges"
+		ix.Counts["import_external"] = n(`SELECT count(*) FROM edges WHERE ` + importEdgeKinds + ` AND reason='external'`)
+	}
 
 	cfg, _, _, cerr := loadConfig(root)
 	fp := ""

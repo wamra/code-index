@@ -164,6 +164,7 @@ type affectedFile struct {
 type diffReport struct {
 	Base      string         `json:"base"`
 	Depth     int            `json:"depth"`
+	Kinds     []string       `json:"kinds,omitempty"`
 	ExactOnly bool           `json:"exact_only,omitempty"`
 	Files     []diffFile     `json:"files"`
 	Affected  []affectedFile `json:"affected_files"`
@@ -205,7 +206,7 @@ func loadIndexedFile(ctx context.Context, db *sql.DB, path string) (indexedFile,
 	return f, true, rows.Err()
 }
 
-func cmdImpactDiff(diff optionalValue, pos []string, depth, limit int, exact, asJSON bool, out, errw io.Writer) int {
+func cmdImpactDiff(diff optionalValue, pos []string, depth, limit int, kinds []string, exact, asJSON bool, out, errw io.Writer) int {
 	ref := diff.val
 	switch {
 	case len(pos) > 1, ref != "" && len(pos) > 0:
@@ -229,7 +230,7 @@ func cmdImpactDiff(diff optionalValue, pos []string, depth, limit int, exact, as
 	}
 	ctx := context.Background()
 	db := st.DB()
-	rep := diffReport{Base: base, Depth: depth, ExactOnly: exact, Files: []diffFile{}, Affected: []affectedFile{}}
+	rep := diffReport{Base: base, Depth: depth, Kinds: jsonKinds(kinds), ExactOnly: exact, Files: []diffFile{}, Affected: []affectedFile{}}
 	sort.SliceStable(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
 	changedPaths := map[string]bool{}
 	for _, c := range changes {
@@ -286,7 +287,7 @@ func cmdImpactDiff(diff optionalValue, pos []string, depth, limit int, exact, as
 			df.TopLevelChanges = top
 		}
 		for _, o := range owners {
-			edges, err := callerEdges(ctx, db, o.ID, depth, exact)
+			edges, err := callerEdgesKinds(ctx, db, o.ID, indexPath, depth, exact, kinds)
 			if err != nil {
 				return fail(errw, "impact: %v", err)
 			}

@@ -98,6 +98,10 @@ func cmdStats(args []string, out, errw io.Writer) int {
 	if u := useCountsText(ctx, db); u != "" {
 		fmt.Fprintf(out, "usages:      %s\n", u)
 	}
+	if n := count(ctx, db, `SELECT count(*) FROM edges WHERE `+importEdgeKinds); n > 0 {
+		fmt.Fprintf(out, "imports:     %d (external %d)\n", n, count(ctx, db, `SELECT count(*) FROM edges WHERE `+importEdgeKinds+` AND reason='external'`))
+		fmt.Fprintf(out, "  by lang:   %s\n", breakdown(ctx, db, `SELECT f.lang, count(*) FROM edges e JOIN files f ON f.id=e.file_id WHERE e.kind='imports' AND e.source='tool' GROUP BY f.lang ORDER BY count(*) DESC, f.lang`))
+	}
 	fp := ""
 	if cfg, _, _, err := loadConfig(root); err == nil {
 		fp = summarize.Fingerprint(cfg.Summarize)
@@ -149,6 +153,9 @@ func statsBrief(ctx context.Context, st *store.Store, root string, out io.Writer
 	}
 	if u := useCountsText(ctx, db); u != "" {
 		fmt.Fprintf(out, "usages:     %s\n", u)
+	}
+	if n := count(ctx, db, `SELECT count(*) FROM edges WHERE `+importEdgeKinds); n > 0 {
+		fmt.Fprintf(out, "imports:    %d import edge(s) (%d external)\n", n, count(ctx, db, `SELECT count(*) FROM edges WHERE `+importEdgeKinds+` AND reason='external'`))
 	}
 	if failed := count(ctx, db, `SELECT count(*) FROM files WHERE status='failed'`); failed > 0 {
 		fmt.Fprintf(out, "failed:     %d file(s) failed to index\n", failed)
@@ -402,6 +409,7 @@ func cmdDoctor(args []string, out, errw io.Writer) int {
 			level, detail := languageCheck(cfg, root, name)
 			add(level, "language "+name, "%s (%d file(s) indexed)", detail, used[name])
 		}
+		importChecks(cfg, root, used, add)
 		coverageChecks(cfg, root, add)
 	}
 

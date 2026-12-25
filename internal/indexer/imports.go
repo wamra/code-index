@@ -74,7 +74,21 @@ type importStats struct {
 // were rebuilt in this run. A missing tool or a failing command is a note, never an
 // error, and leaves the language's marker unset so the next run tries again.
 func runImports(ctx context.Context, st *store.Store, o Options, cfg config.Config, root string, changed map[string]bool, res *Result) error {
-	if !cfg.Index.ImportsOn() || o.NoEdges {
+	if !cfg.Index.ImportsOn() {
+		// switched off: no stale import rows stay behind, and switching on again fills them
+		if _, err := st.DB().ExecContext(ctx, `DELETE FROM edges WHERE kind=? AND source=?`, EdgeImports, SourceTool); err != nil {
+			return err
+		}
+		_, err := st.DB().ExecContext(ctx, `DELETE FROM meta WHERE key LIKE 'imports_lang:%'`)
+		return err
+	}
+	if o.NoEdges {
+		// the files of a changed language lost their import rows: the next run with edges rebuilds them
+		for _, lang := range importProviders {
+			if changed[lang] || o.Force {
+				_ = st.SetMeta(ctx, importsMetaKey(lang), "")
+			}
+		}
 		return nil
 	}
 	env := o.ImportEnv.WithDefaults()
@@ -110,20 +124,17 @@ func runImports(ctx context.Context, st *store.Store, o Options, cfg config.Conf
 		}
 		found, perr := providerImports(pctx, o, cfg, env, lang, files)
 		cancel()
-		switch {
-		case errors.Is(perr, imports.ErrToolMissing):
-			res.Notes = append(res.Notes, fmt.Sprintf("%s: imports: %s not found on PATH; no import edges for %s", lang, strings.Join(missingTools(env, lang), ", "), lang))
-			continue
-		case perr != nil:
-			var np imports.ErrNoProject
-			if errors.As(perr, &np) {
-				res.Notes = append(res.Notes, fmt.Sprintf("%s: imports: %v; no import edges", lang, perr))
-				continue
-			}
+		if perr != nil {
+			// the changed files lost their rows: the language is computed again on the next run
+			_ = st.SetMeta(context.WithoutCancel(ctx), importsMetaKey(lang), "")
 			if ctx.Err() != nil {
 				return nil
 			}
-			res.Notes = append(res.Notes, fmt.Sprintf("%s: imports: %v; no import edges", lang, perr))
+			if errors.Is(perr, imports.ErrToolMissing) {
+				res.Notes = append(res.Notes, fmt.Sprintf("%s: imports: %s not found on PATH; no import edges for %s", lang, strings.Join(missingTools(env, lang), ", "), lang))
+			} else {
+				res.Notes = append(res.Notes, fmt.Sprintf("%s: imports: %v; no import edges", lang, perr))
+			}
 			continue
 		}
 		n, ext, err := storeImports(ctx, st.DB(), lang, files, found)
