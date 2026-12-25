@@ -92,7 +92,7 @@ func (w *world) registerOpen(sc *godog.ScenarioContext) {
 		}
 		q := `SELECT COALESCE(sum(n), 0) FROM usage`
 		if n == 0 {
-			q = `SELECT count(*) FROM meta WHERE key LIKE 'usage%'`
+			q = `SELECT count(*) FROM meta WHERE key LIKE 'usage:%'`
 		}
 		used, err := scalar[int](w.dbPath(name), q)
 		if err == nil && used != 0 {
